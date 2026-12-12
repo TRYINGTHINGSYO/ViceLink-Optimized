@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::voice::{AdpcmState, CODEC_IMA_ADPCM, FRAME_SAMPLES, VoiceMsg, decode_frame, encode_frame};
+use vicelink_mp_proto::voice::{AdpcmState, CODEC_IMA_ADPCM, FRAME_SAMPLES, VoiceMsg, decode_frame, encode_frame};
 
 /// Frames buffered per speaker before playing (2 × 20 ms smooths network jitter).
 const PRIME_FRAMES: usize = 2;
@@ -196,7 +196,7 @@ fn send_captured(enc: &mut AdpcmState, seq: &mut u16, pcm: &[i16; FRAME_SAMPLES]
 #[cfg(windows)]
 mod audio {
     use super::*;
-    use gottwoapples_mp_proto::voice::SAMPLE_RATE;
+    use vicelink_mp_proto::voice::SAMPLE_RATE;
     use windows_sys::Win32::Media::Audio::{
         CALLBACK_NULL, HWAVEIN, HWAVEOUT, WAVE_FORMAT_PCM, WAVE_MAPPER, WAVEFORMATEX, WAVEHDR, WHDR_DONE, waveInAddBuffer,
         waveInClose, waveInOpen, waveInPrepareHeader, waveInReset, waveInStart, waveInUnprepareHeader, waveOutOpen,

@@ -15,12 +15,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use gottwoapples_game::entity::GameThread;
-use gottwoapples_game::mem::{USER_MIN_ADDR, veh_read};
-use gottwoapples_game::ped::PedContext;
-use gottwoapples_game::pools::WorldPools;
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_hookhub::{
+use vicelink_game::entity::GameThread;
+use vicelink_game::mem::{USER_MIN_ADDR, veh_read};
+use vicelink_game::ped::PedContext;
+use vicelink_game::pools::WorldPools;
+use vicelink_game::rva::RvaTable;
+use vicelink_hookhub::{
     CallsiteKind, CallsiteSpec, HookHub, PRIORITY_MP, SkinMtxToken, TickToken,
 };
 
@@ -457,7 +457,7 @@ impl Drop for PoseDebugRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gottwoapples_hookhub::SkinMtxGroup;
+    use vicelink_hookhub::SkinMtxGroup;
     use tempfile::tempdir;
 
     #[test]

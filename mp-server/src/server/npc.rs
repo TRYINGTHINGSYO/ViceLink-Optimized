@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::{
     DespawnReason, EntityAdmitRequest, EntityAdmitted, EntityDespawn, EntityKind, EntityStateEntry,
     EntityStateMsg, EventPayload, Header, Packet, PacketType, Payload, caps, math::vec3_dist,
 };
@@ -356,7 +356,7 @@ impl Server {
 mod tests {
     use super::*;
     use crate::config::Config;
-    use gottwoapples_mp_proto::{
+    use vicelink_mp_proto::{
         CompactEntityState, CompactPedState, Hello, MP_VERSION, PlayerState, PlayerStateMsg, ReliableEventsMsg,
     };
     use std::net::SocketAddr;
@@ -389,14 +389,14 @@ mod tests {
     }
 
     #[test]
-    fn npc_cap_is_on_by_default_and_withheld_when_the_host_turns_it_off() {
+    fn npc_cap_is_off_by_default_and_granted_when_the_host_turns_it_on() {
         let t0 = Instant::now();
         let mut srv = Server::new(Config::default(), t0);
         let _ = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
-        assert_ne!(srv.clients[0].caps & caps::NPC_SYNC, 0);
-        let mut srv = Server::new(Config { npc_sync: false, ..Config::default() }, t0);
-        let _ = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
         assert_eq!(srv.clients[0].caps & caps::NPC_SYNC, 0);
+        let mut srv = Server::new(Config { npc_sync: true, ..Config::default() }, t0);
+        let _ = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
+        assert_ne!(srv.clients[0].caps & caps::NPC_SYNC, 0);
     }
 
     #[test]
@@ -440,7 +440,7 @@ mod tests {
 
         // Ana leaves: Ben is told the person is gone.
         let ana = srv.clients.iter().position(|c| c.id == ids[0]).unwrap();
-        let out = srv.remove_client(ana, gottwoapples_mp_proto::ByeReason::Leaving, t2);
+        let out = srv.remove_client(ana, vicelink_mp_proto::ByeReason::Leaving, t2);
         assert!(packets_for(&out, 2).iter().any(|p| matches!(p.payload, Payload::EntityDespawn(d) if d.net_id == mine.net_id)));
         assert!(srv.registry.is_empty(), "the owner's people are never handed on");
     }

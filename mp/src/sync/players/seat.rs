@@ -7,10 +7,10 @@
 
 use std::time::Duration;
 
-use gottwoapples_game::entity::{GameThread, ScriptHandle, get_script_handle, set_position_light, teleport_entity};
-use gottwoapples_game::mem::{PoolSlab, USER_MIN_ADDR, veh_read};
-use gottwoapples_game::ped::{PedContext, rvas as ped_rvas};
-use gottwoapples_game::vehicle::logical_to_raw_seat;
+use vicelink_game::entity::{GameThread, ScriptHandle, get_script_handle, set_position_light, teleport_entity};
+use vicelink_game::mem::{PoolSlab, USER_MIN_ADDR, veh_read};
+use vicelink_game::ped::{PedContext, clear_ped_tasks_pub, rvas as ped_rvas};
+use vicelink_game::vehicle::{logical_to_raw_seat, read_vehicle_seats};
 
 /// Cooldown between repeated seat-warp attempts if an initial warp did not take.
 pub const SEAT_RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -249,9 +249,11 @@ pub fn enter_anim_enabled() -> bool {
 }
 
 /// Copies this close to the car play the real entry; farther ones are warped.
-pub const ENTER_TASK_MAX_DIST_M: f32 = 6.0;
-/// The entry animation gets this long before the warp seats the copy anyway.
-pub const ENTER_TASK_MAX: Duration = Duration::from_secs(3);
+pub const ENTER_TASK_MAX_DIST_M: f32 = 10.0;
+/// The entry animation gets this long before the warp seats the copy anyway. beta.8 logs: every
+/// entry hit the old 3 s limit and was warped mid-animation (door + climb in takes longer), so
+/// players saw a teleport. The copy is now seated as soon as the game has it in the seat.
+pub const ENTER_TASK_MAX: Duration = Duration::from_secs(6);
 /// Inner of `TASK::TASK_ENTER_VEHICLE` (handler 0x04BFA020 hash 0xB92F63573DF1AF55 calls it with
 /// args[0..2] ped handle, [2..4] vehicle handle, [4] timeout, [5] seat, [6] f32 speed, [7] flags).
 pub const RVA_TASK_ENTER_VEHICLE_H: u64 = 0x0580_3700;
@@ -288,6 +290,30 @@ pub fn task_enter_vehicle(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: 
         unsafe { core::mem::transmute((ctx.base + fn_task) as usize) };
     task(&ph, &vh, timeout_ms, script_seat(seat), 2.0, 1);
     true
+}
+
+/// Whether the game has `ped` in logical `seat` (`0` = driver) of `veh` right now.
+pub fn copy_in_seat(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: u64, seat: u8) -> bool {
+    copy_seat_check(gt, ctx, ped, veh, seat) == Some(true)
+}
+
+/// Like [`copy_in_seat`], but `None` when the seats could not be read (then nothing is known).
+pub fn copy_seat_check(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: u64, seat: u8) -> Option<bool> {
+    let seats = read_vehicle_seats(gt, ctx.base, ctx.rvas, ctx.veh_slab, ctx.ped_slab, veh);
+    (seats.max_seats > 0).then(|| seats.seat_of_ped(ped) == Some(seat))
+}
+
+/// A seated copy is checked this often; one the game no longer has in its seat is seated again.
+pub const SEATED_CHECK_FRAMES: u64 = 15;
+/// Right after seating the game may need a moment before the seat reads back.
+pub const SEATED_CHECK_AFTER: Duration = Duration::from_secs(1);
+
+/// Stops whatever the copy is doing (an unfinished entry) so a warp lands it in the seated
+/// pose; warping during the entry task left copies standing while carried along with the car.
+pub fn stop_copy_tasks(gt: &GameThread, ctx: &PedContext<'_>, ped: u64) {
+    if let Some(h) = get_script_handle(gt, ctx.base, ctx.rvas, ped) {
+        clear_ped_tasks_pub(gt, ctx, h);
+    }
 }
 
 /// Warps a remote player ped copy into `(veh, seat)` on the game thread (`0` = driver/pilot).

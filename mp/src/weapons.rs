@@ -92,7 +92,7 @@ pub fn display_name(hash: u32) -> String {
 pub fn icon_text(hash: u32) -> String {
     match class_of(hash) {
         None | Some(WeaponClass::Unarmed | WeaponClass::Cause | WeaponClass::Animal | WeaponClass::Special) => String::new(),
-        Some(c) => format!("{} ", gottwoapples_mp_ui::icons::icon_char(c as u8)),
+        Some(c) => format!("{} ", vicelink_mp_ui::icons::icon_char(c as u8)),
     }
 }
 
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn kill_feed_icons_use_the_class_key() {
         // Key = WeaponClass as u8, the same keys make_icons.py writes (Pistol = 1).
-        assert_eq!(icon_text(0x362c_337e), format!("{} ", gottwoapples_mp_ui::icons::icon_char(1)));
+        assert_eq!(icon_text(0x362c_337e), format!("{} ", vicelink_mp_ui::icons::icon_char(1)));
         assert_eq!(icon_text(0), "", "fists have no icon");
     }
 }

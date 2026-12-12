@@ -122,7 +122,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Chat commands, admins, Light World | 🧪 In testing (beta.6) |
 | Proximity voice chat | 🧪 In testing (beta.6) |
 | Teleport in a vehicle, 1v1 duels and their settings, stereo voice, stats, new name and look | 🧪 In testing (beta.7, built and unit-tested, not yet played) |
-| Shared NPCs and zones (`npc_sync`, on by default) | 🧪 Built and tested without the game, not played yet |
+| Shared NPCs and zones (`shared_npcs`, off by default) | 🧪 Played once: needs safer limits (beta.9), off while tested |
 | Accounts and server list on Cloudflare | 🧪 Server list live; Fluxer sign-in waits for the app setup |
 
 **Known limits**
@@ -161,7 +161,7 @@ Requires the Rust MSVC toolchain on Windows. The server and the master service a
 
 ```powershell
 # Mod (target\release\ViceLink.dll), server and server list
-cargo build --release -p gottwoapples-mp -p gottwoapples-mp-server -p gottwoapples-master
+cargo build --release -p vicelink-mp -p vicelink-mp-server -p vicelink-master
 
 # All tests (single-threaded: tests share global state)
 cargo test --release --workspace -- --test-threads=1
@@ -173,10 +173,10 @@ cargo test --release --workspace -- --test-threads=1
 | `mp-server/` | Dedicated server (`vicelink-server`), tunnel bridge, Docker deploy |
 | `master/` | Server-list service (`vicelink-master`) |
 | `cloud/` | Cloudflare Worker + D1: server list, Fluxer sign-in, profiles |
-| `crates/gottwoapples-mp-proto` | Wire protocol v3 |
-| `crates/gottwoapples-game` | Game memory, entities, vehicles, peds, pose |
-| `crates/gottwoapples-hookhub` | Shared tick, Present and skinning hooks |
-| `crates/gottwoapples-mp-ui` | Menu and HUD drawing |
+| `crates/vicelink-mp-proto` | Wire protocol v3 |
+| `crates/vicelink-game` | Game memory, entities, vehicles, peds, pose |
+| `crates/vicelink-hookhub` | Shared tick, Present and skinning hooks |
+| `crates/vicelink-mp-ui` | Menu and HUD drawing |
 | `config/rvas.json` | Game addresses for build `1.0.2.1` |
 
 The crate names keep the upstream `gottwoapples-` prefix so the history stays easy to follow; the files they build are named Vice Link.

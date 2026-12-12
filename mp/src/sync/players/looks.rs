@@ -8,10 +8,10 @@
 
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::ped::{
+use vicelink_game::ped::{
     DressOutcome, DressPlan, MAX_LOOKS_ITEMS, ModelPoll, PedLooks, WornItem, plan_dress,
 };
-use gottwoapples_mp_proto::{MAX_PED_LOOKS_ITEMS, PedLooksItem, PedLooksState};
+use vicelink_mp_proto::{MAX_PED_LOOKS_ITEMS, PedLooksItem, PedLooksState};
 
 // ---------------------------------------------------------------------------
 // Timing constants

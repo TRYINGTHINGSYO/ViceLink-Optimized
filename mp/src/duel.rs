@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_server::SessionEvent;
+use vicelink_mp_server::SessionEvent;
 
 /// 3, 2, 1, then "FIGHT" shows for [`FIGHT_FLASH`].
 pub const COUNTDOWN: Duration = Duration::from_secs(3);
@@ -85,6 +85,28 @@ struct State {
     ended: Option<Ended>,
     /// Every running duel on the server: duelist -> opponent.
     pairs: HashMap<u16, u16>,
+    /// "X wants to teleport to you" (beta.9): answered with the same keys, `/accept` / `/deny`.
+    tp_ask: Option<(String, Instant)>,
+}
+
+/// How long a teleport request card stays up.
+pub const TP_ASK_TTL: Duration = Duration::from_secs(20);
+
+/// Someone asked to teleport to us: show the card (the newest ask replaces an older one).
+pub fn teleport_asked(name: &str, now: Instant) {
+    with(|s| s.tp_ask = Some((name.to_owned(), now)));
+}
+
+fn tp_ask(s: &mut State, now: Instant) -> Option<(String, Instant)> {
+    if s.tp_ask.as_ref().is_some_and(|(_, at)| now.saturating_duration_since(*at) >= TP_ASK_TTL) {
+        s.tp_ask = None;
+    }
+    s.tp_ask.clone()
+}
+
+/// Whether the answer keys mean something now (a duel invite or a teleport request).
+pub fn pending_answer(now: Instant) -> bool {
+    invite(now).is_some() || with(|s| tp_ask(s, now).is_some())
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -134,7 +156,7 @@ pub enum Feedback {
     Draw,
 }
 
-/// A `$G2MP:D*` session event. `name_of` gives a player's name.
+/// A `$VLMP:D*` session event. `name_of` gives a player's name.
 pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant) -> Feedback {
     with(|s| {
         let me = s.local_id;
@@ -232,7 +254,11 @@ pub fn invite(now: Instant) -> Option<Invite> {
 /// Answers the pending invite: the chat command to send, or why not.
 pub fn answer(accept: bool, has_character: bool, now: Instant) -> Result<&'static str, &'static str> {
     if invite(now).is_none() {
-        return Err("Nobody is challenging you");
+        // No duel invite: the keys answer a teleport request, if one is up.
+        return match with(|s| tp_ask(s, now).is_some().then(|| s.tp_ask = None)) {
+            Some(()) => Ok(if accept { "/accept" } else { "/deny" }),
+            None => Err("Nobody is challenging you"),
+        };
     }
     if accept && !has_character {
         // Without an MP character the game's own respawn (hospital) would end the duel.
@@ -357,8 +383,8 @@ pub fn respawn_point(opp_pos: Option<[f32; 3]>, pick: f32) -> Option<[f32; 3]> {
 }
 
 /// What the HUD shows for the duel (`keys`: accept / decline key names).
-pub fn hud(now: Instant, my_name: &str, keys: (&str, &str)) -> Option<gottwoapples_mp_ui::DuelHud> {
-    use gottwoapples_mp_ui::{DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone};
+pub fn hud(now: Instant, my_name: &str, keys: (&str, &str)) -> Option<vicelink_mp_ui::DuelHud> {
+    use vicelink_mp_ui::{DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone};
     let invite = invite(now);
     with(|s| {
         let mut h = DuelHud::default();
@@ -372,6 +398,18 @@ pub fn hud(now: Instant, my_name: &str, keys: (&str, &str)) -> Option<gottwoappl
                 decline_key: keys.1.to_owned(),
                 left_permille: (left.as_secs_f32() / i.ttl.as_secs_f32() * 1000.0) as u16,
                 seconds_left: left.as_secs_f32().ceil() as u8,
+                teleport: false,
+            });
+        } else if let Some((name, at)) = tp_ask(s, now) {
+            let left = TP_ASK_TTL.saturating_sub(now.saturating_duration_since(at));
+            h.invite = Some(DuelInviteCard {
+                from: name,
+                accept_key: keys.0.to_owned(),
+                decline_key: keys.1.to_owned(),
+                left_permille: (left.as_secs_f32() / TP_ASK_TTL.as_secs_f32() * 1000.0) as u16,
+                seconds_left: left.as_secs_f32().ceil() as u8,
+                teleport: true,
+                ..DuelInviteCard::default()
             });
         }
         if let Some(d) = s.active.as_ref() {
@@ -417,7 +455,7 @@ pub fn hud(now: Instant, my_name: &str, keys: (&str, &str)) -> Option<gottwoappl
 
 /// Whether the HUD must keep redrawing (countdowns, bars, end card).
 pub fn animating(now: Instant) -> bool {
-    invite(now).is_some()
+    pending_answer(now)
         || with(|s| s.active.is_some() || s.ended.as_ref().is_some_and(|e| now.saturating_duration_since(e.at) < END_CARD))
 }
 
@@ -444,9 +482,25 @@ mod tests {
 
     #[test]
     fn the_default_duel_weapons_are_real_named_guns() {
-        for (h, want) in gottwoapples_mp_server::config::DEFAULT_DUEL_LOADOUT.iter().zip(["Girardi ES9", "Wortham W-10", "Duke 556", "Girardi AZ1200"]) {
+        for (h, want) in vicelink_mp_server::config::DEFAULT_DUEL_LOADOUT.iter().zip(["Girardi ES9", "Wortham W-10", "Duke 556", "Girardi AZ1200"]) {
             assert_eq!(crate::weapons::display_name(*h), want, "{h:#010x}");
         }
+    }
+
+    #[test]
+    fn teleport_request_is_answered_with_the_same_keys_and_expires() {
+        let _l = test_lock();
+        reset();
+        let t = Instant::now();
+        assert!(!pending_answer(t));
+        teleport_asked("Sam", t);
+        assert!(pending_answer(t));
+        let card = hud(t, "Me", ("Y", "X")).and_then(|h| h.invite).expect("card");
+        assert!(card.teleport && card.from == "Sam");
+        assert_eq!(answer(true, false, t), Ok("/accept"), "no character needed to let someone come");
+        assert!(!pending_answer(t), "answered once");
+        teleport_asked("Sam", t);
+        assert!(!pending_answer(t + TP_ASK_TTL));
     }
 
     #[test]
@@ -477,7 +531,7 @@ mod tests {
         assert_eq!(on_event(&ev, &name, t), Feedback::Draw);
         assert!(opponent().is_none() && !is_dueling(1));
         let big = hud(t, "Me", ("Y", "X")).unwrap().big.unwrap();
-        assert_eq!((big.text.as_str(), big.sub.as_str(), big.tone), ("DRAW", "Me  4 - 4  P2", gottwoapples_mp_ui::DuelTone::Cyan));
+        assert_eq!((big.text.as_str(), big.sub.as_str(), big.tone), ("DRAW", "Me  4 - 4  P2", vicelink_mp_ui::DuelTone::Cyan));
     }
 
     #[test]

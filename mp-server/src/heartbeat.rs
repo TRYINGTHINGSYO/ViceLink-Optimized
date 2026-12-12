@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Public server-list heartbeats for the standalone dedicated server.
 //!
-//! Sends `POST /v1/heartbeat` to a `gottwoapples-master` list service every 30 s (sooner when
+//! Sends `POST /v1/heartbeat` to a `vicelink-master` list service every 30 s (sooner when
 //! the player count changes, never closer than 11 s) and `DELETE /v1/heartbeat/{id}` on a clean
 //! stop. Speaks plain HTTP only (`http://host[:port]`): it is meant to reach the list service
 //! over a private network such as the Docker network the deploy files set up, so it needs no TLS
@@ -221,7 +221,7 @@ pub(crate) fn http_request(
         if body.is_some() {
             headers.push(("Content-Type", "application/json"));
         }
-        let ua = format!("gottwoapples-mp-server/{}", gottwoapples_mp_proto::MP_VERSION);
+        let ua = format!("vicelink-mp-server/{}", vicelink_mp_proto::MP_VERSION);
         let (status, bytes) = crate::winhttp::request(&crate::winhttp::Request {
             secure: true,
             host: &master.host,
@@ -256,10 +256,10 @@ pub(crate) fn http_request(
     let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
 
     let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: gottwoapples-mp-server/{}\r\n\
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: vicelink-mp-server/{}\r\n\
          Connection: close\r\n",
         master.host_header(),
-        gottwoapples_mp_proto::MP_VERSION
+        vicelink_mp_proto::MP_VERSION
     );
     for (k, v) in extra_headers {
         req.push_str(&format!("{k}: {v}\r\n"));

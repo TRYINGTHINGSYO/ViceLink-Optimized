@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Loopback RFC 6455 WebSocket bridge (`std`-only) for tunneling `G2MP` v3 datagrams through
+//! Loopback RFC 6455 WebSocket bridge (`std`-only) for tunneling `VLMP` v3 datagrams through
 //! Cloudflare Tunnels (`cloudflared tunnel --url http://127.0.0.1:<port>`).
 //!
 //! Binds strictly to `127.0.0.1:<port>` (unreachable from outside this machine). Every accepted
 //! WebSocket peer gets a synthetic loopback [`SocketAddr`] in `127.0.2.x:<port>` so it never
-//! collides with local UDP peers (`127.0.0.1`), and maps `1 binary WebSocket frame = 1 G2MP datagram`.
+//! collides with local UDP peers (`127.0.0.1`), and maps `1 binary WebSocket frame = 1 VLMP datagram`.
 
 use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use gottwoapples_mp_proto::MAX_PACKET_SIZE;
+use vicelink_mp_proto::MAX_PACKET_SIZE;
 
 /// Minimum datagram bytes forwarded to the server (enough for `peek_version` on legacy/bad packets).
 const MIN_WIRE_BYTES: usize = 5;

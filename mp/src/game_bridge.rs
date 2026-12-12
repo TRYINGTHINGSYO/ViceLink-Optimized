@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Title image base discovery, `HookHub` `MainTick` registration (priority after the menu's),
-//! and Gate 1 `FrameBudget`-guarded 1 Hz local player position reads via `gottwoapples-game`.
+//! and Gate 1 `FrameBudget`-guarded 1 Hz local player position reads via `vicelink-game`.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::budget::FrameBudget;
-use gottwoapples_game::entity::{GameThread, read_position_veh};
-use gottwoapples_game::mem::{USER_MIN_ADDR, VehGuard, veh_read};
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_hookhub::{CallsiteKind, CallsiteSpec, HookHub, PRIORITY_MP, TickToken};
+use vicelink_game::budget::FrameBudget;
+use vicelink_game::entity::{GameThread, read_position_veh};
+use vicelink_game::mem::{USER_MIN_ADDR, VehGuard, veh_read};
+use vicelink_game::rva::RvaTable;
+use vicelink_hookhub::{CallsiteKind, CallsiteSpec, HookHub, PRIORITY_MP, TickToken};
 
 use crate::driver::{SessionDriver, SharedSessionBridge};
 use crate::logger::LogHandle;
@@ -104,7 +104,7 @@ impl GameTickContext {
 
     /// Runs once per game frame inside `HookHub`'s `MainTick` callback (`PRIORITY_MP`).
     ///
-    /// Executes under `gottwoapples-game`'s [`FrameBudget`]:
+    /// Executes under `vicelink-game`'s [`FrameBudget`]:
     /// 1. Drains bounded `mp-net` queues and drives all registered [`SyncModule`]s on the game
     ///    thread (`&GameThread`, `&RvaTable`, `&OutboundSender`) with zero shared locks held.
     /// 2. Reads local player position at ~1 Hz for the About page using zero-syscall VEH reads.
@@ -191,7 +191,7 @@ unsafe extern "system" fn mp_main_tick_trampoline(user_data: usize) {
 pub fn register_main_tick(
     hub: &HookHub,
     ctx: &GameTickContext,
-) -> Result<TickToken, gottwoapples_hookhub::HubError> {
+) -> Result<TickToken, vicelink_hookhub::HubError> {
     let spec = CallsiteSpec {
         kind: CallsiteKind::MainTick,
         callsite_addr: (ctx.title_base as usize).wrapping_add(ctx.rvas.main_tick_callsite as usize),

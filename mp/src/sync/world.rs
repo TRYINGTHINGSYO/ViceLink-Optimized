@@ -50,7 +50,7 @@ pub struct SyncWorld {
     pub player_copies: HashMap<u16, PlayerCopy>,
     /// Script handle of each copy, with the entity it was for (stale when that no longer matches
     /// `player_copies`). Written by the player module; markers checks line of sight with it.
-    pub player_copy_handles: HashMap<u16, (u64, gottwoapples_game::entity::ScriptHandle)>,
+    pub player_copy_handles: HashMap<u16, (u64, vicelink_game::entity::ScriptHandle)>,
     /// Latest known world position & posture per remote player id. Written by the player module only.
     pub player_positions: HashMap<u16, RemotePlayerPos>,
     /// Live `CBlip` handles owned by the `markers` module (both entity-attached and far-player

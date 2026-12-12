@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! GotTwoApples MP v3 session server library (`gottwoapples_mp_server`).
+//! GotTwoApples MP v3 session server library (`vicelink_mp_server`).
 //!
 //! Usable both **in-process** (started on its own background threads by the MP DLL via [`start`])
-//! and as a **standalone executable** (`gottwoapples-mp-server`).
+//! and as a **standalone executable** (`vicelink-mp-server`).
 //!
 //! # Architecture
 //! - [`Server`] (`server.rs`) is the pure protocol v3 state machine with immediate relay of
@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::MAX_PACKET_SIZE;
+use vicelink_mp_proto::MAX_PACKET_SIZE;
 
 pub use config::{
     Config, TeleportMode, DEFAULT_MAX_PLAYERS, DEFAULT_PORT, DEFAULT_TIMEOUT_SECS, DistanceCuller, PoseRelayTier,
@@ -149,8 +149,8 @@ pub fn start(cfg: Config) -> io::Result<ServerHandle> {
         host_name: cfg.host_name.clone().unwrap_or_default(),
         players: 0,
         max_players: cfg.max_players,
-        mp_version: gottwoapples_mp_proto::MP_VERSION.to_owned(),
-        proto_version: gottwoapples_mp_proto::PROTO_VERSION,
+        mp_version: vicelink_mp_proto::MP_VERSION.to_owned(),
+        proto_version: vicelink_mp_proto::PROTO_VERSION,
         public: cfg.public,
         uses_tunnel: cfg.tunnel,
         port,
@@ -323,7 +323,7 @@ fn serve(
     let logger = cfg.logger.clone();
     logger.info(format!(
         "Vice Link v{} server \"{}\" listening on UDP port {port} (max {} players).",
-        gottwoapples_mp_proto::PROTO_VERSION,
+        vicelink_mp_proto::PROTO_VERSION,
         cfg.name,
         cfg.max_players
     ));

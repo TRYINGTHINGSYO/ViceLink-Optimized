@@ -1,15 +1,15 @@
 [workspace]
 members = [
-    "crates/gottwoapples-game",
-    "crates/gottwoapples-hookhub",
-    "crates/gottwoapples-mp-proto",
-    "crates/gottwoapples-mp-ui",
+    "crates/vicelink-game",
+    "crates/vicelink-hookhub",
+    "crates/vicelink-mp-proto",
+    "crates/vicelink-mp-ui",
     "master",
     "mp",
     "mp-server",
 ]
 default-members = [
-    "crates/gottwoapples-mp-proto",
+    "crates/vicelink-mp-proto",
     "mp",
     "mp-server",
     "master",

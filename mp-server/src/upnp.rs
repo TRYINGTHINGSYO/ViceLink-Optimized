@@ -360,7 +360,7 @@ fn http_get(url: &str) -> std::io::Result<HttpResponse> {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not an http URL: {url}"))
     })?;
     let req = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: gottwoapples-mp-server UPnP/1.1\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nUser-Agent: vicelink-mp-server UPnP/1.1\r\n\r\n",
         u.path,
         u.authority()
     );
@@ -486,7 +486,7 @@ pub fn soap_envelope(service: &str, action: &str, args: &[(&str, String)]) -> St
 pub fn soap_request(control: &Url, service: &str, action: &str, args: &[(&str, String)]) -> String {
     let body = soap_envelope(service, action, args);
     format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"{service}#{action}\"\r\nContent-Length: {}\r\nConnection: close\r\nUser-Agent: gottwoapples-mp-server UPnP/1.1\r\n\r\n{body}",
+        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"{service}#{action}\"\r\nContent-Length: {}\r\nConnection: close\r\nUser-Agent: vicelink-mp-server UPnP/1.1\r\n\r\n{body}",
         control.path,
         control.authority(),
         body.len()

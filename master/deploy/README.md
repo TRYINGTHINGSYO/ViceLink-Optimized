@@ -1,6 +1,6 @@
-# Deploying `gottwoapples-master` on a Fresh Ubuntu VPS
+# Deploying `vicelink-master` on a Fresh Ubuntu VPS
 
-`gottwoapples-master` is a tiny, stateless HTTP service that keeps the live list of public **GotTwoApples MP** servers in memory. Servers send a heartbeat every 30 seconds and disappear automatically 90 seconds after their last heartbeat (or immediately when they shut down).
+`vicelink-master` is a tiny, stateless HTTP service that keeps the live list of public **GotTwoApples MP** servers in memory. Servers send a heartbeat every 30 seconds and disappear automatically 90 seconds after their last heartbeat (or immediately when they shut down).
 
 Because everything stays in RAM, there is **no database to set up or back up** — if the VPS restarts, active game servers reappear automatically on their next heartbeat.
 
@@ -30,8 +30,8 @@ This runs the list service and Caddy (automatic HTTPS) together. The list servic
 3. Clone and start:
 
    ```bash
-   git clone --branch mp-v2 https://github.com/TideOPL/GotTwoApples.git /opt/gottwoapples-src
-   cd /opt/gottwoapples-src/master/deploy
+   git clone --branch mp-v2 https://github.com/TideOPL/GotTwoApples.git /opt/vicelink-src
+   cd /opt/vicelink-src/master/deploy
    docker compose up -d --build
    ```
 
@@ -66,7 +66,7 @@ apt install -y curl git build-essential ufw
 ## Step 2: Enable the Firewall
 
 Allow SSH (so you don't lock yourself out!), HTTP (`80`), and HTTPS (`443`).
-Notice we do **not** open port `8080` — `gottwoapples-master` listens only on `127.0.0.1:8080`, and **Caddy** handles all public HTTPS traffic.
+Notice we do **not** open port `8080` — `vicelink-master` listens only on `127.0.0.1:8080`, and **Caddy** handles all public HTTPS traffic.
 
 ```bash
 ufw allow OpenSSH
@@ -80,7 +80,7 @@ You should see ports `22`, `80`, and `443` allowed.
 
 ---
 
-## Step 3: Build and Install `gottwoapples-master`
+## Step 3: Build and Install `vicelink-master`
 
 Choose **Option A (Native binary + systemd — recommended for small VPSes)** or **Option B (Docker)**.
 
@@ -96,30 +96,30 @@ Choose **Option A (Native binary + systemd — recommended for small VPSes)** or
 2. **Clone the repository and build the release binary**:
 
    ```bash
-   git clone --branch mp-v2 <YOUR_REPO_URL> /opt/gottwoapples-src
-   cd /opt/gottwoapples-src/master
+   git clone --branch mp-v2 <YOUR_REPO_URL> /opt/vicelink-src
+   cd /opt/vicelink-src/master
    cargo build --release --bin vicelink-master
    ```
 
 3. **Install the binary and create a dedicated non-root user**:
 
    ```bash
-   install -m 0755 /opt/gottwoapples-src/master/target/release/vicelink-master /usr/local/bin/gottwoapples-master
-   useradd --system --no-create-home --shell /usr/sbin/nologin gottwoapples
+   install -m 0755 /opt/vicelink-src/master/target/release/vicelink-master /usr/local/bin/vicelink-master
+   useradd --system --no-create-home --shell /usr/sbin/nologin vicelink
    ```
 
 4. **Install and start the systemd service**:
 
    ```bash
-   cp /opt/gottwoapples-src/master/deploy/gottwoapples-master.service /etc/systemd/system/
+   cp /opt/vicelink-src/master/deploy/vicelink-master.service /etc/systemd/system/
    systemctl daemon-reload
-   systemctl enable --now gottwoapples-master
+   systemctl enable --now vicelink-master
    ```
 
 5. **Check that it is running**:
 
    ```bash
-   systemctl status gottwoapples-master
+   systemctl status vicelink-master
    curl -s http://127.0.0.1:8080/healthz
    ```
 
@@ -136,16 +136,16 @@ If you prefer Docker instead of installing Rust on the VPS:
 apt install -y docker.io
 systemctl enable --now docker
 
-git clone --branch mp-v2 <YOUR_REPO_URL> /opt/gottwoapples-src
-cd /opt/gottwoapples-src
-docker build -f master/deploy/Dockerfile -t gottwoapples-master master
+git clone --branch mp-v2 <YOUR_REPO_URL> /opt/vicelink-src
+cd /opt/vicelink-src
+docker build -f master/deploy/Dockerfile -t vicelink-master master
 
 docker run -d \
-  --name gottwoapples-master \
+  --name vicelink-master \
   --restart unless-stopped \
   -p 127.0.0.1:8080:8080 \
   -e TRUSTED_PROXY=127.0.0.1,172.16.0.0/12 \
-  gottwoapples-master
+  vicelink-master
 
 curl -s http://127.0.0.1:8080/healthz
 ```
@@ -170,7 +170,7 @@ Caddy is a lightweight web server that automatically gets and renews free Let's 
    ```bash
    mkdir -p /var/log/caddy
    chown caddy:caddy /var/log/caddy
-   cp /opt/gottwoapples-src/master/deploy/Caddyfile /etc/caddy/Caddyfile
+   cp /opt/vicelink-src/master/deploy/Caddyfile /etc/caddy/Caddyfile
    nano /etc/caddy/Caddyfile
    ```
 
@@ -233,28 +233,28 @@ From **your own computer** (not inside the VPS), test the full lifecycle:
 ### If you used Option A (systemd)
 
 ```bash
-cd /opt/gottwoapples-src
+cd /opt/vicelink-src
 git pull --ff-only
 cd master
 cargo build --release --bin vicelink-master
-install -m 0755 target/release/vicelink-master /usr/local/bin/gottwoapples-master
-systemctl restart gottwoapples-master
-systemctl status gottwoapples-master
+install -m 0755 target/release/vicelink-master /usr/local/bin/vicelink-master
+systemctl restart vicelink-master
+systemctl status vicelink-master
 ```
 
 ### If you used Option B (Docker)
 
 ```bash
-cd /opt/gottwoapples-src
+cd /opt/vicelink-src
 git pull --ff-only
-docker build -f master/deploy/Dockerfile -t gottwoapples-master master
-docker stop gottwoapples-master && docker rm gottwoapples-master
+docker build -f master/deploy/Dockerfile -t vicelink-master master
+docker stop vicelink-master && docker rm vicelink-master
 docker run -d \
-  --name gottwoapples-master \
+  --name vicelink-master \
   --restart unless-stopped \
   -p 127.0.0.1:8080:8080 \
   -e TRUSTED_PROXY=127.0.0.1,172.16.0.0/12 \
-  gottwoapples-master
+  vicelink-master
 ```
 
 Active servers will re-register themselves within 30 seconds on their next heartbeat.
@@ -265,7 +265,7 @@ Active servers will re-register themselves within 30 seconds on their next heart
 
 - **View live master service logs:**
   ```bash
-  journalctl -u gottwoapples-master -f
+  journalctl -u vicelink-master -f
   ```
 - **View Caddy HTTPS / proxy logs:**
   ```bash
@@ -275,7 +275,7 @@ Active servers will re-register themselves within 30 seconds on their next heart
   - Double-check that your DNS `A` record points to your VPS IP (`dig +short master.yourdomain.com`).
   - Double-check ports 80 and 443 are open in `ufw status` **and** in your cloud provider's web firewall / security group.
 - **Need to tune limits without editing the systemd file?**
-  Create `/etc/gottwoapples-master.env`, add any `KEY=VALUE` lines from the table below, and run `systemctl restart gottwoapples-master`.
+  Create `/etc/vicelink-master.env`, add any `KEY=VALUE` lines from the table below, and run `systemctl restart vicelink-master`.
 
 ---
 
@@ -294,7 +294,7 @@ All settings work via **environment variables** or **CLI flags** (CLI flags over
 | `LIST_RATE_PER_MIN` | `--list-rate-per-min` | `60` | Sustained `GET /v1/servers` requests/minute per IP |
 | `LIST_BURST` | `--list-burst` | `20` | Burst allowance for `GET /v1/servers` per IP |
 | `MAX_PLAYERS_LIMIT` | `--max-players-limit` | `64` | Upper limit accepted for `max_players` (1–64) |
-| `RUST_LOG` | *(env only)* | `gottwoapples_master=info,vicelink_master=info` | Log verbosity (`error`, `warn`, `info`, `debug`) |
+| `RUST_LOG` | *(env only)* | `vicelink_master=info,vicelink_master=info` | Log verbosity (`error`, `warn`, `info`, `debug`) |
 
 ## API Quick Reference
 

@@ -18,7 +18,7 @@ use core::ffi::c_void;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use gottwoapples_hookhub::input::{
+use vicelink_hookhub::input::{
     HiddAttributes, SonyPadKind, classify_sony_pad, decode_ps_buttons_to_larp,
     ps_report_button_offset,
 };

@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::budget::FrameBudget;
-use gottwoapples_game::entity::GameThread;
-use gottwoapples_game::rva::RvaTable;
+use vicelink_game::budget::FrameBudget;
+use vicelink_game::entity::GameThread;
+use vicelink_game::rva::RvaTable;
 
 use crate::logger::LogHandle;
 use crate::net::{InboundMsg, NetEvent, NetQueues, OutboundSender};
@@ -121,7 +121,7 @@ impl SharedSessionBridge {
 
     /// Queues a reliable event on the active connection from any thread (chat from the UI
     /// thread). Returns `false` when not connected or the queue is full.
-    pub fn send_reliable_event(&self, payload: gottwoapples_mp_proto::EventPayload) -> bool {
+    pub fn send_reliable_event(&self, payload: vicelink_mp_proto::EventPayload) -> bool {
         let queues = {
             let guard = self.active_conn.lock().unwrap_or_else(|e| e.into_inner());
             match guard.as_ref() {
@@ -351,12 +351,12 @@ impl SessionDriver {
                         crate::chat::clear();
                         crate::toasts::on_local_alive();
                         crate::chat::set_server_commands(
-                            welcome.negotiated_caps & gottwoapples_mp_proto::caps::SERVER_EXTRAS != 0,
+                            welcome.negotiated_caps & vicelink_mp_proto::caps::SERVER_EXTRAS != 0,
                         );
                         crate::sync::character::set_spawn_points(Vec::new());
                         crate::duel::on_connected(
                             welcome.player_id,
-                            welcome.negotiated_caps & gottwoapples_mp_proto::caps::DUEL != 0,
+                            welcome.negotiated_caps & vicelink_mp_proto::caps::DUEL != 0,
                         );
                         let start_info = SessionStartInfo::from_welcome(
                             &welcome,
@@ -448,7 +448,7 @@ impl SessionDriver {
                             .find(|p| p.id == id)
                             .map_or_else(|| format!("Player {id}"), |p| p.name.clone())
                     };
-                    use gottwoapples_mp_server::SessionEvent as Sev;
+                    use vicelink_mp_server::SessionEvent as Sev;
                     match notice {
                         Sev::Whisper { peer, outgoing: false, text } => {
                             crate::chat::note_whisper_from(peer);
@@ -480,7 +480,8 @@ impl SessionDriver {
                         Sev::TeleportAsk { from } => {
                             let who = name(from);
                             crate::chat::push_line("Server", &format!("{who} wants to teleport to you: /accept or /deny"), now);
-                            crate::toasts::push(crate::toasts::ToastKind::Whisper, format!("{who} wants to teleport to you (/accept)"), now);
+                            crate::duel::teleport_asked(&who, now);
+                            let _ = crate::sound::invite();
                         }
                         ev @ (Sev::DuelInvite { .. } | Sev::DuelStart { .. } | Sev::DuelScore { .. } | Sev::DuelEnd { .. } | Sev::DuelDraw { .. }) => {
                             let fb = crate::duel::on_event(&ev, &name, now);
@@ -536,7 +537,7 @@ impl SessionDriver {
                 }
                 NetEvent::Message(msg) => {
                     if let InboundMsg::ReliableEvent(ev) = &msg
-                        && let gottwoapples_mp_proto::EventPayload::Chat { text } = &ev.payload
+                        && let vicelink_mp_proto::EventPayload::Chat { text } = &ev.payload
                         && ev.sender_id != 0
                         && ev.sender_id != self.session.local_player_id
                     {

@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_ui::{DeathCard, Toast, ToastTone};
+use vicelink_mp_ui::{DeathCard, Toast, ToastTone};
 
 pub const FADE_IN: Duration = Duration::from_millis(200);
 pub const SHOW: Duration = Duration::from_millis(4500);
@@ -47,6 +47,60 @@ struct Entry {
     kind: ToastKind,
     text: String,
     at: Instant,
+}
+
+/// The newest join / leave, shown as its own card (beta.9), not in the notification stack.
+struct PlayerEvent {
+    name: String,
+    what: String,
+    joined: bool,
+    at: Instant,
+}
+
+static PLAYER_EVENT: Mutex<Option<PlayerEvent>> = Mutex::new(None);
+
+/// A player came (`joined`) or went; `what` is the line under the name ("joined the game").
+pub fn player_event(name: &str, what: &str, joined: bool, now: Instant) {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    if name.trim().is_empty() {
+        return;
+    }
+    // Tests run in parallel and share this global: record the line only, so the card never leaks
+    // into the notification tests' animating() checks.
+    if cfg!(test) {
+        #[cfg(test)]
+        HISTORY.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{name} {what}"));
+        return;
+    }
+    *PLAYER_EVENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(PlayerEvent { name, what: what.to_owned(), joined, at: now });
+}
+
+/// Every join / leave line so far ("Bob joined the game"), for tests across threads.
+#[cfg(test)]
+static HISTORY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+#[cfg(test)]
+pub fn player_event_seen(line: &str) -> bool {
+    HISTORY.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|l| l == line)
+}
+
+/// The join / leave card to draw now, if one is still up.
+pub fn player_banner(now: Instant) -> Option<vicelink_mp_ui::PlayerBanner> {
+    let mut g = PLAYER_EVENT.lock().unwrap_or_else(|e| e.into_inner());
+    let age = now.saturating_duration_since(g.as_ref()?.at);
+    if age >= life() {
+        *g = None;
+        return None;
+    }
+    let e = g.as_ref()?;
+    let (alpha, slide) = if age < FADE_IN {
+        let f = frac255(age, FADE_IN);
+        (f, 255 - f)
+    } else if age < FADE_IN + SHOW {
+        (255, 0)
+    } else {
+        (255 - frac255(age - FADE_IN - SHOW, FADE_OUT), 0)
+    };
+    Some(vicelink_mp_ui::PlayerBanner { name: e.name.clone(), what: e.what.clone(), joined: e.joined, alpha, slide })
 }
 
 #[derive(Clone, Debug)]
@@ -214,14 +268,22 @@ pub fn animating() -> bool {
     DEAD.load(Ordering::Acquire)
         || TRAVEL.lock().unwrap_or_else(|e| e.into_inner()).is_some()
         || !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        || PLAYER_EVENT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|e| e.at.elapsed() < life())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The toast state is global: these tests take turns.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn teleport_card_runs_then_goes() {
+        let _turn = serial();
         let t0 = Instant::now();
         on_teleport("Bob", Duration::from_secs(2), t0);
         let c = card(t0 + Duration::from_millis(500)).unwrap();
@@ -233,6 +295,7 @@ mod tests {
 
     #[test]
     fn toasts_fade_in_hold_fade_out_and_expire() {
+        let _turn = serial();
         clear();
         let t0 = Instant::now();
         push(ToastKind::Join, "Alex joined", t0);
@@ -255,6 +318,7 @@ mod tests {
 
     #[test]
     fn death_card_story_character_has_no_countdown_and_clears_when_alive() {
+        let _turn = serial();
         clear();
         let t0 = Instant::now();
         on_local_death(None, 0, t0);

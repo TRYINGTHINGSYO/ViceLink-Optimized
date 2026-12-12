@@ -6,7 +6,7 @@
 //! - Receives remote [`PlayerState`] packets per peer into a bounded, `seq`/`timestamp_ms`-ordered
 //!   [`PlayerTrack`], dropping duplicates and out-of-order packets.
 //! - Spawns at most one remote ped copy per player asynchronously across frames via
-//!   `gottwoapples_game::ped`, registers it in `world.player_copies`, respawns it if it dies or
+//!   `vicelink_game::ped`, registers it in `world.player_copies`, respawns it if it dies or
 //!   vanishes, and despawns it on leave, 8-second timeout, or session end.
 //! - Drives each remote copy within `FrameBudget` (friends always prioritized closest-first) using
 //!   ~100 ms Hermite interpolation (`apply_copy_movement` + `apply_discrete_state`), or seats /
@@ -27,20 +27,20 @@ use std::sync::Arc;
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::entity::{
+use vicelink_game::entity::{
     GameThread, read_matrix_in_slab, read_matrix_veh, read_position_in_slab, read_position_veh,
 };
-use gottwoapples_game::mem::{USER_MIN_ADDR, veh_read, veh_write};
-use gottwoapples_game::ped::pose::{
+use vicelink_game::mem::{USER_MIN_ADDR, veh_read, veh_write};
+use vicelink_game::ped::pose::{
     BoneTransform, CORE_BONE_COUNT, LocalPoseFrame, Part0BoneSet, entity_tilt_quat,
     reconstruct_canonical_rotations, vec3_lerp,
 };
-use gottwoapples_game::ped::skeleton::{
+use vicelink_game::ped::skeleton::{
     PedSkeletonSet, SkeletonCache, SkeletonRefresh, build_skeleton_cache,
     read_selected_object_transforms, refresh_skeleton_cache, resolve_ped_skeleton_chain,
     resolve_ped_skeleton_set,
 };
-use gottwoapples_game::ped::{
+use vicelink_game::ped::{
     CopyHandle, CopySpawnOptions, DiscreteApplyOptions, DiscreteFlags, EnqueueResult,
     JumpEdgeStatus, LocalPlayerReader, MetaPedItemQueue, MissingRvaLogOnce, ModelRequestBook,
     OutfitApplyResult, PedContext, PedOrderBudget, PedOrderTier, RemotePedTarget, SpawnError,
@@ -52,13 +52,13 @@ use gottwoapples_game::ped::{
     ped_flag, PedDiscreteState,
     spawn_player_copy, speed_xy, step_metaped_item_queue,
 };
-use gottwoapples_game::pools::WorldPools;
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_game::vehicle::{
+use vicelink_game::pools::WorldPools;
+use vicelink_game::rva::RvaTable;
+use vicelink_game::vehicle::{
     clear_vehicle_exclusive_drivers, read_vehicle_exclusive_driver_raw,
     set_vehicle_exclusive_driver,
 };
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::{
     DEFAULT_PLAYER_TICK_HZ, EventPayload, PedLooksState, PlayerDiscreteState, PlayerPoseMsg,
     PlayerState, caps, pflag,
 };
@@ -112,7 +112,7 @@ struct LocalJumpFlagsSnapshot {
 }
 
 impl LocalJumpFlagsSnapshot {
-    fn from_local(local: &gottwoapples_game::ped::LocalPedState) -> Self {
+    fn from_local(local: &vicelink_game::ped::LocalPedState) -> Self {
         Self {
             on_foot: local.on_foot,
             native_jumping: local.native_jumping,
@@ -376,7 +376,7 @@ struct PendingDespawn {
     reason: &'static str,
 }
 
-/// Built-in `players` [`SyncModule`] bridging `mp-net` and `gottwoapples_game::ped`.
+/// Built-in `players` [`SyncModule`] bridging `mp-net` and `vicelink_game::ped`.
 pub struct PlayerSyncModule {
     logger: Option<LogHandle>,
     session_active: bool,
@@ -409,6 +409,8 @@ pub struct PlayerSyncModule {
     friend_id_sent: bool,
     /// Last logged description of our own outgoing state (`[local]` lines on change).
     last_logged_local_state: Option<String>,
+    /// Our state is held while stepping between bodies (see `character::between_bodies`).
+    holding_between_bodies: bool,
     /// Cached `PedLooks` received before a peer's first `PlayerState` creates its `RemotePlayer`.
     pending_looks: HashMap<u16, PedLooksState>,
     /// Cached `PlayerPose` received before a peer's first `PlayerState` creates its `RemotePlayer`.
@@ -462,6 +464,7 @@ impl PlayerSyncModule {
             combat: crate::sync::combat::CombatState::default(),
             friend_id_sent: false,
             last_logged_local_state: None,
+            holding_between_bodies: false,
             pending_looks: HashMap::new(),
             pending_poses: HashMap::new(),
             pending_despawns: Vec::new(),
@@ -722,7 +725,7 @@ fn resolve_seat_vehicle(w: &crate::sync::world::SyncWorld, net_id: u32) -> Optio
 /// Attack held with a gun in hand = shooting (aimed, hip fire or drive-by), even when the game's own
 /// shooting reads stay false (1.0.2 tests: they never fired). Sets BOTH the discrete flag (local
 /// combat) and `flags`, the field `to_wire_state` sends (beta.3 set only the first: no remote shots).
-fn mark_local_shooting(local: &mut gottwoapples_game::ped::LocalPedState, attack: bool) {
+fn mark_local_shooting(local: &mut vicelink_game::ped::LocalPedState, attack: bool) {
     if attack && crate::weapons::fires_bullets(local.weapon_hash) {
         local.discrete_flags.set(DiscreteFlags::SHOOTING, true);
         local.flags |= ped_flag::SHOOTING;
@@ -735,19 +738,19 @@ mod shooting_wire_tests {
 
     #[test]
     fn attack_with_gun_reaches_the_wire() {
-        let mut local = gottwoapples_game::ped::LocalPedState { weapon_hash: 0x362c337e, ..Default::default() };
+        let mut local = vicelink_game::ped::LocalPedState { weapon_hash: 0x362c337e, ..Default::default() };
         mark_local_shooting(&mut local, true);
-        assert_ne!(local.to_wire_state(0).flags & gottwoapples_mp_proto::player::pflag::SHOOTING, 0);
+        assert_ne!(local.to_wire_state(0).flags & vicelink_mp_proto::player::pflag::SHOOTING, 0);
     }
 
     #[test]
     fn melee_or_no_attack_is_not_a_shot() {
-        let mut knife = gottwoapples_game::ped::LocalPedState { weapon_hash: 0xed6e6008, ..Default::default() };
+        let mut knife = vicelink_game::ped::LocalPedState { weapon_hash: 0xed6e6008, ..Default::default() };
         mark_local_shooting(&mut knife, true);
-        let mut idle = gottwoapples_game::ped::LocalPedState { weapon_hash: 0x362c337e, ..Default::default() };
+        let mut idle = vicelink_game::ped::LocalPedState { weapon_hash: 0x362c337e, ..Default::default() };
         mark_local_shooting(&mut idle, false);
         for s in [knife, idle] {
-            assert_eq!(s.to_wire_state(0).flags & gottwoapples_mp_proto::player::pflag::SHOOTING, 0);
+            assert_eq!(s.to_wire_state(0).flags & vicelink_mp_proto::player::pflag::SHOOTING, 0);
         }
     }
 }
@@ -966,8 +969,8 @@ impl SyncModule for PlayerSyncModule {
                 crate::sync::combat::forget_remote_health(Some(*player_id));
                 crate::friends::forget_player(*player_id);
                 let label = match reason {
-                    gottwoapples_mp_proto::ByeReason::Timeout => "roster timeout",
-                    gottwoapples_mp_proto::ByeReason::Kicked => "player kicked",
+                    vicelink_mp_proto::ByeReason::Timeout => "roster timeout",
+                    vicelink_mp_proto::ByeReason::Kicked => "player kicked",
                     _ => "player left",
                 };
                 self.remove_remote_player(*player_id, label, None);
@@ -1251,7 +1254,16 @@ impl SyncModule for PlayerSyncModule {
                     log_line(log, format!("[local] {desc} health={:.0}/{:.0}", local.health, local.max_health));
                     self.last_logged_local_state = Some(desc);
                 }
-                if self.send_cadence.should_send(ctx.now, &out_state) {
+                let stepping = crate::sync::character::between_bodies(ctx.now);
+                if stepping != self.holding_between_bodies {
+                    self.holding_between_bodies = stepping;
+                    log_line(log, if stepping {
+                        "[local] between two bodies: holding our state so copies do not swap twice"
+                    } else {
+                        "[local] in the new body: sending our state again"
+                    });
+                }
+                if !stepping && self.send_cadence.should_send(ctx.now, &out_state) {
                     let _ = ctx.outbound.send_player_state(out_state);
                     self.send_cadence.mark_sent(ctx.now, out_state);
                     self.diag.states_out = self.diag.states_out.saturating_add(1);
@@ -1293,10 +1305,16 @@ impl SyncModule for PlayerSyncModule {
                             self.log_info(
                                 ctx.logger,
                                 format!(
-                                    "[players] looks sent v{}: outfit={:#x} items={}",
+                                    "[players] looks sent v{}: outfit={:#x} items={} [{}]; base body not sent: [{}]",
                                     wire.version,
                                     wire.outfit_hash,
-                                    wire.items.len()
+                                    wire.items.len(),
+                                    wire.items.iter().map(|i| format!("{:#x}/{:#x}", i.category_hash, i.item_hash)).collect::<Vec<_>>().join(" "),
+                                    vicelink_game::ped::looks::last_base_skipped()
+                                        .iter()
+                                        .map(|(c, i)| format!("{c:#x}/{i:#x}"))
+                                        .collect::<Vec<_>>()
+                                        .join(" ")
                                 ),
                             );
                         }
@@ -2221,19 +2239,33 @@ impl SyncModule for PlayerSyncModule {
                         } else {
                             false
                         };
+                        // The game seated the copy itself: the animation finished, nothing to warp.
+                        let in_by_anim = task_age.is_some() && seat::copy_in_seat(gt, &ped_ctx, copy.entity, veh_entity, seat);
+                        let mut entry_note: Option<String> = None;
                         if started {
                             remote.enter_task = Some((veh_entity, ctx.now));
                             copy.walk_hold = WalkHold::InVehicle;
                             copy.walker.forget();
-                        } else if task_age.is_some_and(|a| a < seat::ENTER_TASK_MAX) {
+                        } else if !in_by_anim && task_age.is_some_and(|a| a < seat::ENTER_TASK_MAX) {
                             // Entry animation still playing.
                         } else {
-                        if task_age.is_some() {
+                        if let Some(age) = task_age {
                             remote.enter_task = None;
-                            seat_log = Some(format!("[seat] '{}' (#{player_id}): entry time is up, seating the copy", remote.name));
+                            entry_note = Some(if in_by_anim {
+                                format!("[seat] '{}' (#{player_id}): got in with the animation after {:.1} s", remote.name, age.as_secs_f32())
+                            } else {
+                                // Warping mid-task left copies standing in the moving car: stop the task first.
+                                seat::stop_copy_tasks(gt, &ped_ctx, copy.entity);
+                                format!("[seat] '{}' (#{player_id}): entry not done after {} s, tasks stopped, seating the copy", remote.name, seat::ENTER_TASK_MAX.as_secs())
+                            });
+                        }
+                        if let Some(note) = entry_note.take()
+                            && let Some(log) = ctx.logger.or(self.logger.as_ref())
+                        {
+                            log.info(note);
                         }
                         remote.last_seat_try = Some(ctx.now);
-                        if warp_ped_into_vehicle_seat(gt, &ped_ctx, copy.entity, veh_entity, seat) {
+                        if in_by_anim || warp_ped_into_vehicle_seat(gt, &ped_ctx, copy.entity, veh_entity, seat) {
                             let mut excl_ok = false;
                             if seat == 0 {
                                 let _ = configure_friendly_copy_ped(gt, &ped_ctx, copy);
@@ -2295,6 +2327,23 @@ impl SyncModule for PlayerSyncModule {
                     SeatDecision::KeepInSeat { veh_entity, seat } => {
                         copy.walk_hold = WalkHold::InVehicle;
                         copy.walker.forget();
+                        let settled = remote.last_seat_try.is_none_or(|t| ctx.now.saturating_duration_since(t) >= seat::SEATED_CHECK_AFTER);
+                        if settled
+                            && self.frame % seat::SEATED_CHECK_FRAMES == 0
+                            && seat::copy_seat_check(gt, &ped_ctx, copy.entity, veh_entity, seat) == Some(false)
+                        {
+                            // Our books say seated, the game says not: the copy would stand in the
+                            // moving car. Forget the seat so the next frame seats it again.
+                            seat::stop_copy_tasks(gt, &ped_ctx, copy.entity);
+                            copy.active_vehicle_ptr = 0;
+                            copy.active_seat = None;
+                            remote.seated_net_id = None;
+                            remote.last_seat_try = None;
+                            seat_log = Some(format!(
+                                "[seat] '{}' (#{player_id}): copy {:#x} is no longer in seat {seat} of veh {veh_entity:#x}: seating it again",
+                                remote.name, copy.entity
+                            ));
+                        }
                         if seat == 0 && is_vehicle_live(veh_slab, veh_entity) {
                             let need_reassert = remote.exclusive_driver_veh != veh_entity
                                 || (self.frame % 15 == 0
@@ -3054,7 +3103,7 @@ fn remote_pos_from_state(state: &PlayerState) -> RemotePlayerPos {
 /// Reads a live copy ped's world position via Tier 1 `PoolSlab` (or Tier 2 VEH fallback).
 #[inline]
 fn read_copy_pos(
-    ped_slab: Option<&gottwoapples_game::mem::PoolSlab>,
+    ped_slab: Option<&vicelink_game::mem::PoolSlab>,
     ped: u64,
     rvas: &RvaTable,
 ) -> Option<[f32; 3]> {
@@ -3068,7 +3117,7 @@ fn read_copy_pos(
 /// Reads a live copy ped's exact `(position, heading_deg)` via Tier 1 `PoolSlab` (or Tier 2 VEH).
 #[inline]
 fn read_copy_pose(
-    ped_slab: Option<&gottwoapples_game::mem::PoolSlab>,
+    ped_slab: Option<&vicelink_game::mem::PoolSlab>,
     ped: u64,
     rvas: &RvaTable,
 ) -> Option<([f32; 3], f32)> {
@@ -3110,7 +3159,7 @@ fn tick_local_combat(
     log: Option<&LogHandle>,
     gt: &GameThread,
     ped_ctx: &PedContext<'_>,
-    local: &gottwoapples_game::ped::LocalPedState,
+    local: &vicelink_game::ped::LocalPedState,
     ctx: &mut TickCtx<'_>,
 ) {
     if !combat.reported_caps {
@@ -3202,7 +3251,7 @@ fn tick_local_combat(
 /// heals the copy back to full so it never dies locally from our hits.
 #[allow(clippy::too_many_arguments)]
 /// One-line description of a wire state for the `[local]` / `[remote]` change logs.
-fn describe_player_state(st: &gottwoapples_mp_proto::PlayerState) -> String {
+fn describe_player_state(st: &vicelink_mp_proto::PlayerState) -> String {
     const NAMES: [(u16, &str); 10] = [
         (pflag::ON_FOOT, "on_foot"),
         (pflag::IN_VEHICLE, "in_vehicle"),
@@ -3238,7 +3287,7 @@ fn release_arm_bones(frame: &mut LocalPoseFrame, parents: &[i16], palette: &[i16
     if roots.is_empty() {
         return;
     }
-    let n = frame.total_bones.min(parents.len()).min(gottwoapples_game::ped::pose::MAX_SKELETON_BONES);
+    let n = frame.total_bones.min(parents.len()).min(vicelink_game::ped::pose::MAX_SKELETON_BONES);
     for b in 0..n {
         let mut cur = b as i16;
         for _ in 0..64 {
@@ -3323,7 +3372,7 @@ fn tick_copy_armour(
     if !combat.armour_change_needed(player_id, ped, pvp) {
         return;
     }
-    use gottwoapples_game::ped::{InvincibilityMode, apply_invincibility};
+    use vicelink_game::ped::{InvincibilityMode, apply_invincibility};
     if pvp {
         apply_invincibility(gt, ped_ctx, ped, ent_id, InvincibilityMode::None);
     } else {
@@ -3351,7 +3400,7 @@ fn tick_copy_weapon(
     now: std::time::Instant,
 ) {
     if combat.weapon_verify_due(player_id, now) {
-        let actual = gottwoapples_game::ped::read_ped_weapon_hash(gt, ped_ctx, ent_id);
+        let actual = vicelink_game::ped::read_ped_weapon_hash(gt, ped_ctx, ent_id);
         if let Some(stale) = combat.weapon_verified(player_id, actual)
             && stale != u32::MAX
         {
@@ -3366,7 +3415,7 @@ fn tick_copy_weapon(
     if !combat.weapon_due(player_id, ped, want, now) {
         return;
     }
-    use gottwoapples_game::ped::{ArmResult, arm_ped_with_weapon, equip_ped_weapon};
+    use vicelink_game::ped::{ArmResult, arm_ped_with_weapon, equip_ped_weapon};
     let (ok, how) = if want == 0 {
         let unarmed = ped_ctx.rvas.get("weapon_unarmed_human").unwrap_or(0x5595_784F) as u32;
         (equip_ped_weapon(ped_ctx, ped, unarmed), "unarmed")
@@ -3381,6 +3430,7 @@ fn tick_copy_weapon(
     if combat.weapon_result(player_id, want, ok) {
         log_line(log, format!("[weapons] could not give {want:#x} to copy of '{name}' (#{player_id}); retrying"));
     } else if ok {
+        combat.weapon_check_soon(player_id, now);
         log_line(log, format!("[weapons] copy of '{name}' (#{player_id}) now holds {want:#x} ({how})"));
     }
 }
@@ -3535,7 +3585,7 @@ fn configure_friendly_copy_ped(
     }
     let handle = copy.ensure_script_handle(gt, ctx)?;
     // SAFETY: verified `PED::SET_PED_RELATIONSHIP_GROUP_HASH(*const ScriptHandle, u32)` (`0x01742A40`).
-    let set_rel: extern "system" fn(*const gottwoapples_game::entity::ScriptHandle, u32) =
+    let set_rel: extern "system" fn(*const vicelink_game::entity::ScriptHandle, u32) =
         unsafe { core::mem::transmute((ctx.base + fn_set_rel) as usize) };
     set_rel(&handle, grp);
     Some(grp)
@@ -3557,10 +3607,10 @@ mod tests {
     };
     use crate::sync::world::{self, VehicleCopy};
     use crate::sync::{SyncRegistry, modules};
-    use gottwoapples_game::budget::FrameBudget;
-    use gottwoapples_game::ped::{LocalPedState, PedDiscreteState};
-    use gottwoapples_mp_proto::{ByeReason, PlayerStateMsg};
-    use gottwoapples_mp_server::{Config as ServerConfig, start as start_server};
+    use vicelink_game::budget::FrameBudget;
+    use vicelink_game::ped::{LocalPedState, PedDiscreteState};
+    use vicelink_mp_proto::{ByeReason, PlayerStateMsg};
+    use vicelink_mp_server::{Config as ServerConfig, start as start_server};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU16, Ordering};
     use tempfile::tempdir;
@@ -3593,7 +3643,7 @@ mod tests {
             player_tick_hz: 30,
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
-            negotiated_caps: gottwoapples_mp_proto::caps::ALL_V3,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
             is_hosting: local_id == 1,
         }
     }
@@ -4414,7 +4464,7 @@ mod tests {
 
     #[test]
     fn recorded_jump_and_climb_tracks_produce_one_task_and_zero_snaps() {
-        use gottwoapples_game::ped::{
+        use vicelink_game::ped::{
             AIR_TRIGGER_MAX_DIST_M, AirAction, AirInput, AirTracker, DEFAULT_DT_S, DiscreteEvent,
             LocoInput, LocoSettings, MovementDecision, PedOrderBudget, PedOrderTier,
             RemotePedTarget, WalkHold, Walker, detect_discrete_transitions, plan_copy_movement,
@@ -4797,7 +4847,7 @@ mod tests {
 
     #[test]
     fn standing_jump_through_player_track_fires_task_jump_once_and_holds_walker() {
-        use gottwoapples_game::ped::{
+        use vicelink_game::ped::{
             AirAction, AirInput, AirTracker, DEFAULT_DT_S, DiscreteEvent, JumpEdgeStatus,
             LocoInput, LocoSettings, MovementDecision, PedOrderBudget, PedOrderTier,
             RemotePedTarget, WalkHold, Walker, detect_discrete_transitions, plan_copy_movement,
@@ -5023,8 +5073,8 @@ mod tests {
 
     #[test]
     fn looks_received_before_player_state_attaches_and_survives_model_swap() {
-        use gottwoapples_game::ped::ModelPoll;
-        use gottwoapples_mp_proto::{PedLooksItem, PedLooksState, ReliableEvent};
+        use vicelink_game::ped::ModelPoll;
+        use vicelink_mp_proto::{PedLooksItem, PedLooksState, ReliableEvent};
 
         world::clear();
         let mut module = PlayerSyncModule::new(None);
@@ -5119,7 +5169,7 @@ mod tests {
 
     #[test]
     fn e2e_late_joiner_receives_current_looks_and_live_updates_over_server() {
-        use gottwoapples_mp_proto::{PedLooksItem, PedLooksState};
+        use vicelink_mp_proto::{PedLooksItem, PedLooksState};
 
         world::clear();
         let port = alloc_e2e_port();
@@ -5329,7 +5379,7 @@ mod tests {
 
     #[test]
     fn player_sync_pose_rx_drives_mode_transitions_vehicle_fallback_and_stale_timeout() {
-        use gottwoapples_mp_proto::{BoneRotation, RootPoseData, pose_flag};
+        use vicelink_mp_proto::{BoneRotation, RootPoseData, pose_flag};
 
         crate::config::set_live_pose_sync(true);
         let mut module = PlayerSyncModule::new(None);
@@ -5526,7 +5576,7 @@ mod tests {
 
     #[test]
     fn player_sync_pose_disabled_installs_zero_hooks_and_ignores_pose_packets() {
-        use gottwoapples_mp_proto::{BoneRotation, RootPoseData, pose_flag};
+        use vicelink_mp_proto::{BoneRotation, RootPoseData, pose_flag};
 
         crate::config::set_live_pose_sync(false);
         let mut module = PlayerSyncModule::new(None);

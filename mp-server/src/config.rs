@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gottwoapples_mp_proto::math::vec3_dist;
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::math::vec3_dist;
+use vicelink_mp_proto::{
     DEFAULT_PLAYER_TICK_HZ, DEFAULT_TRAFFIC_TICK_HZ, DEFAULT_VEHICLE_TICK_HZ, MAX_NAME_BYTES,
     MAX_SERVER_NAME_BYTES, caps,
 };
@@ -23,9 +23,9 @@ pub const MAX_PLAYERS_LIMIT: u8 = 64;
 /// Default client inactivity timeout (seconds).
 pub const DEFAULT_TIMEOUT_SECS: u64 = 10;
 /// Default server settings file name beside the standalone executable.
-pub const CONFIG_FILE_NAME: &str = "gottwoapples-mp-server.ini";
+pub const CONFIG_FILE_NAME: &str = "vicelink-mp-server.ini";
 
-/// Distance tier assigned to a `(sender, recipient)` pair for [`gottwoapples_mp_proto::PacketType::PlayerPose`] relay.
+/// Distance tier assigned to a `(sender, recipient)` pair for [`vicelink_mp_proto::PacketType::PlayerPose`] relay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PoseRelayTier {
     /// `0 ..= close_m` (default `<= 25 m`): full rate (`30 Hz`) including optional clothing rotations.
@@ -232,7 +232,7 @@ pub struct Config {
     pub accounts_url: String,
     /// beta.5: where `/ban` keeps its list (one `name` or `ip:<addr>` per line); `None` = memory only.
     pub bans_file: Option<PathBuf>,
-    /// When `true`, `HELLO::mp_version` must exactly match [`gottwoapples_mp_proto::MP_VERSION`].
+    /// When `true`, `HELLO::mp_version` must exactly match [`vicelink_mp_proto::MP_VERSION`].
     /// When `false` (default), non-empty versions only need to match the major version number.
     pub strict_mp_version: bool,
     /// Password every joining client must send in `HELLO` (empty = open server).
@@ -290,7 +290,7 @@ impl Default for Config {
             accounts_url: String::new(),
             teleport: TeleportMode::Ask,
             voice_range_m: 60.0,
-            npc_sync: true,
+            npc_sync: false,
             duel: true,
             duel_first_to: 10,
             duel_arena_m: 60.0,
@@ -354,8 +354,8 @@ nearby_chat_m = 40
 voice_range_m = 60
 
 ; Shared NPCs (test feature): players near each other see the same people in the street, the
-; ones around the nearest player who got there first. On by default; false turns it off.
-npc_sync = true
+; ones around the nearest player who got there first. Off by default; true turns it on.
+shared_npcs = false
 
 ; 1v1 duels: a player challenges another (/duel or the Players menu). Only the two can hurt each
 ; other until one has duel_first_to kills. They stay within duel_arena_m metres of where it began.
@@ -499,8 +499,10 @@ impl Config {
             "admin_password" => {
                 self.admin_password = v.trim().to_owned();
             }
-            "npc_sync" => {
-                self.npc_sync = parse_bool(v).ok_or_else(|| format!("npc_sync: expected true/false, got {v}"))?;
+            // beta.9: renamed so the beta.8 template's `npc_sync = true` turns off; old key ignored.
+            "npc_sync" => {}
+            "shared_npcs" => {
+                self.npc_sync = parse_bool(v).ok_or_else(|| format!("shared_npcs: expected true/false, got {v}"))?;
             }
             "duel" => {
                 self.duel = parse_bool(v).ok_or_else(|| format!("duel: expected true/false, got {v}"))?;
@@ -627,7 +629,7 @@ impl Config {
     }
 }
 
-/// Default INI path (`gottwoapples-mp-server.ini` beside the executable).
+/// Default INI path (`vicelink-mp-server.ini` beside the executable).
 pub fn default_ini_path() -> PathBuf {
     std::env::current_exe()
         .ok()

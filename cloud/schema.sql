@@ -1,5 +1,5 @@
 -- GotTwoApples MP list service + accounts (Cloudflare D1). Apply with:
---   npx wrangler d1 execute gottwoapples --remote --file=schema.sql
+--   npx wrangler d1 execute vicelink --remote --file=schema.sql
 CREATE TABLE IF NOT EXISTS servers (
   server_id     TEXT PRIMARY KEY,
   secret        TEXT NOT NULL,

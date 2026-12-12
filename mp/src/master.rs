@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Blocking WinHTTP client and pure JSON/URL/sanitization helpers for the GotTwoApples MP
-//! public server list service (`gottwoapples-master`).
+//! public server list service (`vicelink-master`).
 //!
 //! All network calls must run off the game thread and off the 125 Hz UI thread.
 
-use gottwoapples_mp_proto::{MP_VERSION, PROTO_VERSION};
+use vicelink_mp_proto::{MP_VERSION, PROTO_VERSION};
 use serde::{Deserialize, Serialize};
 
 /// Timeout (in milliseconds) applied to DNS resolve, TCP connect, send, and receive.
@@ -74,7 +74,7 @@ pub struct ServerListResponse {
     pub count: usize,
 }
 
-/// JSON error body returned by `gottwoapples-master` on 4xx/5xx responses.
+/// JSON error body returned by `vicelink-master` on 4xx/5xx responses.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ErrorResponse {
     pub error: String,
@@ -482,7 +482,7 @@ pub fn put_profile(master_url: &str, token: &str, body: &[u8]) -> Result<(), Str
 
 fn auth_request(method: &str, master_url: &str, endpoint: &str, bearer: Option<&str>, body: &[u8]) -> Result<(u32, Vec<u8>), String> {
     let parsed = parse_master_url(master_url)?;
-    if !parsed.secure && !gottwoapples_mp_server::winhttp::is_loopback_host(&parsed.host) {
+    if !parsed.secure && !vicelink_mp_server::winhttp::is_loopback_host(&parsed.host) {
         return Err("sign-in needs an https:// server list".to_owned());
     }
     let path = join_url_path(&parsed.base_path, endpoint);
@@ -569,7 +569,7 @@ fn http_delete(
 }
 
 /// HTTP(S) through WinHTTP (system proxy and certificate store); shared with the dedicated
-/// server (`gottwoapples_mp_server::winhttp`, beta.5).
+/// server (`vicelink_mp_server::winhttp`, beta.5).
 fn winhttp_request(
     method: &str,
     url: &ParsedHttpUrl,
@@ -577,7 +577,7 @@ fn winhttp_request(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
 ) -> Result<(u32, Vec<u8>), String> {
-    gottwoapples_mp_server::winhttp::request(&gottwoapples_mp_server::winhttp::Request {
+    vicelink_mp_server::winhttp::request(&vicelink_mp_server::winhttp::Request {
         secure: url.secure,
         host: &url.host,
         port: url.port,
@@ -594,11 +594,11 @@ fn winhttp_request(
 #[cfg(test)]
 mod tests {
     /// Against the real Worker (`node cloud/test/serve.js 8787`); skipped unless
-    /// `G2MP_WORKER_URL` is set.
+    /// `VICELINK_WORKER_URL` is set.
     #[test]
     #[ignore]
     fn worker_list_and_sign_in_roundtrip() {
-        let Ok(base) = std::env::var("G2MP_WORKER_URL") else { return };
+        let Ok(base) = std::env::var("VICELINK_WORKER_URL") else { return };
         let (id, secret) = generate_server_identity();
         let req = HeartbeatRequest {
             server_id: id.clone(), secret: secret.clone(), name: "Cross test".into(), host_name: "Tide".into(),
@@ -840,11 +840,11 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn winhttp_roundtrip_against_real_gottwoapples_master_router() {
+    fn winhttp_roundtrip_against_real_vicelink_master_router() {
         use std::net::SocketAddr;
         use std::sync::Arc;
 
-        use gottwoapples_master::{AppState, Config, SystemClock, build_router};
+        use vicelink_master::{AppState, Config, SystemClock, build_router};
 
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -996,7 +996,7 @@ mod tests {
     }
 
     /// Live HTTPS check against the real list service (needs internet):
-    /// `cargo test --release -p gottwoapples-mp live_master -- --ignored`
+    /// `cargo test --release -p vicelink-mp live_master -- --ignored`
     #[test]
     #[ignore = "needs internet and the live list service"]
     fn live_master_list_is_reachable_over_https() {

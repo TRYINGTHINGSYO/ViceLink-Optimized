@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::ByeReason;
+use vicelink_mp_proto::ByeReason;
 
 use crate::logger::LogHandle;
 use crate::session::{RosterChange, RosterPlayer};
@@ -100,7 +100,7 @@ impl SyncModule for PresenceModule {
                 }
                 let text = format!("{name} joined");
                 self.log_info(&format!("[presence] {text} (id={player_id})"));
-                crate::toasts::push(crate::toasts::ToastKind::Join, text.clone(), now);
+                crate::toasts::player_event(name, "joined the game", true, now);
                 self.show_notice(text, now);
             }
             RosterChange::Left {
@@ -117,7 +117,12 @@ impl SyncModule for PresenceModule {
                     _ => format!("{name} left"),
                 };
                 self.log_info(&format!("[presence] {text} (id={player_id}, {reason:?})"));
-                crate::toasts::push(crate::toasts::ToastKind::Leave, text.clone(), now);
+                let what = match reason {
+                    ByeReason::Timeout => "timed out",
+                    ByeReason::Kicked => "was kicked",
+                    _ => "left",
+                };
+                crate::toasts::player_event(name, what, false, now);
                 self.show_notice(text, now);
             }
             RosterChange::Synced => {}
@@ -132,8 +137,8 @@ mod tests {
     use super::*;
     use crate::net::NetQueues;
     use crate::session::SessionSnapshot;
-    use gottwoapples_game::budget::FrameBudget;
-    use gottwoapples_game::rva::RvaTable;
+    use vicelink_game::budget::FrameBudget;
+    use vicelink_game::rva::RvaTable;
     use std::sync::Arc;
     use tempfile::tempdir;
 
@@ -154,7 +159,7 @@ mod tests {
             player_tick_hz: 30,
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
-            negotiated_caps: gottwoapples_mp_proto::caps::ALL_V3,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
             is_hosting: true,
         });
 

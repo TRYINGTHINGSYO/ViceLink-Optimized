@@ -4,7 +4,7 @@
 
 Security reports are relevant for any component in this repository, including:
 - The `dxgi.dll` proxy and in-game trainer (`menyoo-dx12`, `proxy/`)
-- The co-op UDP server (`gottwoapples-server`) and wire-protocol parser (`gottwoapples-coop-proto`)
+- The co-op UDP server (`vicelink-server`) and wire-protocol parser (`vicelink-mp-proto`)
 - Plugin loading (`menyoo-plugin-sdk`) and installer scripts
 
 In particular, remote crashes, denial-of-service packets, memory safety issues, or unintended code execution via the co-op network protocol are high-priority security issues.

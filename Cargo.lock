@@ -146,74 +146,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gottwoapples-game"
-version = "1.0.0"
-dependencies = [
- "windows-sys",
-]
-
-[[package]]
-name = "gottwoapples-hookhub"
-version = "1.0.0"
-dependencies = [
- "tracing",
- "windows",
- "windows-sys",
-]
-
-[[package]]
-name = "gottwoapples-master"
-version = "1.0.0"
-dependencies = [
- "axum",
- "serde",
- "serde_json",
- "tokio",
- "tower",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "gottwoapples-mp"
-version = "1.0.2"
-dependencies = [
- "axum",
- "gottwoapples-game",
- "gottwoapples-hookhub",
- "gottwoapples-master",
- "gottwoapples-mp-proto",
- "gottwoapples-mp-server",
- "gottwoapples-mp-ui",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "windows",
- "windows-sys",
-]
-
-[[package]]
-name = "gottwoapples-mp-proto"
-version = "1.0.2"
-
-[[package]]
-name = "gottwoapples-mp-server"
-version = "1.0.2"
-dependencies = [
- "gottwoapples-mp-proto",
- "log",
- "windows-sys",
-]
-
-[[package]]
-name = "gottwoapples-mp-ui"
-version = "1.0.0"
-dependencies = [
- "windows",
-]
-
-[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -728,6 +660,74 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "vicelink-game"
+version = "1.0.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
+name = "vicelink-hookhub"
+version = "1.0.0"
+dependencies = [
+ "tracing",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
+name = "vicelink-master"
+version = "1.0.0"
+dependencies = [
+ "axum",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "vicelink-mp"
+version = "1.0.2"
+dependencies = [
+ "axum",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "vicelink-game",
+ "vicelink-hookhub",
+ "vicelink-master",
+ "vicelink-mp-proto",
+ "vicelink-mp-server",
+ "vicelink-mp-ui",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
+name = "vicelink-mp-proto"
+version = "1.0.2"
+
+[[package]]
+name = "vicelink-mp-server"
+version = "1.0.2"
+dependencies = [
+ "log",
+ "vicelink-mp-proto",
+ "windows-sys",
+]
+
+[[package]]
+name = "vicelink-mp-ui"
+version = "1.0.0"
+dependencies = [
+ "windows",
+]
 
 [[package]]
 name = "wasi"

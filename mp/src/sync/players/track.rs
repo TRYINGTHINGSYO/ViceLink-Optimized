@@ -8,11 +8,11 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::ped::{
+use vicelink_game::ped::{
     INFERRED_JUMP_MIN_VZ_MPS, LocalPedState, PedDiscreteState, RemotePedTarget, TakeoffEvent,
     TakeoffKind, WirePlayerState, dist_3d, heading_delta_deg, hermite, lerp_heading_deg,
 };
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::{
     DEFAULT_PLAYER_TICK_HZ, PlayerDiscreteState, PlayerState, pflag, seq_newer,
 };
 
@@ -32,19 +32,19 @@ pub const IDLE_SEND_INTERVAL: Duration = Duration::from_millis(200);
 /// Default active send interval (30 Hz ≈ 33.33 ms).
 pub const DEFAULT_ACTIVE_SEND_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 
-/// Converts `gottwoapples_game::ped::PedDiscreteState` 1:1 into wire [`PlayerDiscreteState`].
+/// Converts `vicelink_game::ped::PedDiscreteState` 1:1 into wire [`PlayerDiscreteState`].
 #[inline]
 pub fn ped_to_proto_discrete(s: PedDiscreteState) -> PlayerDiscreteState {
     PlayerDiscreteState::from_u16(s.as_u16()).unwrap_or(PlayerDiscreteState::Idle)
 }
 
-/// Converts wire [`PlayerDiscreteState`] 1:1 into `gottwoapples_game::ped::PedDiscreteState`.
+/// Converts wire [`PlayerDiscreteState`] 1:1 into `vicelink_game::ped::PedDiscreteState`.
 #[inline]
 pub fn proto_to_ped_discrete(s: PlayerDiscreteState) -> PedDiscreteState {
     PedDiscreteState::from_u16(s as u16).unwrap_or(PedDiscreteState::Idle)
 }
 
-/// Converts `gottwoapples_game::ped::WirePlayerState` into `gottwoapples_mp_proto::PlayerState`.
+/// Converts `vicelink_game::ped::WirePlayerState` into `vicelink_mp_proto::PlayerState`.
 #[inline]
 pub fn wire_to_proto(w: &WirePlayerState) -> PlayerState {
     PlayerState {
@@ -62,7 +62,7 @@ pub fn wire_to_proto(w: &WirePlayerState) -> PlayerState {
     }
 }
 
-/// Converts `gottwoapples_mp_proto::PlayerState` into `gottwoapples_game::ped::WirePlayerState`.
+/// Converts `vicelink_mp_proto::PlayerState` into `vicelink_game::ped::WirePlayerState`.
 #[inline]
 pub fn proto_to_wire(p: &PlayerState) -> WirePlayerState {
     WirePlayerState {
@@ -147,7 +147,7 @@ pub fn build_outbound_player_state(
     } else {
         state.move_blend_ratio = state
             .move_blend_ratio
-            .clamp(0.0, gottwoapples_mp_proto::MAX_MOVE_BLEND_RATIO);
+            .clamp(0.0, vicelink_mp_proto::MAX_MOVE_BLEND_RATIO);
     }
     state
 }
@@ -304,7 +304,7 @@ pub struct SampledPlayerState {
 }
 
 impl SampledPlayerState {
-    /// Builds a [`RemotePedTarget`] consumable by `gottwoapples_game::ped`.
+    /// Builds a [`RemotePedTarget`] consumable by `vicelink_game::ped`.
     pub fn to_remote_target(&self) -> RemotePedTarget {
         let wire = proto_to_wire(&self.state);
         let mut target = RemotePedTarget::from_wire_state(&wire, self.at_ms);
@@ -335,8 +335,10 @@ pub struct PlayerTrack {
     takeoffs: VecDeque<TakeoffEvent>,
     /// Shots counted from raw packets (see [`count_shots`]).
     shot_count: u16,
-    /// Sender time of the last counted shot while the `SHOOTING` flag stays set.
-    last_shot_ms: Option<f64>,
+    /// `(press, last shot)` sender times while the `SHOOTING` flag stays set.
+    last_shot_ms: Option<(f64, f64)>,
+    /// Shots counted from packets, waiting for playback to reach their sender time (beta.9).
+    pending_shots: VecDeque<f64>,
 }
 
 /// While a player holds the trigger, one more shot is counted every this many ms.
@@ -346,27 +348,58 @@ pub struct PlayerTrack {
 pub const AUTO_FIRE_INTERVAL_MS: f64 = 100.0;
 /// Most shots added for one packet (a long packet gap must not spray a burst).
 const MAX_SHOTS_PER_PACKET: u16 = 3;
+/// An automatic weapon fires again only once the trigger has been held this long. beta.8 logs:
+/// one pistol pull keeps the flag set 95-126 ms, which the old rule turned into two shots.
+pub const AUTO_HOLD_MS: f64 = 150.0;
+/// Shots kept waiting for playback.
+const MAX_PENDING_SHOTS: usize = 12;
 
-/// Advances `count` for one received packet: a rising `SHOOTING` edge is one shot, and while
-/// it stays set another shot every [`AUTO_FIRE_INTERVAL_MS`]. Unarmed players never shoot.
-pub fn count_shots(count: &mut u16, last_shot_ms: &mut Option<f64>, state: &PlayerState, ts_ms: f64) {
+/// Weapons that keep firing while the trigger is held; every other gun fires once per press.
+pub fn is_automatic(weapon_hash: u32) -> bool {
+    use crate::weapons::WeaponClass::{Heavy, Rifle, Smg};
+    matches!(crate::weapons::class_of(weapon_hash), Some(Smg | Rifle | Heavy))
+}
+
+/// Queues the shots one received packet adds, at their sender times: a rising `SHOOTING` edge is
+/// one shot; with an automatic weapon held past [`AUTO_HOLD_MS`], one more every
+/// [`AUTO_FIRE_INTERVAL_MS`]. Unarmed players never shoot.
+pub fn count_shots(pending: &mut VecDeque<f64>, fire: &mut Option<(f64, f64)>, state: &PlayerState, ts_ms: f64, auto: bool) {
     if !state.has_flag(pflag::SHOOTING) || state.weapon_hash == 0 {
-        *last_shot_ms = None;
+        *fire = None;
         return;
     }
-    match *last_shot_ms {
-        None => {
-            *count = count.wrapping_add(1);
-            *last_shot_ms = Some(ts_ms);
+    let mut push = |t: f64| {
+        if pending.len() == MAX_PENDING_SHOTS {
+            pending.pop_front();
         }
-        Some(last) => {
+        pending.push_back(t);
+    };
+    match *fire {
+        None => {
+            push(ts_ms);
+            *fire = Some((ts_ms, ts_ms));
+        }
+        Some((press, last)) => {
+            if !auto || ts_ms - press < AUTO_HOLD_MS {
+                return;
+            }
             let due = ((ts_ms - last) / AUTO_FIRE_INTERVAL_MS).floor();
             if due >= 1.0 {
                 let n = (due as u16).min(MAX_SHOTS_PER_PACKET);
-                *count = count.wrapping_add(n);
-                *last_shot_ms = Some(last + due * AUTO_FIRE_INTERVAL_MS);
+                for k in 1..=n {
+                    push(last + f64::from(k) * AUTO_FIRE_INTERVAL_MS);
+                }
+                *fire = Some((press, last + due * AUTO_FIRE_INTERVAL_MS));
             }
         }
+    }
+}
+
+/// Moves queued shots whose sender time playback has reached (`target_ms`) into `count`.
+fn release_shots(pending: &mut VecDeque<f64>, count: &mut u16, target_ms: f64) {
+    while pending.front().is_some_and(|&t| t <= target_ms) {
+        pending.pop_front();
+        *count = count.wrapping_add(1);
     }
 }
 
@@ -397,6 +430,7 @@ impl PlayerTrack {
             takeoffs: VecDeque::with_capacity(TAKEOFF_HISTORY),
             shot_count: 0,
             last_shot_ms: None,
+            pending_shots: VecDeque::with_capacity(MAX_PENDING_SHOTS),
         }
     }
 
@@ -529,7 +563,7 @@ impl PlayerTrack {
             self.hist.pop_front();
         }
         self.hist.push_back((ts_ms, state));
-        count_shots(&mut self.shot_count, &mut self.last_shot_ms, &state, ts_ms);
+        count_shots(&mut self.pending_shots, &mut self.last_shot_ms, &state, ts_ms, is_automatic(state.weapon_hash));
         outcome
     }
 
@@ -549,6 +583,8 @@ impl PlayerTrack {
             target_ms = prev;
         }
         self.last_target_ms = Some(target_ms);
+        // Shots fire when playback reaches them, in step with the copy's animation.
+        release_shots(&mut self.pending_shots, &mut self.shot_count, target_ms);
 
         let (first_ms, first) = *self.hist.front()?;
         let (last_ms, last) = *self.hist.back()?;
@@ -801,21 +837,40 @@ mod shot_count_tests {
 
     #[test]
     fn single_shots_auto_fire_and_unarmed() {
-        let (mut n, mut last) = (0u16, None);
-        count_shots(&mut n, &mut last, &st(true, 7), 0.0);
-        assert_eq!(n, 1, "rising edge = one shot");
-        count_shots(&mut n, &mut last, &st(true, 7), 33.0);
-        count_shots(&mut n, &mut last, &st(true, 7), 66.0);
-        assert_eq!(n, 1, "held < 100 ms adds nothing");
-        count_shots(&mut n, &mut last, &st(true, 7), 100.0);
+        let (mut q, mut fire) = (VecDeque::new(), None);
+        // Pistol: one pull holding the flag 126 ms is one shot (beta.8 made it two).
+        count_shots(&mut q, &mut fire, &st(true, 7), 0.0, false);
+        count_shots(&mut q, &mut fire, &st(true, 7), 126.0, false);
+        assert_eq!(q.len(), 1, "single-shot gun: one shot per press");
+        count_shots(&mut q, &mut fire, &st(false, 7), 160.0, false);
+        count_shots(&mut q, &mut fire, &st(true, 7), 200.0, false);
+        assert_eq!(q.len(), 2, "release then press = new shot");
+
+        // Automatic: nothing extra before AUTO_HOLD_MS, then one per interval, capped.
+        let (mut q, mut fire) = (VecDeque::new(), None);
+        count_shots(&mut q, &mut fire, &st(true, 7), 0.0, true);
+        count_shots(&mut q, &mut fire, &st(true, 7), 120.0, true);
+        assert_eq!(q.len(), 1, "held < 150 ms adds nothing");
+        count_shots(&mut q, &mut fire, &st(true, 7), 200.0, true);
+        assert_eq!(q.iter().copied().collect::<Vec<_>>(), vec![0.0, 100.0, 200.0]);
+        count_shots(&mut q, &mut fire, &st(true, 7), 1_200.0, true);
+        assert_eq!(q.len(), 3 + MAX_SHOTS_PER_PACKET as usize, "a long gap is capped");
+
+        // Unarmed never shoots.
+        let (mut q, mut fire) = (VecDeque::new(), None);
+        count_shots(&mut q, &mut fire, &st(true, 0), 0.0, true);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn shots_wait_for_playback() {
+        let mut q: VecDeque<f64> = [100.0, 200.0, 300.0].into();
+        let mut n = 0u16;
+        release_shots(&mut q, &mut n, 50.0);
+        assert_eq!(n, 0, "playback has not reached the first shot");
+        release_shots(&mut q, &mut n, 210.0);
         assert_eq!(n, 2);
-        count_shots(&mut n, &mut last, &st(true, 7), 1_000.0);
-        assert_eq!(n, 2 + MAX_SHOTS_PER_PACKET, "a long gap is capped");
-        count_shots(&mut n, &mut last, &st(false, 7), 1_033.0);
-        count_shots(&mut n, &mut last, &st(true, 7), 1_066.0);
-        assert_eq!(n, 3 + MAX_SHOTS_PER_PACKET, "release then press = new shot");
-        count_shots(&mut n, &mut last, &st(false, 0), 1_100.0);
-        count_shots(&mut n, &mut last, &st(true, 0), 1_133.0);
-        assert_eq!(n, 3 + MAX_SHOTS_PER_PACKET, "unarmed never shoots");
+        release_shots(&mut q, &mut n, 1_000.0);
+        assert_eq!((n, q.len()), (3, 0));
     }
 }

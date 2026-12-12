@@ -10,7 +10,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::{
     Bye, ByeReason, DecodeError, EntityAdmitted, EntityStateMsg, EventPayload, Header, Hello,
     InfoRequest, InfoResponse, MAX_REASON_BYTES, MP_VERSION, PROTO_VERSION, Packet, PacketType,
     Payload, PedLooksState, Ping, PlayerPoseMsg, PlayerState, PlayerStateMsg, Pong, Refuse,
@@ -209,7 +209,7 @@ impl Server {
         if let Some(ref configured) = self.cfg.host_name {
             let trimmed = configured.trim();
             if !trimmed.is_empty() {
-                return truncate_utf8(trimmed, gottwoapples_mp_proto::MAX_NAME_BYTES);
+                return truncate_utf8(trimmed, vicelink_mp_proto::MAX_NAME_BYTES);
             }
         }
         self.clients
@@ -224,7 +224,7 @@ impl Server {
         if let Some(ref configured) = self.cfg.host_name {
             let trimmed = configured.trim();
             if !trimmed.is_empty() {
-                let target = truncate_utf8(trimmed, gottwoapples_mp_proto::MAX_NAME_BYTES);
+                let target = truncate_utf8(trimmed, vicelink_mp_proto::MAX_NAME_BYTES);
                 return self
                     .clients
                     .iter()
@@ -319,7 +319,7 @@ impl Server {
             let suffix = format!(" ({n})");
             let prefix = truncate_utf8(
                 &base,
-                gottwoapples_mp_proto::MAX_NAME_BYTES.saturating_sub(suffix.len()),
+                vicelink_mp_proto::MAX_NAME_BYTES.saturating_sub(suffix.len()),
             );
             let candidate = format!("{prefix}{suffix}");
             if !self
@@ -861,7 +861,7 @@ impl Server {
     /// Relays one voice frame to every `VOICE` peer within `voice_range_m`, with the volume set
     /// from distance (full up to 4 m, then falling off as a square to silence at the range).
     /// Peers whose position is not known yet don't get it.
-    fn on_voice(&mut self, src: SocketAddr, header: Header, mut msg: gottwoapples_mp_proto::voice::VoiceMsg, now: Instant) -> Vec<Datagram> {
+    fn on_voice(&mut self, src: SocketAddr, header: Header, mut msg: vicelink_mp_proto::voice::VoiceMsg, now: Instant) -> Vec<Datagram> {
         let Some(idx) = self.client_by_addr(src) else { return Vec::new() };
         let now_ms = self.server_time_ms_u64(now);
         let (sender_id, sender_pos) = {
@@ -1104,8 +1104,8 @@ impl Server {
     fn police_pvp_events(
         &self,
         sender_id: u16,
-        events: Vec<gottwoapples_mp_proto::ReliableEvent>,
-    ) -> Vec<gottwoapples_mp_proto::ReliableEvent> {
+        events: Vec<vicelink_mp_proto::ReliableEvent>,
+    ) -> Vec<vicelink_mp_proto::ReliableEvent> {
         let pvp = self.pvp_enabled();
         let other_player = |id: u16| id != sender_id && self.clients.iter().any(|c| c.id == id);
         events
@@ -1320,7 +1320,7 @@ impl Server {
         &mut self,
         src: SocketAddr,
         header: Header,
-        req: gottwoapples_mp_proto::EntityAdmitRequest,
+        req: vicelink_mp_proto::EntityAdmitRequest,
         now: Instant,
     ) -> Vec<Datagram> {
         let Some(idx) = self.client_by_addr(src) else { return Vec::new() };
@@ -1380,7 +1380,7 @@ impl Server {
             .registry
             .update_states(sender_id, &msg, now)
             .into_iter()
-            .partition(|e| e.state.kind() == gottwoapples_mp_proto::EntityKind::Ped);
+            .partition(|e| e.state.kind() == vicelink_mp_proto::EntityKind::Ped);
         let ped_out = self.npc_relay_states(sender_id, header, peds);
         if accepted.is_empty() {
             return ped_out;
@@ -1648,7 +1648,7 @@ impl Server {
 mod tests {
     use super::*;
     use crate::session_events::{SessionEvent, decode_session_event};
-    use gottwoapples_mp_proto::{EventPayload, caps};
+    use vicelink_mp_proto::{EventPayload, caps};
 
     fn addr(n: u8) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], 30_000 + u16::from(n)))
@@ -1775,7 +1775,7 @@ mod tests {
 
     #[test]
     fn pvp_hits_reach_only_the_victim_and_only_when_host_enables_pvp() {
-        use gottwoapples_mp_proto::ReliableEvent;
+        use vicelink_mp_proto::ReliableEvent;
         let t0 = Instant::now();
         let mut srv = Server::new(Config::default(), t0);
         let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Host"), t0);
@@ -2029,13 +2029,13 @@ mod tests {
 
     fn chat_pkt(seq: u16, event_seq: u16, text: &str) -> Vec<u8> {
         Packet::new(seq, 0, 0, 50, Payload::ReliableEvents(ReliableEventsMsg {
-            events: vec![gottwoapples_mp_proto::ReliableEvent { event_seq, sender_id: 0, payload: EventPayload::Chat { text: text.into() } }],
+            events: vec![vicelink_mp_proto::ReliableEvent { event_seq, sender_id: 0, payload: EventPayload::Chat { text: text.into() } }],
         }))
         .encode()
         .unwrap()
     }
 
-    fn events_for(out: &[Datagram], target: SocketAddr) -> Vec<gottwoapples_mp_proto::ReliableEvent> {
+    fn events_for(out: &[Datagram], target: SocketAddr) -> Vec<vicelink_mp_proto::ReliableEvent> {
         decode_for(out, target)
             .into_iter()
             .filter_map(|p| match p.payload {
@@ -2143,7 +2143,7 @@ mod tests {
 
     #[test]
     fn voice_reaches_only_peers_in_range_with_distance_gain() {
-        use gottwoapples_mp_proto::voice::{CODEC_IMA_ADPCM, FRAME_BYTES, VoiceMsg};
+        use vicelink_mp_proto::voice::{CODEC_IMA_ADPCM, FRAME_BYTES, VoiceMsg};
         assert_eq!(voice_gain(2.0, 60.0), Some(255));
         assert!(voice_gain(30.0, 60.0).unwrap() < voice_gain(10.0, 60.0).unwrap());
         assert_eq!(voice_gain(61.0, 60.0), None);
@@ -2172,7 +2172,7 @@ mod tests {
         let evs = |out: &[Datagram], a| events_for(out, a).iter().filter_map(decode_session_event).collect::<Vec<_>>();
         let ev_pkt = |seq: u16, event_seq: u16, payload: EventPayload| {
             Packet::new(seq, 0, 0, 50, Payload::ReliableEvents(ReliableEventsMsg {
-                events: vec![gottwoapples_mp_proto::ReliableEvent { event_seq, sender_id: 0, payload }],
+                events: vec![vicelink_mp_proto::ReliableEvent { event_seq, sender_id: 0, payload }],
             }))
             .encode()
             .unwrap()
@@ -2366,10 +2366,10 @@ mod tests {
             0,
             50,
             Payload::ReliableEvents(ReliableEventsMsg {
-                events: vec![gottwoapples_mp_proto::ReliableEvent {
+                events: vec![vicelink_mp_proto::ReliableEvent {
                     event_seq: 0,
                     sender_id: 0,
-                    payload: EventPayload::Chat { text: "$G2MP:J:99:Fake".into() },
+                    payload: EventPayload::Chat { text: "$VLMP:J:99:Fake".into() },
                 }],
             }),
         )
@@ -2391,7 +2391,7 @@ mod tests {
 
     #[test]
     fn world_event_relays_to_others_and_caches_host_state_for_late_joiners() {
-        use gottwoapples_mp_proto::ReliableEvent;
+        use vicelink_mp_proto::ReliableEvent;
 
         let t0 = Instant::now();
         let mut cfg = Config::default();
@@ -2520,7 +2520,7 @@ mod tests {
 
     #[test]
     fn ped_looks_relays_caches_for_late_joiners_and_skips_legacy_1_0_1_clients() {
-        use gottwoapples_mp_proto::{PedLooksItem, PedLooksState, ReliableEvent};
+        use vicelink_mp_proto::{PedLooksItem, PedLooksState, ReliableEvent};
 
         let t0 = Instant::now();
         let mut srv = Server::new(Config::default(), t0);
@@ -2706,7 +2706,7 @@ mod tests {
 
     #[test]
     fn vehicle_looks_relays_caches_for_late_joiners_and_skips_legacy_clients() {
-        use gottwoapples_mp_proto::{
+        use vicelink_mp_proto::{
             ReliableEvent, VehicleLooksPart, VehicleLooksState, vlook_flag,
         };
 
@@ -2906,7 +2906,7 @@ mod tests {
 
     #[test]
     fn player_pose_relays_immediately_enforces_latest_wins_and_isolates_legacy_clients() {
-        use gottwoapples_mp_proto::{BoneRotation, ClothingPartPose, pose_flag};
+        use vicelink_mp_proto::{BoneRotation, ClothingPartPose, pose_flag};
 
         let t0 = Instant::now();
         let mut srv = Server::new(Config::default(), t0);
@@ -3022,7 +3022,7 @@ mod tests {
 
     #[test]
     fn player_pose_distance_tiered_rates_and_clothing_stripping() {
-        use gottwoapples_mp_proto::{BoneRotation, ClothingPartPose, pose_flag};
+        use vicelink_mp_proto::{BoneRotation, ClothingPartPose, pose_flag};
 
         let t0 = Instant::now();
         let mut srv = Server::new(Config::default(), t0);
@@ -3135,7 +3135,7 @@ mod tests {
 
     #[test]
     fn player_pose_8_player_byte_budget() {
-        use gottwoapples_mp_proto::{BoneRotation, POSE_KEYFRAME_INTERVAL, pose_flag};
+        use vicelink_mp_proto::{BoneRotation, POSE_KEYFRAME_INTERVAL, pose_flag};
 
         let t0 = Instant::now();
         let mut srv = Server::new(Config { max_players: 8, ..Config::default() }, t0);
@@ -3197,7 +3197,7 @@ mod tests {
                 )
                 .encode()
                 .unwrap();
-                assert!(raw.len() <= gottwoapples_mp_proto::MAX_PACKET_SIZE);
+                assert!(raw.len() <= vicelink_mp_proto::MAX_PACKET_SIZE);
                 if sender_i == 0 {
                     total_client_tx_bytes += raw.len();
                 }

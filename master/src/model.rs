@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! JSON API types and strict input validation for `gottwoapples-master`.
+//! JSON API types and strict input validation for `vicelink-master`.
 
 use std::net::{IpAddr, SocketAddr};
 

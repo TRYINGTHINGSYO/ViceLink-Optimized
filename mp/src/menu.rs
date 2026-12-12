@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pure-Rust MP menu, live HUD, Host/Join/Leave pages, settings, and About page wiring on top of
-//! `gottwoapples-mp-ui`.
+//! `vicelink-mp-ui`.
 //!
 //! Zero Win32 or D3D12 dependencies so every interaction (F11 open/close, Host/Join/Leave,
 //! Public+Tunnel privacy confirm dialog, Connected HUD, Preview HUD, Profiler toggle, About fields)
 //! can be verified deterministically in unit tests.
 
-use gottwoapples_mp_proto::MP_VERSION;
+use vicelink_mp_proto::MP_VERSION;
 
 /// Release tag shown after the version in the HUD corner and About (change it with every release;
 /// `tools/make_release.py` checks it against the release name).
-pub const MP_PRERELEASE: &str = "-beta.8";
-use gottwoapples_mp_ui::{
+pub const MP_PRERELEASE: &str = "-beta.9";
+use vicelink_mp_ui::{
     ConfirmDialog, Hud, InputEvent, InputState, Menu, MenuAnchor, MenuItem, MenuItemKind,
     MenuPage, PressTimer, ServerEntry as UiServerEntry, TextInputField, UiAction, UiState,
     handle_ui_input,
@@ -100,9 +100,6 @@ pub const KICKED_BY_HOST_REASON: &str = "You were kicked by the host.";
 
 const MAX_PLAYERS_CHOICES: &[u8] = &[2, 4, 8, 12, 16, 32];
 
-const UI_OFFSET_STEPS: [i8; 17] = [
-    -40, -35, -30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 35, 40,
-];
 
 /// Live diagnostics shown on the About page.
 #[derive(Clone, Debug, PartialEq)]
@@ -238,6 +235,8 @@ pub struct MpMenuController {
     /// Chat box opened with the chat key: close the menu again once the message is sent or
     /// cancelled.
     quick_chat: bool,
+    /// "Move menu" mode (beta.9): arrows move the menu live; holds the offsets to restore on Esc.
+    moving: Option<(i8, i8)>,
     /// Waiting for a key press to rebind the menu or chat key.
     binding: Option<BindTarget>,
     /// Sanitized public servers currently shown on the Server Browser page (capped at 30).
@@ -276,6 +275,7 @@ impl MpMenuController {
             host_copy_feedback: None,
             selected_player_id: None,
             quick_chat: false,
+            moving: None,
             binding: None,
             browser_rows: Vec::new(),
             browser_loading: false,
@@ -292,7 +292,7 @@ impl MpMenuController {
         ctrl
     }
 
-    /// Returns the formatted version badge (`"Vice Link 1.0.2-beta.8"`).
+    /// Returns the formatted version badge (`"Vice Link 1.0.2-beta.9"`).
     pub fn version_badge() -> String {
         format!("Vice Link {MP_VERSION}{MP_PRERELEASE}")
     }
@@ -496,6 +496,16 @@ impl MpMenuController {
 
     /// Applies a single discrete [`InputEvent`] (typing, Ctrl+V paste, cursor keys, tests).
     pub fn handle_event(&mut self, event: InputEvent) -> MenuSideEffects {
+        if self.moving.is_some() && self.ui.menu.is_open() {
+            return self.move_menu_event(event);
+        }
+        if let Some((ox, oy)) = self.moving.take() {
+            // Menu was closed mid-move: undo it.
+            self.config.ui_offset_x = ox;
+            self.config.ui_offset_y = oy;
+            self.ui.set_menu_placement(self.config.menu_placement());
+            self.set_item_label("settings", "settings_ui_move", "Move menu");
+        }
         let was_open = self.ui.menu.is_open();
         let was_typing = self.ui.is_typing_text();
         let is_paste = matches!(event, InputEvent::Paste(_));
@@ -639,6 +649,36 @@ impl MpMenuController {
         opened
     }
 
+    /// One key in "Move menu" mode: arrows nudge 1 % per press (held keys repeat), Enter keeps the
+    /// spot, Esc puts it back.
+    fn move_menu_event(&mut self, event: InputEvent) -> MenuSideEffects {
+        let mut fx = MenuSideEffects::default();
+        let (dx, dy) = match event {
+            InputEvent::Left => (-1, 0),
+            InputEvent::Right => (1, 0),
+            InputEvent::Up => (0, -1),
+            InputEvent::Down => (0, 1),
+            InputEvent::Select | InputEvent::Back | InputEvent::ToggleOpen => {
+                let (ox, oy) = self.moving.take().unwrap_or_default();
+                if matches!(event, InputEvent::Select) {
+                    fx.save_config = true; // the saved mp.ini line is the record of where it went
+                } else {
+                    self.config.ui_offset_x = ox;
+                    self.config.ui_offset_y = oy;
+                    self.ui.set_menu_placement(self.config.menu_placement());
+                }
+                self.set_item_label("settings", "settings_ui_move", "Move menu");
+                return fx;
+            }
+            _ => return fx,
+        };
+        let clamp = |v: i8, d: i8| v.saturating_add(d).clamp(vicelink_mp_ui::MIN_OFFSET_PCT, vicelink_mp_ui::MAX_OFFSET_PCT);
+        self.config.ui_offset_x = clamp(self.config.ui_offset_x, dx);
+        self.config.ui_offset_y = clamp(self.config.ui_offset_y, dy);
+        self.ui.set_menu_placement(self.config.menu_placement());
+        fx
+    }
+
     /// After a quick-chat message is sent or cancelled, close the menu and go back to root.
     fn finish_quick_chat_if_done(&mut self, was_typing: bool) {
         if !self.quick_chat {
@@ -682,16 +722,16 @@ impl MpMenuController {
     }
 
     /// Rows for the held scoreboard: everyone in the roster, most kills first.
-    fn build_scoreboard(&self) -> gottwoapples_mp_ui::Scoreboard {
+    fn build_scoreboard(&self) -> vicelink_mp_ui::Scoreboard {
         let board = crate::sync::combat::board();
-        let mut rows: Vec<gottwoapples_mp_ui::ScoreRow> = self
+        let mut rows: Vec<vicelink_mp_ui::ScoreRow> = self
             .session
             .roster
             .iter()
             .map(|p| {
                 let sc = board.get(&p.id).copied().unwrap_or_default();
                 let is_local = p.id == self.session.local_player_id;
-                gottwoapples_mp_ui::ScoreRow {
+                vicelink_mp_ui::ScoreRow {
                     name: p.name.clone(),
                     kills: sc.kills,
                     deaths: sc.deaths,
@@ -703,25 +743,24 @@ impl MpMenuController {
             .collect();
         rows.sort_by(|a, b| b.kills.cmp(&a.kills).then(a.deaths.cmp(&b.deaths)).then(a.name.cmp(&b.name)));
         let server = if self.session.server_name.is_empty() { "Players".to_owned() } else { self.session.server_name.clone() };
-        gottwoapples_mp_ui::Scoreboard {
+        vicelink_mp_ui::Scoreboard {
             title: format!("{server}   {}/{}", self.session.roster.len(), self.session.max_players),
             rows,
         }
     }
 
-    /// Voice pills (who talks, held for as long as it lasts) on top of the notification toasts.
-    fn voice_pills(&self, now: std::time::Instant) -> Vec<gottwoapples_mp_ui::Toast> {
-        use gottwoapples_mp_ui::{Toast, ToastTone};
+    /// Who talks right now (you first), for the mid-right voice list (beta.9).
+    fn voice_rows(&self, now: std::time::Instant) -> Vec<vicelink_mp_ui::VoiceRow> {
+        use vicelink_mp_ui::VoiceRow;
         let mut v = Vec::new();
         if crate::voice::talking() {
-            v.push(Toast { tone: ToastTone::Good, text: format!("{} Talking", ic(gottwoapples_mp_ui::icons::ui::HEADSET_ON)), alpha: 255, slide: 0 });
+            v.push(VoiceRow { name: self.session.local_player_name.clone(), me: true });
         }
         for id in crate::voice::speaking(now) {
             if let Some(p) = self.session.roster.iter().find(|p| p.id == id) {
-                v.push(Toast { tone: ToastTone::Whisper, text: format!("{} {} is talking", ic(gottwoapples_mp_ui::icons::ui::HEADSET_ON), p.name), alpha: 255, slide: 0 });
+                v.push(VoiceRow { name: p.name.clone(), me: false });
             }
         }
-        v.extend(crate::toasts::visible(now));
         v
     }
 
@@ -757,7 +796,8 @@ impl MpMenuController {
             let hud = Hud::new(top_left, Self::version_badge())
                 .with_chat(chat)
                 .with_ping(self.session.rtt_ms)
-                .with_overlays(self.voice_pills(now), crate::toasts::card(now), board)
+                .with_overlays(crate::toasts::visible(now), crate::toasts::card(now), board)
+                .with_people(self.voice_rows(now), crate::toasts::player_banner(now))
                 .with_duel(duel, prompt);
             self.ui.set_hud(hud);
         } else if let Some(notice) = self.hud_notice.as_deref().filter(|s| !s.is_empty()) {
@@ -838,9 +878,22 @@ impl MpMenuController {
                     }
                 }
             }
-            UiAction::Triggered(id) if id.starts_with("quick_") => {
-                if let Ok(i) = id["quick_".len()..].parse::<usize>()
-                    && let Some(text) = QUICK_MESSAGES.get(i).and_then(|m| crate::chat::sanitize_message(m))
+            UiAction::Triggered(id) if id == "settings_ui_move" => {
+                self.moving = Some((self.config.ui_offset_x, self.config.ui_offset_y));
+                self.set_item_label("settings", "settings_ui_move", "Moving: arrows, Enter keeps, Esc undoes");
+            }
+            UiAction::Triggered(id) if id == "chat_quick_send" => {
+                let i = self
+                    .ui
+                    .menu
+                    .page("chat")
+                    .and_then(|p| p.items.iter().find(|i| i.id == "chat_quick"))
+                    .and_then(|i| match &i.kind {
+                        MenuItemKind::Choice { selected, .. } => Some(*selected),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                if let Some(text) = QUICK_MESSAGES.get(i).and_then(|m| crate::chat::sanitize_message(m))
                     && self.session.is_connected()
                 {
                     fx.session_action = Some(MenuSessionAction::SendChat(text));
@@ -1264,22 +1317,6 @@ impl MpMenuController {
                     let placement = self.config.menu_placement();
                     self.ui.set_menu_placement(placement);
                     fx.save_config = true;
-                } else if id == "settings_ui_offset_x"
-                    && let Some(&pct) = UI_OFFSET_STEPS.get(index)
-                    && self.config.ui_offset_x != pct
-                {
-                    self.config.ui_offset_x = pct;
-                    let placement = self.config.menu_placement();
-                    self.ui.set_menu_placement(placement);
-                    fx.save_config = true;
-                } else if id == "settings_ui_offset_y"
-                    && let Some(&pct) = UI_OFFSET_STEPS.get(index)
-                    && self.config.ui_offset_y != pct
-                {
-                    self.config.ui_offset_y = pct;
-                    let placement = self.config.menu_placement();
-                    self.ui.set_menu_placement(placement);
-                    fx.save_config = true;
                 } else if id == "settings_max_players"
                     && let Some(&n) = MAX_PLAYERS_CHOICES.get(index)
                     && self.config.max_players != n
@@ -1461,11 +1498,11 @@ impl MpMenuController {
                             .unwrap_or(root.items.len());
                         root.items.insert(
                             insert_at,
-                            MenuItem::submenu("players", format!("{}Players", ic(gottwoapples_mp_ui::icons::ui::GANGS)), "players").with_detail("Who's here"),
+                            MenuItem::submenu("players", format!("{}Players", ic(vicelink_mp_ui::icons::ui::GANGS)), "players").with_detail("Who's here"),
                         );
                         root.items.insert(
                             insert_at + 1,
-                            MenuItem::submenu("scoreboard", format!("{}Scoreboard", ic(gottwoapples_mp_ui::icons::ui::PROGRESS)), "scoreboard").with_detail("Kills and deaths"),
+                            MenuItem::submenu("scoreboard", format!("{}Scoreboard", ic(vicelink_mp_ui::icons::ui::PROGRESS)), "scoreboard").with_detail("Kills and deaths"),
                         );
                     }
                     if !has_chat {
@@ -1475,10 +1512,10 @@ impl MpMenuController {
                             .position(|i| i.id == "settings")
                             .unwrap_or(root.items.len());
                         root.items
-                            .insert(insert_at, MenuItem::submenu("chat", format!("{}Chat", ic(gottwoapples_mp_ui::icons::ui::BRIEF)), "chat").with_detail("Talk to everyone"));
+                            .insert(insert_at, MenuItem::submenu("chat", format!("{}Chat", ic(vicelink_mp_ui::icons::ui::BRIEF)), "chat").with_detail("Talk to everyone"));
                     }
                     if !has_leave {
-                        root.items.push(MenuItem::action("leave", format!("{}Leave", ic(gottwoapples_mp_ui::icons::ui::QUIT))).with_detail("Back to story mode"));
+                        root.items.push(MenuItem::action("leave", format!("{}Leave", ic(vicelink_mp_ui::icons::ui::QUIT))).with_detail("Back to story mode"));
                     }
                 } else {
                     if has_players || has_leave || has_chat {
@@ -1606,7 +1643,7 @@ impl MpMenuController {
             "",
             "Optional · opens your browser · your password stays with Fluxer",
         ));
-        use gottwoapples_mp_ui::icons::ui;
+        use vicelink_mp_ui::icons::ui;
         let items = sectioned(
             items,
             &[
@@ -1810,20 +1847,7 @@ impl MpMenuController {
     }
 
     fn sync_about_labels(&mut self) {
-        let menu_str = if self.about.our_menu_detected {
-            "Detected (bin\\dxgi.dll)"
-        } else {
-            "Not detected (standalone)"
-        };
-        let load_path = self.about.load_path.clone();
-        let owner = self.about.hookhub_owner.clone();
-        let pos_str = Self::format_player_pos(self.about.player_pos);
-
         self.set_label_value("about", "about_version", &Self::version_badge());
-        self.set_label_value("about", "about_load_path", &load_path);
-        self.set_label_value("about", "about_menu_detected", menu_str);
-        self.set_label_value("about", "about_hub_owner", &owner);
-        self.set_label_value("about", "about_player_pos", &pos_str);
     }
 
     fn read_text_field(&self, page_id: &str, item_id: &str) -> Option<String> {
@@ -1946,15 +1970,15 @@ impl MpMenuController {
         let mut pick = vec![
             MenuItem::choice("pick_cat", "Category", cats.iter().map(|c| (*c).to_owned()).collect(), self.pick_category),
             MenuItem::label("pick_info", "", info),
-            MenuItem::action("pick_confirm", format!("{}Keep This Character", ic(gottwoapples_mp_ui::icons::ui::CHECK))).with_enabled(self.pick_trying.is_some()),
-            MenuItem::action("pick_cancel", format!("{}{}", ic(gottwoapples_mp_ui::icons::ui::CROSS), if prof.character.is_none() && connected { "Stop Trying" } else { "Cancel" })),
+            MenuItem::action("pick_confirm", format!("{}Keep This Character", ic(vicelink_mp_ui::icons::ui::CHECK))).with_enabled(self.pick_trying.is_some()),
+            MenuItem::action("pick_cancel", format!("{}{}", ic(vicelink_mp_ui::icons::ui::CROSS), if prof.character.is_none() && connected { "Stop Trying" } else { "Cancel" })),
         ];
         if shown.is_empty() {
             let why = if asked == 0 { "Checking models with the game..." } else { "None in this game" };
             pick.push(MenuItem::label("pick_none", why, ""));
         }
         for (i, e) in shown.iter().enumerate() {
-            let mark = if self.pick_trying.as_ref().is_some_and(|c| c.model == e.key) { ic(gottwoapples_mp_ui::icons::ui::ARROW) } else { String::new() };
+            let mark = if self.pick_trying.as_ref().is_some_and(|c| c.model == e.key) { ic(vicelink_mp_ui::icons::ui::ARROW) } else { String::new() };
             pick.push(MenuItem::action(format!("pick_m_{i}"), format!("{mark}{}", crate::characters::pretty(e.name))).with_enabled(connected));
         }
 
@@ -1975,6 +1999,14 @@ impl MpMenuController {
                     }
                     page.sync_scroll();
                 }
+            }
+        });
+    }
+
+    fn set_item_label(&mut self, page_id: &str, item_id: &str, label: &str) {
+        self.ui.with_menu_mut(|m| {
+            if let Some(item) = m.page_mut(page_id).and_then(|p| p.items.iter_mut().find(|i| i.id == item_id)) {
+                item.label = label.to_owned();
             }
         });
     }
@@ -2072,9 +2104,9 @@ fn sectioned(mut items: Vec<MenuItem>, sections: &[(u8, &str, &[(&str, u8)])]) -
     out
 }
 
-/// The text character that draws UI icon `key` (see `gottwoapples_mp_ui::icons::ui`).
+/// The text character that draws UI icon `key` (see `vicelink_mp_ui::icons::ui`).
 fn ic(key: u8) -> String {
-    gottwoapples_mp_ui::icons::icon_char(key).to_string()
+    vicelink_mp_ui::icons::icon_char(key).to_string()
 }
 
 fn closest_index<T: Copy + Into<i32>>(list: &[T], v: T) -> usize {
@@ -2091,23 +2123,6 @@ fn max_players_choice_index(max_players: u8) -> usize {
         .iter()
         .position(|&v| v == max_players)
         .unwrap_or(2) // default index 2 => 8 players
-}
-
-fn format_offset_pct(pct: i8) -> String {
-    if pct > 0 {
-        format!("+{pct}%")
-    } else {
-        format!("{pct}%")
-    }
-}
-
-fn ui_offset_choice_index(pct: i8) -> usize {
-    UI_OFFSET_STEPS
-        .iter()
-        .enumerate()
-        .min_by_key(|&(_, &step)| (i16::from(step) - i16::from(pct)).abs())
-        .map(|(i, _)| i)
-        .unwrap_or(8) // 0%
 }
 
 /// One-press chat lines on the Chat page.
@@ -2141,7 +2156,7 @@ fn build_mp_menu(
     about: &AboutSnapshot,
     host_status: &HostStatusSnapshot,
 ) -> Menu {
-    use gottwoapples_mp_ui::icons::ui;
+    use vicelink_mp_ui::icons::ui;
     let tile = |id: &str, icon: u8, label: &str, target: &str, detail: &str| {
         MenuItem::submenu(id, format!("{}{label}", ic(icon)), target).with_detail(detail)
     };
@@ -2201,7 +2216,7 @@ fn build_mp_menu(
             MenuItem::text_input(
                 "join_password",
                 "Password",
-                TextInputField::new("Only if the server has one", gottwoapples_mp_proto::MAX_PASSWORD_BYTES)
+                TextInputField::new("Only if the server has one", vicelink_mp_proto::MAX_PASSWORD_BYTES)
                     .with_value(&config.join_password),
             ),
             MenuItem::action("join_connect", "Connect"),
@@ -2239,12 +2254,14 @@ fn build_mp_menu(
         "Message",
         TextInputField::new("Type a message, Enter to send", crate::chat::MAX_CHAT_INPUT_CHARS),
     )];
-    chat_items.extend(
-        QUICK_MESSAGES
-            .iter()
-            .enumerate()
-            .map(|(i, m)| MenuItem::action(format!("quick_{i}"), format!("Quick: {m}"))),
-    );
+    // beta.9: two rows instead of one per message — pick with Left/Right, send with Enter.
+    chat_items.push(MenuItem::choice(
+        "chat_quick",
+        "Quick message",
+        QUICK_MESSAGES.iter().map(|m| (*m).to_owned()).collect(),
+        0,
+    ));
+    chat_items.push(MenuItem::action("chat_quick_send", "Send quick message"));
     let chat = MenuPage::new("chat", "Chat", chat_items)
     .with_wide(true);
 
@@ -2256,7 +2273,6 @@ fn build_mp_menu(
     .with_wide(true);
 
     let max_player_labels: Vec<String> = MAX_PLAYERS_CHOICES.iter().map(u8::to_string).collect();
-    let offset_labels: Vec<String> = UI_OFFSET_STEPS.iter().copied().map(format_offset_pct).collect();
     let settings = MenuPage::new(
         "settings",
         "Settings",
@@ -2280,18 +2296,7 @@ fn build_mp_menu(
                     .position(|&a| a == config.ui_anchor)
                     .unwrap_or(4),
             ),
-            MenuItem::choice(
-                "settings_ui_offset_x",
-                "Menu X Offset",
-                offset_labels.clone(),
-                ui_offset_choice_index(config.ui_offset_x),
-            ),
-            MenuItem::choice(
-                "settings_ui_offset_y",
-                "Menu Y Offset",
-                offset_labels,
-                ui_offset_choice_index(config.ui_offset_y),
-            ),
+            MenuItem::action("settings_ui_move", "Move menu").with_detail("Arrows move it, Enter keeps, Esc undoes"),
             MenuItem::toggle("settings_nameplates", "Nameplates", config.nameplates),
             MenuItem::toggle("settings_player_blips", "Player Blips", config.player_blips),
             MenuItem::choice(
@@ -2363,8 +2368,7 @@ fn build_mp_menu(
                     "Screen",
                     &[
                         ("settings_ui_anchor", ui::LOCATION),
-                        ("settings_ui_offset_x", ui::ARROW),
-                        ("settings_ui_offset_y", ui::ARROW),
+                        ("settings_ui_move", ui::ARROW),
                         ("settings_preview_hud", ui::STAR),
                         ("settings_profiler", ui::PROGRESS),
                     ],
@@ -2381,7 +2385,7 @@ fn build_mp_menu(
         "Host Settings",
         vec![
             MenuItem::toggle("settings_pvp", "PvP (players can kill each other)", config.pvp),
-            MenuItem::toggle("settings_npc_sync", "Shared NPCs (from your next host)", config.npc_sync),
+            MenuItem::toggle("settings_npc_sync", "Shared NPCs (test, from your next host)", config.npc_sync),
             MenuItem::submenu("duel_settings", "1v1 Duel Settings", "duel_settings"),
             MenuItem::choice(
                 "host_time",
@@ -2397,7 +2401,7 @@ fn build_mp_menu(
             MenuItem::text_input(
                 "settings_password",
                 "Server Password (next host)",
-                TextInputField::new("Empty = anyone can join", gottwoapples_mp_proto::MAX_PASSWORD_BYTES)
+                TextInputField::new("Empty = anyone can join", vicelink_mp_proto::MAX_PASSWORD_BYTES)
                     .with_value(&config.server_password),
             ),
             MenuItem::toggle(
@@ -2472,24 +2476,16 @@ fn build_mp_menu(
     .with_wide(true)
     .with_max_visible_rows(14);
 
-    let menu_str = if about.our_menu_detected {
-        "Detected (bin\\dxgi.dll)"
-    } else {
-        "Not detected (standalone)"
-    };
+    // beta.9: no technical rows (paths, hook owner, position); those stay in the log.
+    let _ = about;
     let about_page = MenuPage::new(
         "about",
         "About",
         vec![
             MenuItem::label("about_version", "Version", MpMenuController::version_badge()),
-            MenuItem::label("about_load_path", "Load Path", &about.load_path),
-            MenuItem::label("about_menu_detected", "Our Menu", menu_str),
-            MenuItem::label("about_hub_owner", "HookHub Owner", &about.hookhub_owner),
-            MenuItem::label(
-                "about_player_pos",
-                "Player",
-                MpMenuController::format_player_pos(about.player_pos),
-            ),
+            MenuItem::label("about_what", "Vice Link", "play GTA VI online with friends"),
+            MenuItem::label("about_host", "Host", "share a link or address, friends join"),
+            MenuItem::label("about_help", "Help", "your log: mods\\ViceLink\\ViceLink.log"),
             // Required credit (LICENSE-ATTRIBUTION.md, GPL-3.0 7(b)/(c)); Vice Link is a modified version.
             MenuItem::label("about_mod", "Vice Link", "modified version of GotTwoApples MP"),
             MenuItem::label("about_credit", "Based on", "GotTwoApples by TideOPL and contributors"),
@@ -2583,7 +2579,7 @@ mod tests {
 
     use super::*;
     use crate::host::DIRECT_HOST_NOTE;
-    use gottwoapples_mp_ui::{FontAtlas, build_layout};
+    use vicelink_mp_ui::{FontAtlas, build_layout};
 
     fn test_controller_with_tunnel(use_tunnel: bool) -> MpMenuController {
         let mut cfg = MpConfig::default();
@@ -2710,6 +2706,16 @@ mod tests {
         assert_eq!(ctrl.read_text_field("chat", "chat_input").as_deref(), Some(""));
         let fx = ctrl.handle_event(InputEvent::Select);
         assert_eq!(fx.session_action, None, "empty message is not sent");
+
+        // Quick message: pick the second one with Right, then Send (menu opened normally).
+        ctrl.handle_event(InputEvent::ToggleOpen);
+        assert!(ctrl.ui.menu.push_page("chat"));
+        assert_eq!(ctrl.ui.menu.page("chat").unwrap().items.len(), 3, "chat page is the box + 2 quick rows");
+        select_row(&mut ctrl, "chat_quick");
+        ctrl.handle_event(InputEvent::Right);
+        select_row(&mut ctrl, "chat_quick_send");
+        let fx = ctrl.handle_event(InputEvent::Select);
+        assert_eq!(fx.session_action, Some(MenuSessionAction::SendChat(QUICK_MESSAGES[1].into())));
     }
 
     fn test_controller() -> MpMenuController {
@@ -2724,11 +2730,11 @@ mod tests {
         assert!(!ctrl.ui.is_visible());
         assert!(ctrl.ui.hud.is_empty());
 
-        // Open menu -> bottom-right shows "Vice Link 1.0.2-beta.8", top-left stays empty.
+        // Open menu -> bottom-right shows "Vice Link 1.0.2-beta.9", top-left stays empty.
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.is_open());
         assert_eq!(ctrl.ui.hud.top_left, "");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.8");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.9");
 
         // Navigate to Settings -> Preview HUD -> turn On.
         ctrl.handle_event(InputEvent::Right); // Host
@@ -2743,7 +2749,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.8");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.9");
 
         // Close menu -> Preview HUD stays visible with both corners.
         let fx = ctrl.handle_event(InputEvent::ToggleOpen);
@@ -2751,13 +2757,13 @@ mod tests {
         assert!(!ctrl.ui.menu.is_open());
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.8");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.9");
 
         // Verify layout renders the em-dash and middle dot without falling back to '?' and emits
         // zero background rectangles when menu is closed.
         let atlas = FontAtlas::builtin();
         assert!(atlas
-            .glyph_in_tier(gottwoapples_mp_ui::FontTier::Small, '—')
+            .glyph_in_tier(vicelink_mp_ui::FontTier::Small, '—')
             .is_some());
         let layout = build_layout(&ctrl.ui, &atlas, 1920, 1080);
         assert!(!layout.quads.is_empty());
@@ -2836,7 +2842,7 @@ mod tests {
         // Live HUD is always shown while connected, even when menu is closed.
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "46 ms · 3/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.8");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.9");
 
         // With presence notice active.
         ctrl.sync_session(&connected_snap, &host_snap, Some("Alex joined"));
@@ -3015,23 +3021,12 @@ mod tests {
                 .find(|i| i.id == id)
                 .and_then(MenuItem::right_text)
         };
-        assert_eq!(val("about_version").as_deref(), Some("Vice Link 1.0.2-beta.8"));
-        assert_eq!(
-            val("about_load_path").as_deref(),
-            Some(r"C:\LarpCity\mods\GotTwoApplesMP.dll")
-        );
-        assert_eq!(
-            val("about_menu_detected").as_deref(),
-            Some("Not detected (standalone)")
-        );
-        assert_eq!(
-            val("about_hub_owner").as_deref(),
-            Some("GotTwoApplesMP (Standalone)")
-        );
-        assert_eq!(
-            val("about_player_pos").as_deref(),
-            Some("pos 10.2, 20.5, 30.8")
-        );
+        assert_eq!(val("about_version").as_deref(), Some("Vice Link 1.0.2-beta.9"));
+        // Technical rows (load path, hook owner, position) are not shown to players any more.
+        for gone in ["about_load_path", "about_menu_detected", "about_hub_owner", "about_player_pos"] {
+            assert!(val(gone).is_none(), "{gone} still on the About page");
+        }
+        assert!(val("about_credit").is_some(), "the required credit line must stay");
     }
 
     #[test]
@@ -3666,16 +3661,26 @@ mod tests {
             left_rect.x
         );
 
-        // Down to Menu X Offset (0% -> +5%) and Menu Y Offset (-25% -> -20%).
+        // Move menu: arrows move it live (1 % a press), Esc puts it back, Enter keeps it.
+        select_row(&mut ctrl, "settings_ui_move");
+        ctrl.handle_event(InputEvent::Select);
+        ctrl.handle_event(InputEvent::Right);
         ctrl.handle_event(InputEvent::Down);
-        let fx_ox = ctrl.handle_event(InputEvent::Right);
-        assert!(fx_ox.save_config);
-        assert_eq!(ctrl.config.ui_offset_x, 5);
+        assert_eq!((ctrl.config.ui_offset_x, ctrl.config.ui_offset_y), (1, -24));
+        let fx_cancel = ctrl.handle_event(InputEvent::Back);
+        assert!(!fx_cancel.save_config);
+        assert_eq!((ctrl.config.ui_offset_x, ctrl.config.ui_offset_y), (0, -25), "Esc undoes the move");
+        assert!(ctrl.ui.menu.is_open(), "Esc leaves move mode, not the menu");
 
-        ctrl.handle_event(InputEvent::Down);
-        let fx_oy = ctrl.handle_event(InputEvent::Right);
-        assert!(fx_oy.save_config);
-        assert_eq!(ctrl.config.ui_offset_y, -20);
+        ctrl.handle_event(InputEvent::Select);
+        for _ in 0..5 {
+            ctrl.handle_event(InputEvent::Right);
+            ctrl.handle_event(InputEvent::Down);
+        }
+        let fx_keep = ctrl.handle_event(InputEvent::Select);
+        assert!(fx_keep.save_config);
+        assert_eq!((ctrl.config.ui_offset_x, ctrl.config.ui_offset_y), (5, -20));
+        assert_eq!(ctrl.ui.menu.placement.offset_y_pct, -20);
 
         let shifted_rect = build_layout(&ctrl.ui, &atlas, 1920, 1080)
             .menu_panel
@@ -3723,6 +3728,6 @@ mod tests {
         let out = build_layout(&ctrl.ui, &atlas, 1920, 1080);
         let panel = out.menu_panel.expect("browser panel");
         assert!(panel.w >= 700.0);
-        assert!(out.quads.len() <= gottwoapples_mp_ui::MAX_QUADS);
+        assert!(out.quads.len() <= vicelink_mp_ui::MAX_QUADS);
     }
 }

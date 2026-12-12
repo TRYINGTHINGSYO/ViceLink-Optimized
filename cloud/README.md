@@ -48,8 +48,8 @@ You need Node 18+ and a free Cloudflare account.
 - `npm test` runs the unit tests on Node's built-in SQLite instead of D1.
 - `node test/serve.js 8787` serves the Worker locally. In a second shell, run the Rust
   cross-tests against it:
-  - `G2MP_WORKER_URL=http://127.0.0.1:8787 cargo test -p gottwoapples-mp --lib worker_ -- --ignored`
-  - then the same command with `-p gottwoapples-mp-server`
+  - `VICELINK_WORKER_URL=http://127.0.0.1:8787 cargo test -p vicelink-mp --lib worker_ -- --ignored`
+  - then the same command with `-p vicelink-mp-server`
 
 ## Not done (on purpose)
 

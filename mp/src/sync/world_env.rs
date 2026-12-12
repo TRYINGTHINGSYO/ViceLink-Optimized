@@ -2,7 +2,7 @@
 //! Host-authoritative world time-of-day and weather [`SyncModule`] (`sync_world_env`).
 //!
 //! - **Host** (local player is the session host): reads in-game clock and weather via
-//!   [`gottwoapples_game::env`] and sends reliable `EventPayload::World(WorldState)` updates
+//!   [`vicelink_game::env`] and sends reliable `EventPayload::World(WorldState)` updates
 //!   on session join, whenever weather (or clock pause / manual time jump) changes, every
 //!   15 seconds, and whenever another player joins.
 //! - **Clients** (non-hosts): accept `EventPayload::World` only from the session host and
@@ -16,11 +16,11 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::entity::GameThread;
-use gottwoapples_game::env as game_env;
-use gottwoapples_game::mem::USER_MIN_ADDR;
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_mp_proto::{EventPayload, WorldState, wflag};
+use vicelink_game::entity::GameThread;
+use vicelink_game::env as game_env;
+use vicelink_game::mem::USER_MIN_ADDR;
+use vicelink_game::rva::RvaTable;
+use vicelink_mp_proto::{EventPayload, WorldState, wflag};
 
 use crate::logger::LogHandle;
 use crate::net::InboundMsg;
@@ -44,7 +44,7 @@ static HOST_WEATHER_STEP: AtomicBool = AtomicBool::new(false);
 /// 0 = none, 1 = unfreeze, 2 = freeze.
 static HOST_FREEZE_REQ: AtomicU8 = AtomicU8::new(0);
 const NO_TIME_REQ: u16 = u16::MAX;
-/// Real composite weathers in this build (`gottwoapples_game::env::read_weather`).
+/// Real composite weathers in this build (`vicelink_game::env::read_weather`).
 const WEATHER_FIRST: i32 = 17;
 const WEATHER_LAST: i32 = 167;
 
@@ -222,7 +222,7 @@ pub trait EnvBackend: Send {
     ) -> bool;
 }
 
-/// Production [`EnvBackend`] delegating to [`gottwoapples_game::env`].
+/// Production [`EnvBackend`] delegating to [`vicelink_game::env`].
 #[derive(Default)]
 pub struct LiveEnvBackend;
 
@@ -841,8 +841,8 @@ mod tests {
     use super::*;
     use crate::net::{NetQueues, OutboundEvent};
     use crate::session::SessionSnapshot;
-    use gottwoapples_game::budget::FrameBudget;
-    use gottwoapples_mp_proto::ReliableEvent;
+    use vicelink_game::budget::FrameBudget;
+    use vicelink_mp_proto::ReliableEvent;
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone, Debug, Default)]
@@ -975,7 +975,7 @@ mod tests {
             player_tick_hz: 30,
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
-            negotiated_caps: gottwoapples_mp_proto::caps::ALL_V3,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
             is_hosting,
         }
     }

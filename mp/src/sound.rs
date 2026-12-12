@@ -9,34 +9,27 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
-use gottwoapples_game::entity::GameThread;
-use gottwoapples_game::natives::{self, Arg, rva};
+use vicelink_game::entity::GameThread;
+use vicelink_game::natives::{self, Arg, rva};
 
 use crate::sync::TickCtx;
 
 /// (sound set hash, sound hash, script it came from), as read from the game's scripts.
-pub const GAME_SOUNDS: [(u32, u32, &str); 17] = [
+/// Only the "shared" sets are loaded in free roam; the other 13 the scripts use gave set id -1
+/// every time (beta.8 log), so they were dropped.
+pub const GAME_SOUNDS: [(u32, u32, &str); 4] = [
     (0x52056AAE, 0xE7D00E40, "shared"),
     (0x52056AAE, 0x3CA3713B, "shared"),
     (0x52056AAE, 0x41E9CBBB, "shared"),
     (0x1141A368, 0xA5012EDE, "shared"),
-    (0xD39AE863, 0xBBCEAB2F, "shared"),
-    (0x43FE0BF9, 0x7D0521A1, "gamemodes"),
-    (0x76AD0D2D, 0x4645AFA1, "gamemodes.story000"),
-    (0x76AD0D2D, 0xD16426A3, "gamemodes.story000"),
-    (0x3461C276, 0x9D3D0108, "clublaunchparty"),
-    (0x3461C276, 0x586FF7C8, "clublaunchparty"),
-    (0xA60496BD, 0xAE6482EB, "coastguardraid"),
-    (0xC23C7271, 0x3B47C916, "introboatchase"),
-    (0x4241802A, 0xD01DD451, "safehousemovefurniture"),
-    (0xCC61D195, 0x248BC16F, "airportheistdrone"),
-    (0x8A9837AD, 0xFF7DCAC4, "airportheistdrone"),
-    (0x8A9837AD, 0xC794A752, "airportheistdrone"),
-    (0xD74F8E3C, 0xCE45A843, "airportheisttrainingmontage"),
 ];
 
 /// 1-based index into [`GAME_SOUNDS`] waiting for the game thread (0 = none).
 static PENDING: AtomicUsize = AtomicUsize::new(0);
+/// When the queued sound was asked for: one that waited past [`STALE_AFTER`] (picked outside a
+/// session, where nothing services it) is dropped, not played minutes later.
+static PENDING_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+const STALE_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
 /// The last game sound id we made (-1 = none), freed before the next one.
 static LAST_SOUND: AtomicI64 = AtomicI64::new(-1);
 
@@ -45,12 +38,75 @@ static LAST_SOUND: AtomicI64 = AtomicI64::new(-1);
 const SOUND_TABLE_RVA: usize = 0x0AA5_2808;
 const WATCH_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// The running script thread's context: `[TLS slot 0] + 0x1478` (read by 0x04F61F00 as
+/// `ctx -> [+8] thread -> +0x348 id`). Null on our main-tick call, so the game gave every sound
+/// no owner script and never made it "ready" (beta.8 log: play flag stuck at 1, slot+0x18 null).
+const TLS_SCRIPT_CTX: usize = 0x1478;
+const THREAD_ID_OFF: usize = 0x348;
+const THREAD_STATE_OFF: usize = 0x344;
+/// `state` 7 = killed (0x01ADE3C0 refuses it).
+const THREAD_KILLED: u32 = 7;
+
+/// The earliest started live script thread (lowest id): it runs for the whole session, so a
+/// sound it owns lives as long as needed.
+fn borrow_thread(title_base: u64, rvas: &vicelink_game::rva::RvaTable) -> Option<usize> {
+    use vicelink_game::mem::{USER_MIN_ADDR, veh_read};
+    let arr_at = (title_base as usize).checked_add(rvas.get("g_scr_threads").unwrap_or(0x09DF_7858) as usize)?;
+    let arr = veh_read::<u64>(arr_at)? as usize;
+    let count = veh_read::<u16>(arr_at + 8)?;
+    if arr < USER_MIN_ADDR {
+        return None;
+    }
+    (0..usize::from(count).min(512))
+        .filter_map(|i| veh_read::<u64>(arr + i * 8).map(|t| t as usize))
+        .filter(|&t| t >= USER_MIN_ADDR)
+        .filter_map(|t| Some((veh_read::<u32>(t + THREAD_ID_OFF)?, veh_read::<u32>(t + THREAD_STATE_OFF)?, t)))
+        .filter(|&(id, state, _)| id != 0 && state != THREAD_KILLED)
+        .min_by_key(|&(id, _, _)| id)
+        .map(|(_, _, t)| t)
+}
+
+/// Address of this thread's script-context slot, if TLS slot 0 exists.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn tls_ctx_slot() -> Option<usize> {
+    let teb_tls: usize;
+    // SAFETY: gs:[0x58] is the TEB's ThreadLocalStoragePointer on x64 Windows; reading it is
+    // always valid. The pointers behind it are read with veh_read.
+    unsafe { core::arch::asm!("mov {}, gs:[0x58]", out(reg) teb_tls, options(nostack, readonly, preserves_flags)) };
+    let slot0 = vicelink_game::mem::veh_read::<u64>(teb_tls)? as usize;
+    (slot0 >= vicelink_game::mem::USER_MIN_ADDR).then_some(slot0 + TLS_SCRIPT_CTX)
+}
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn tls_ctx_slot() -> Option<usize> {
+    None
+}
+
+/// Runs `f` as if inside script `thread`: puts `{0, thread}` in the script-context slot and
+/// restores the old value after. A static scan (depth 7) of the four sound handlers found one
+/// read of this slot (0x04F61F0C, the id lookup), nothing else. Does nothing extra when a
+/// context is already set (then the game's own script owns the sound).
+fn with_script_context<R>(thread: Option<usize>, f: impl FnOnce() -> R) -> (R, bool) {
+    use vicelink_game::mem::{veh_read, veh_write};
+    let (Some(slot), Some(thread)) = (tls_ctx_slot(), thread) else { return (f(), false) };
+    let old = veh_read::<u64>(slot).unwrap_or(1);
+    if old != 0 {
+        return (f(), false);
+    }
+    let fake: [u64; 2] = [0, thread as u64];
+    if !veh_write::<u64>(slot, fake.as_ptr() as u64) {
+        return (f(), false);
+    }
+    let r = f();
+    let _ = veh_write::<u64>(slot, 0);
+    (r, true)
+}
+
 /// Slot being watched after a play: (sound id, started, last state seen). Main tick only.
 static WATCH: std::sync::Mutex<Option<(u32, std::time::Instant, String)>> = std::sync::Mutex::new(None);
 
 /// What the game's slot says: the play flag, the entity link, and which "ready" check it runs.
 fn slot_state(title_base: usize, sound: u32) -> String {
-    use gottwoapples_game::mem::veh_read;
+    use vicelink_game::mem::veh_read;
     if sound >= 16 || title_base == 0 {
         return format!("slot {sound} out of the table");
     }
@@ -58,9 +114,10 @@ fn slot_state(title_base: usize, sound: u32) -> String {
     let vt = veh_read::<u64>(e).unwrap_or(0) as usize;
     let ready_fn = if vt > title_base { veh_read::<u64>(vt + 0x20).map_or(0, |f| (f as usize).wrapping_sub(title_base)) } else { 0 };
     format!(
-        "vtable {:#x} ready_fn {:#x} +0x10={:#x} play(+0x79)={} +0x7a={} entity(+0x74)={:#x} +0x7c={:#x}",
+        "vtable {:#x} ready_fn {:#x} voice(+0x18)={:#x} +0x10={:#x} play(+0x79)={} +0x7a={} entity(+0x74)={:#x} +0x7c={:#x}",
         vt.wrapping_sub(title_base),
         ready_fn,
+        veh_read::<u64>(e + 0x18).unwrap_or(0xdead),
         veh_read::<u32>(e + 0x10).unwrap_or(0xdead),
         veh_read::<u8>(e + 0x79).unwrap_or(0xff),
         veh_read::<u8>(e + 0x7a).unwrap_or(0xff),
@@ -107,6 +164,7 @@ pub fn play_choice(choice: u8) -> bool {
     match usize::from(choice) {
         0 => chime(),
         n if n <= GAME_SOUNDS.len() => {
+            *PENDING_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
             PENDING.store(n, Ordering::Relaxed);
             true
         }
@@ -120,10 +178,20 @@ pub fn service(ctx: &TickCtx<'_>, gt: &GameThread) -> Option<String> {
     if n == 0 {
         return watch_step(ctx);
     }
-    let (set_hash, sound_hash, from) = GAME_SOUNDS[n - 1];
+    let asked = PENDING_AT.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if asked.is_some_and(|t| t.elapsed() > STALE_AFTER) {
+        return Some(format!("[sound] game sound {n} asked for outside a session: not played late"));
+    }
     let call = |key: &str, fallback: u64, args: &[Arg]| natives::call(gt, ctx.title_base, ctx.rvas.get(key).unwrap_or(fallback), args);
     // shortcut: a set is made per play and never freed (no set cleanup native found); fine for a
     // few invites a session, cache the set id if this ever plays often.
+    let thread = borrow_thread(ctx.title_base, ctx.rvas);
+    let (line, borrowed) = with_script_context(thread, || play_now(ctx, &call, n));
+    line.map(|l| format!("{l} (script context: {})", if borrowed { "borrowed" } else { "none" }))
+}
+
+fn play_now(ctx: &TickCtx<'_>, call: &dyn Fn(&str, u64, &[Arg]) -> Option<[u64; 2]>, n: usize) -> Option<String> {
+    let (set_hash, sound_hash, from) = GAME_SOUNDS[n - 1];
     let prev = LAST_SOUND.swap(-1, Ordering::Relaxed);
     if prev >= 0 {
         let _ = call("native.audio_sound_set_sound_cleanup", rva::AUDIO_SOUND_SET_SOUND_CLEANUP, &[Arg::U32(prev as u32)]);

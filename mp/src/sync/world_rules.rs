@@ -17,8 +17,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::mem::{USER_MIN_ADDR, veh_read};
-use gottwoapples_game::ped::pose::joaat_lower_const as joaat;
+use vicelink_game::mem::{USER_MIN_ADDR, veh_read};
+use vicelink_game::ped::pose::joaat_lower_const as joaat;
 
 use crate::logger::LogHandle;
 use crate::sync::{SessionStartInfo, SyncModule, TickCtx};

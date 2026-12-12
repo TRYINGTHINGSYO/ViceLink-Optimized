@@ -7,18 +7,18 @@
 
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::entity::{GameThread, read_matrix_veh};
-use gottwoapples_game::mem::{PoolSlab, USER_MIN_ADDR};
-use gottwoapples_game::ped::pose::{
+use vicelink_game::entity::{GameThread, read_matrix_veh};
+use vicelink_game::mem::{PoolSlab, USER_MIN_ADDR};
+use vicelink_game::ped::pose::{
     BoneTransform, CORE_BONE_COUNT, PALETTE_IDX_PELVIS, PALETTE_LEN, POSE_PALETTE_V1,
     QUAT_IDENTITY, SkeletonBindModel, entity_tilt_quat, quat_angle_deg, vec3_dist,
 };
-use gottwoapples_game::ped::skeleton::{
+use vicelink_game::ped::skeleton::{
     RawTrs, SkeletonCache, SkeletonRefresh, build_skeleton_cache, classify_region_a,
     compare_bind_axes, probe_candidate_bones, read_bone_object_transform, read_bone_slot,
     read_slot_trs_raw, refresh_skeleton_cache, resolve_ped_skeleton_chain,
 };
-use gottwoapples_game::ped::{PedContext, read_ped_model_hash64};
+use vicelink_game::ped::{PedContext, read_ped_model_hash64};
 
 use crate::logger::LogHandle;
 use crate::pose::hooks::{PoseHookEngine, SkinMtxHitStats};
@@ -261,7 +261,7 @@ impl SkeletonProbe {
         gt: &GameThread,
         ctx: &PedContext<'_>,
         local_ped: u64,
-        local_chain: gottwoapples_game::ped::skeleton::ResolvedSkeletonChain,
+        local_chain: vicelink_game::ped::skeleton::ResolvedSkeletonChain,
         copy_ped: Option<u64>,
         logger: &LogHandle,
     ) {

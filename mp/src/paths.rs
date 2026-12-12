@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gottwoapples_game::rva::detect_larp_root;
+use vicelink_game::rva::detect_larp_root;
 
 /// Data folder next to the DLL.
 pub const DATA_DIR_NAME: &str = "ViceLink";

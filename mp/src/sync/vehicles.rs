@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Vehicle & aircraft sync module (`VehiclesModule`, profiler section `sync_vehicles`).
 //!
-//! Connects the game-access vehicle layer (`gottwoapples_game::vehicle`) with the multiplayer
+//! Connects the game-access vehicle layer (`vicelink_game::vehicle`) with the multiplayer
 //! session layer (`mp/src/sync`, `mp/src/net`):
 //! - Assigns stable local net IDs `(local_player_id << 16) | counter` when driving a non-copy
 //!   vehicle and transmits `VehicleState` at 30 Hz (real engine velocities, class-gated controls,
@@ -31,13 +31,13 @@ use std::sync::atomic::Ordering;
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::entity::{
+use vicelink_game::entity::{
     GameThread, ScriptHandle, get_script_handle, read_position_in_slab, read_position_veh,
 };
-use gottwoapples_game::mem::{PoolSlab, USER_MIN_ADDR, veh_read};
-use gottwoapples_game::pools::WorldPools;
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_game::vehicle::{
+use vicelink_game::mem::{PoolSlab, USER_MIN_ADDR, veh_read};
+use vicelink_game::pools::WorldPools;
+use vicelink_game::rva::RvaTable;
+use vicelink_game::vehicle::{
     AircraftControls as GameAircraftControls, ApplyVehicleOptions, DestroyVerdict,
     DriverInputs as GameDriverInputs, Edge, LandingGearState as GameLandingGearState,
     MAX_VEHICLE_LOOKS_PARTS, MotionCommand, RVA_CLEAR_PED_TASKS, ReadVehicleOptions,
@@ -51,7 +51,7 @@ use gottwoapples_game::vehicle::{
     release_vehicle_copy, set_vehicle_exclusive_driver, spawn_vehicle_copy, vdoor,
     warp_ped_into_passenger_seat_raw, write_neutral_car_inputs,
 };
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::{
     AircraftControls, DEFAULT_VEHICLE_TICK_HZ, DriverInputs, EventPayload, LandingGearState,
     MAX_VEHICLE_LOOKS_PARTS as PROTO_MAX_VEHICLE_LOOKS_PARTS, VehicleClass, VehicleControls,
     VehicleLooksPart, VehicleLooksState, VehicleRadio, VehicleState, caps, seq_older, vflag,
@@ -242,7 +242,7 @@ pub fn ts_older(a: u32, b: u32) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// 1:1 conversions between `gottwoapples_game::vehicle` and `gottwoapples_mp_proto`
+// 1:1 conversions between `vicelink_game::vehicle` and `vicelink_mp_proto`
 // ---------------------------------------------------------------------------
 
 #[inline]
@@ -4584,14 +4584,14 @@ fn enter_vehicle_button_down() -> bool {
     if crate::input::key_down(VK_F) {
         return true;
     }
-    if let Ok(hub) = gottwoapples_hookhub::HookHub::attach_or_create()
+    if let Ok(hub) = vicelink_hookhub::HookHub::attach_or_create()
         && hub
             .larp_read_buttons()
             .is_some_and(|b| (b & LARP_OR_PS_BTN_Y) != 0)
     {
         return true;
     }
-    if gottwoapples_hookhub::input::ps_hid_read_buttons(2500)
+    if vicelink_hookhub::input::ps_hid_read_buttons(2500)
         .is_some_and(|b| (b & LARP_OR_PS_BTN_Y) != 0)
     {
         return true;
@@ -4609,12 +4609,12 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU16, Ordering};
 
-    use gottwoapples_game::budget::FrameBudget;
-    use gottwoapples_game::entity::EntityTransform;
-    use gottwoapples_mp_proto::{
+    use vicelink_game::budget::FrameBudget;
+    use vicelink_game::entity::EntityTransform;
+    use vicelink_mp_proto::{
         ByeReason, PlayerState, PlayerStateMsg, RADIO_ENABLED, RADIO_HAS_TRACK, pflag,
     };
-    use gottwoapples_mp_server::{Config as ServerConfig, start as start_server};
+    use vicelink_mp_server::{Config as ServerConfig, start as start_server};
     use tempfile::tempdir;
 
     use crate::driver::SessionDriver;
@@ -6329,7 +6329,7 @@ mod tests {
 
     #[test]
     fn local_vehicle_looks_tracker_sends_on_enter_debounces_changes_and_resends_for_newcomer() {
-        use gottwoapples_game::vehicle::{SLOT_LIVERY, SLOT_PAINT_PRIMARY};
+        use vicelink_game::vehicle::{SLOT_LIVERY, SLOT_PAINT_PRIMARY};
 
         let t0 = Instant::now();
         let mut tracker = LocalVehicleLooksTracker::default();
@@ -6424,10 +6424,10 @@ mod tests {
 
     #[test]
     fn remote_vehicle_looks_waits_for_model_load_reapplies_after_respawn_and_logs_once() {
-        use gottwoapples_game::vehicle::{
+        use vicelink_game::vehicle::{
             SLOT_LIVERY, SLOT_PAINT_PRIMARY, VehicleLooksApplyReport,
         };
-        use gottwoapples_mp_proto::ReliableEvent;
+        use vicelink_mp_proto::ReliableEvent;
 
         world::clear();
         let mut module = VehiclesModule::new(None);
@@ -6591,7 +6591,7 @@ mod tests {
     #[test]
     fn vehicle_looks_capability_gating_and_end_to_end_server_relay_with_late_joiner() {
         use crate::net::OutboundEvent;
-        use gottwoapples_game::vehicle::{SLOT_LIVERY, SLOT_PAINT_PRIMARY};
+        use vicelink_game::vehicle::{SLOT_LIVERY, SLOT_PAINT_PRIMARY};
 
         // 1. Legacy server without caps::VEHICLE_LOOKS -> client never emits VehicleLooks.
         world::clear();

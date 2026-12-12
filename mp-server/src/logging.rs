@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Zero-file-I/O logging facade for `gottwoapples-mp-server`.
+//! Zero-file-I/O logging facade for `vicelink-mp-server`.
 //!
 //! All server log lines are forwarded to the standard [`log`] crate and, when configured,
 //! to an in-process callback supplied by the host (e.g. the MP DLL's async log ring or the
@@ -56,10 +56,10 @@ impl Logger {
     /// Emits a log line at `level`.
     pub fn emit(&self, level: LogLevel, msg: &str) {
         match level {
-            LogLevel::Error => log::error!(target: "gottwoapples_mp_server", "{msg}"),
-            LogLevel::Warn => log::warn!(target: "gottwoapples_mp_server", "{msg}"),
-            LogLevel::Info => log::info!(target: "gottwoapples_mp_server", "{msg}"),
-            LogLevel::Debug => log::debug!(target: "gottwoapples_mp_server", "{msg}"),
+            LogLevel::Error => log::error!(target: "vicelink_mp_server", "{msg}"),
+            LogLevel::Warn => log::warn!(target: "vicelink_mp_server", "{msg}"),
+            LogLevel::Info => log::info!(target: "vicelink_mp_server", "{msg}"),
+            LogLevel::Debug => log::debug!(target: "vicelink_mp_server", "{msg}"),
         }
         if let Some(cb) = &self.callback {
             cb(level, msg);

@@ -21,7 +21,7 @@ pub const DEFAULT_LIST_BURST: u32 = 20;
 /// Default maximum allowed `max_players` value in a heartbeat.
 pub const DEFAULT_MAX_PLAYERS_LIMIT: u16 = 64;
 
-/// Runtime configuration for `gottwoapples-master`.
+/// Runtime configuration for `vicelink-master`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub bind_addr: SocketAddr,

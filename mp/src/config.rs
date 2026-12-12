@@ -4,9 +4,9 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gottwoapples_mp_proto::MAX_NAME_BYTES;
-use gottwoapples_mp_server::{DEFAULT_MAX_PLAYERS, DEFAULT_PORT, config::MAX_PLAYERS_LIMIT};
-use gottwoapples_mp_ui::{MAX_OFFSET_PCT, MIN_OFFSET_PCT, MenuAnchor, MenuPlacement};
+use vicelink_mp_proto::MAX_NAME_BYTES;
+use vicelink_mp_server::{DEFAULT_MAX_PLAYERS, DEFAULT_PORT, config::MAX_PLAYERS_LIMIT};
+use vicelink_mp_ui::{MAX_OFFSET_PCT, MIN_OFFSET_PCT, MenuAnchor, MenuPlacement};
 
 /// Default menu toggle virtual-key code: `VK_F11` (`0x7A`), free in LarpCity v1.2.4 and Trainer.
 pub const DEFAULT_MENU_KEY_VK: u32 = 0x7A;
@@ -33,7 +33,7 @@ pub const DEFAULT_PLAYER_NAME: &str = "Player";
 /// Vice Link's own list and account service (Cloudflare Worker, `cloud/`).
 pub const DEFAULT_MASTER_URL: &str = "https://vicelink.vicelink-mp.workers.dev";
 /// Earlier default addresses: a saved copy of one moves to [`DEFAULT_MASTER_URL`].
-const OLD_DEFAULT_MASTER_URLS: [&str; 2] = ["https://servers.hykits.club", "https://vicelink.gottwoapples-cloud.workers.dev"];
+const OLD_DEFAULT_MASTER_URLS: [&str; 2] = ["https://servers.hykits.club", "https://vicelink.vicelink-cloud.workers.dev"];
 
 /// Process-wide live `empty_world` setting shared between `mp.ini` load / MP Settings menu and
 /// [`crate::sync::empty_world::EmptyWorldModule`] so mid-session toggles take effect on the next
@@ -301,7 +301,7 @@ impl Default for MpConfig {
             duel_first_to: 10,
             duel_minutes: 30,
             duel_arena_m: 60,
-            npc_sync: true,
+            npc_sync: false,
             duel_own_weapons: true,
             pvp: false,
             server_password: String::new(),
@@ -502,7 +502,10 @@ impl MpConfig {
                     }
                 }
                 "duel_weapons" => cfg.duel_own_weapons = !val.eq_ignore_ascii_case("set"),
-                "npc_sync" => {
+                // beta.9: renamed so every saved `npc_sync = true` (the beta.8 default) turns off;
+                // the old key is read and ignored.
+                "npc_sync" => {}
+                "shared_npcs" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.npc_sync = b;
                     }
@@ -651,7 +654,7 @@ impl MpConfig {
         out.push_str(&format!("duel_first_to = {} ; kills that win a 1v1\r\n", self.duel_first_to));
         out.push_str(&format!("duel_minutes = {} ; 1v1 time limit, 0 = none\r\n", self.duel_minutes));
         out.push_str(&format!("duel_arena_m = {} ; 1v1 arena radius in metres\r\n", self.duel_arena_m));
-        out.push_str(&format!("npc_sync = {} ; when hosting: players near each other see the same people (test feature)\r\n", self.npc_sync));
+        out.push_str(&format!("shared_npcs = {} ; when hosting: players near each other see the same people (test feature, off by default)\r\n", self.npc_sync));
         out.push_str(&format!("duel_weapons = {} ; own = each fights with what they carry, set = both get the server's duel weapons\r\n", if self.duel_own_weapons { "own" } else { "set" }));
         out.push_str(&format!("password = {} ; empty = anyone can join\r\n", self.server_password));
         out.push_str("\r\n[sync]\r\n");
@@ -830,12 +833,12 @@ fn strip_inline_comment(raw: &str) -> &str {
 }
 
 /// Server passwords: printable ASCII without spaces or ini comment characters, at most
-/// [`gottwoapples_mp_proto::MAX_PASSWORD_BYTES`] bytes.
+/// [`vicelink_mp_proto::MAX_PASSWORD_BYTES`] bytes.
 pub fn sanitize_password(raw: &str) -> String {
     raw.trim()
         .chars()
         .filter(|c| c.is_ascii_graphic() && !matches!(c, ';' | '#'))
-        .take(gottwoapples_mp_proto::MAX_PASSWORD_BYTES)
+        .take(vicelink_mp_proto::MAX_PASSWORD_BYTES)
         .collect()
 }
 
@@ -1000,7 +1003,7 @@ mod tests {
             duel_minutes: 0,
             duel_arena_m: 150,
             duel_own_weapons: false,
-            invite_sound: 7,
+            invite_sound: 3,
             npc_sync: true,
             server_password: "hunter2".into(),
             join_password: "abc".into(),
@@ -1038,6 +1041,15 @@ mod tests {
     }
 
     #[test]
+    fn shared_npcs_start_off_and_the_beta8_key_no_longer_turns_them_on() {
+        assert!(!MpConfig::default().npc_sync);
+        assert!(!MpConfig::parse_ini("npc_sync = true\n").npc_sync, "old saved default is ignored");
+        let on = MpConfig::parse_ini("shared_npcs = true\n");
+        assert!(on.npc_sync);
+        assert!(MpConfig::parse_ini(&on.to_ini_string()).npc_sync, "saved under the new key");
+    }
+
+    #[test]
     fn parse_ini_accepts_key_names_comments_and_handles_bad_values() {
         let raw = r#"
             # User edited file
@@ -1065,7 +1077,7 @@ mod tests {
         assert!(!cfg.use_tunnel);
         assert_eq!(cfg.last_server, "192.168.1.50:7777");
         assert_eq!(cfg.master_url, DEFAULT_MASTER_URL, "the old default moves to Vice Link's own");
-        assert_eq!(sanitize_master_url("https://vicelink.gottwoapples-cloud.workers.dev/"), DEFAULT_MASTER_URL, "the first Worker address moves too");
+        assert_eq!(sanitize_master_url("https://vicelink.vicelink-cloud.workers.dev/"), DEFAULT_MASTER_URL, "the first Worker address moves too");
         assert_eq!(sanitize_master_url("https://my.own.list"), "https://my.own.list", "a custom address is kept");
 
         // Garbage values fall back cleanly to defaults without panicking.

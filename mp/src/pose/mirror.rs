@@ -19,20 +19,20 @@
 
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::entity::{GameThread, read_matrix_veh};
-use gottwoapples_game::mem::{PoolSlab, USER_MIN_ADDR};
-use gottwoapples_game::ped::model_req::ModelRequestBook;
-use gottwoapples_game::ped::pose::{
+use vicelink_game::entity::{GameThread, read_matrix_veh};
+use vicelink_game::mem::{PoolSlab, USER_MIN_ADDR};
+use vicelink_game::ped::model_req::ModelRequestBook;
+use vicelink_game::ped::pose::{
     BoneTransform, CORE_BONE_COUNT, ClothingBoneMap, LocalPoseFrame, PALETTE_LEN, RetargetMode,
     build_clothing_bone_map, capture_canonical_pose, capture_exact_local_pose_for_dst_into,
     entity_tilt_quat, part0_skeletons_match, reconstruct_canonical_rotations,
 };
-use gottwoapples_game::ped::skeleton::{
+use vicelink_game::ped::skeleton::{
     PedSkeletonSet, SkeletonCache, SkeletonRefresh, build_skeleton_cache,
     read_all_object_transforms_fast, read_canonical_object_transforms, refresh_skeleton_cache,
     resolve_ped_skeleton_chain, resolve_ped_skeleton_set,
 };
-use gottwoapples_game::ped::{
+use vicelink_game::ped::{
     AiLockOptions, CopyHandle, CopySpawnOptions, EnqueueResult, InvincibilityMode,
     MetaPedItemQueue, MissingRvaLogOnce, OutfitApplyResult, PedContext, PedLooks, PedOrderTier,
     SpawnError, apply_ped_outfit, check_item_rvas, clear_ped_tasks_pub, despawn_player_copy,
@@ -40,7 +40,7 @@ use gottwoapples_game::ped::{
     read_ped_model_hash64, read_worn_items, release_all_model_requests, remove_ped_categories,
     set_entity_collision, set_ped_can_ragdoll, spawn_player_copy, step_metaped_item_queue,
 };
-use gottwoapples_game::rva::RvaTable;
+use vicelink_game::rva::RvaTable;
 
 use crate::logger::LogHandle;
 use crate::pose::hooks::{PoseHookEngine, SkinMtxHitStats};

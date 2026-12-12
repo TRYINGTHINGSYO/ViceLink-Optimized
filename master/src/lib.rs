@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! GotTwoApples MP public server list service (`gottwoapples-master`).
+//! GotTwoApples MP public server list service (`vicelink-master`).
 
 pub mod clock;
 pub mod config;

@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::MAX_HIT_DAMAGE;
+use vicelink_mp_proto::MAX_HIT_DAMAGE;
 
 /// Copy damage counts as ours only if we fired this recently.
 /// A copy hurt while we punch is ours only when it is this close.
@@ -233,6 +233,9 @@ struct CopyWeapon {
 pub const WEAPON_RETRY: Duration = Duration::from_millis(250);
 /// How often a copy's real weapon is read back (beta.3: copies seen holding a gun the player did not).
 pub const WEAPON_VERIFY: Duration = Duration::from_secs(3);
+/// After a give, the first read-back comes this soon (beta.8 log: a copy showed the old weapon
+/// for 1.7 s until the 3 s check noticed the equip had not taken).
+pub const WEAPON_CHECK_AFTER_GIVE: Duration = Duration::from_millis(500);
 
 impl CombatState {
     /// Clears everything for a new session (or `local_id = 0` when it ends).
@@ -349,6 +352,12 @@ impl CombatState {
         }
         w.verified_at = Some(now);
         true
+    }
+
+    /// A weapon was just given: read back what the copy holds [`WEAPON_CHECK_AFTER_GIVE`] from now.
+    pub fn weapon_check_soon(&mut self, player_id: u16, now: Instant) {
+        let w = self.copy_weapons.entry(player_id).or_default();
+        w.verified_at = now.checked_sub(WEAPON_VERIFY - WEAPON_CHECK_AFTER_GIVE);
     }
 
     /// The copy was read holding `actual` while we last equipped `held`: forget `held` so the next
@@ -518,6 +527,17 @@ impl CombatState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weapon_is_read_back_soon_after_a_give() {
+        let mut c = CombatState::default();
+        let t0 = Instant::now();
+        assert!(c.weapon_verify_due(4, t0));
+        c.weapon_check_soon(4, t0);
+        assert!(!c.weapon_verify_due(4, t0 + WEAPON_CHECK_AFTER_GIVE / 2));
+        assert!(c.weapon_verify_due(4, t0 + WEAPON_CHECK_AFTER_GIVE));
+        assert!(!c.weapon_verify_due(4, t0 + WEAPON_CHECK_AFTER_GIVE * 2), "then back to every 3 s");
+    }
 
     #[test]
     fn health_is_sent_on_change_and_rate_limited() {

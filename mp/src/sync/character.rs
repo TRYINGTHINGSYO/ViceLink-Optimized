@@ -24,14 +24,14 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::entity::{GameThread, ScriptHandle, get_script_handle};
-use gottwoapples_game::mem::{USER_MIN_ADDR, veh_read};
-use gottwoapples_game::natives::{self, Arg, rva};
-use gottwoapples_game::ped::{
+use vicelink_game::entity::{GameThread, ScriptHandle, get_script_handle};
+use vicelink_game::mem::{USER_MIN_ADDR, veh_read};
+use vicelink_game::natives::{self, Arg, rva};
+use vicelink_game::ped::{
     AiLockOptions, CopyHandle, CopySpawnOptions, InvincibilityMode, ModelRequestBook, PedContext, PedOrderTier,
     SpawnError, arm_ped_with_weapon, despawn_player_copy, read_ped_model_hash64, reap_model_requests, spawn_player_copy,
 };
-use gottwoapples_game::pools::WorldPools;
+use vicelink_game::pools::WorldPools;
 
 use crate::logger::LogHandle;
 use crate::profile;
@@ -75,6 +75,25 @@ static SPAWN_POINTS: Mutex<Vec<([f32; 3], f32)>> = Mutex::new(Vec::new());
 
 pub fn status() -> CharacterStatus {
     STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+}
+
+/// Set while the player is back on the story ped only to step into a new body (respawn or
+/// character change). beta.8 logs: those 90-180 ms sent the story model, weapon 0 and health 0/0,
+/// so every copy swapped model twice and lost its looks and weapon each time.
+static BETWEEN_BODIES: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// Never hold our state longer than this (a body that fails to load must not freeze us).
+pub const BETWEEN_BODIES_MAX: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn set_between_bodies(v: Option<std::time::Instant>) {
+    *BETWEEN_BODIES.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// Whether our player state should not be sent now (stepping between two bodies).
+pub fn between_bodies(now: std::time::Instant) -> bool {
+    BETWEEN_BODIES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| now.saturating_duration_since(t) < BETWEEN_BODIES_MAX)
 }
 
 fn set_status(f: impl FnOnce(&mut CharacterStatus)) {
@@ -354,7 +373,7 @@ impl CharacterModule {
         }
         let mut given = 0;
         for &w in &c.weapons {
-            if !matches!(arm_ped_with_weapon(gt, ped_ctx, body.entity, body.entity_id, w), gottwoapples_game::ped::ArmResult::Failed) {
+            if !matches!(arm_ped_with_weapon(gt, ped_ctx, body.entity, body.entity_id, w), vicelink_game::ped::ArmResult::Failed) {
                 given += 1;
             }
         }
@@ -636,8 +655,8 @@ impl CharacterModule {
                         Self::place(ctx, gt, handle, pos, h);
                     }
                     self.apply_carry(ctx, gt, ped_ctx, &body, handle, &carry);
-                    let looks = gottwoapples_game::ped::looks::ped_metaped_key(ped_ctx, body.entity)
-                        .map(|k| gottwoapples_game::ped::looks::list_metaped_outfits_for_key(ped_ctx, k))
+                    let looks = vicelink_game::ped::looks::ped_metaped_key(ped_ctx, body.entity)
+                        .map(|k| vicelink_game::ped::looks::list_metaped_outfits_for_key(ped_ctx, k))
                         .unwrap_or_default();
                     self.log(
                         ctx,
@@ -650,6 +669,7 @@ impl CharacterModule {
                         s.state = "Ready".into();
                     });
                     world_exclude(Some(body.entity), self.story.map(|s| s.0));
+                    set_between_bodies(None);
                     self.last_follow = None;
                     self.phase = Phase::Active { body, handle, outfit, wish, dead_since: None };
                 } else if ctx.now.saturating_duration_since(since) > SWITCH_TIMEOUT {
@@ -717,6 +737,7 @@ impl CharacterModule {
                     if self.return_to_story(ctx, gt, at, "respawn") {
                         self.delete_body(ctx, gt, ped_ctx, &mut body, "died");
                         self.settled_since = Some(ctx.now - SETTLE); // straight into a new body
+                        set_between_bodies(Some(ctx.now));
                         world_exclude(None, self.story.map(|s| s.0));
                     } else {
                         self.phase = Phase::Active { body, handle, outfit, wish, dead_since: Some(since) };
@@ -734,6 +755,7 @@ impl CharacterModule {
                     if self.return_to_story(ctx, gt, at, "change of character") {
                         self.delete_body(ctx, gt, ped_ctx, &mut body, "replaced");
                         self.settled_since = Some(ctx.now - SETTLE);
+                        set_between_bodies(Some(ctx.now));
                     } else {
                         self.phase = Phase::Active { body, handle, outfit, wish: want_gen, dead_since: None };
                     }
@@ -794,7 +816,7 @@ impl CharacterModule {
             }
             let mut given = 0;
             for &w in &loadout {
-                if !matches!(arm_ped_with_weapon(gt, ped_ctx, body.entity, body.entity_id, w), gottwoapples_game::ped::ArmResult::Failed) {
+                if !matches!(arm_ped_with_weapon(gt, ped_ctx, body.entity, body.entity_id, w), vicelink_game::ped::ArmResult::Failed) {
                     given += 1;
                 }
             }
@@ -827,7 +849,7 @@ impl CharacterModule {
             && let Some(crate::duel::Arena::Lost(cmd)) = crate::duel::tick_local(p, true, in_vehicle, ctx.now)
         {
             self.log(ctx, "[duel] out of the arena too long: forfeiting".into());
-            let _ = ctx.outbound.send_reliable_event(gottwoapples_mp_proto::EventPayload::Chat { text: cmd.to_owned() });
+            let _ = ctx.outbound.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: cmd.to_owned() });
         }
     }
 }
@@ -896,6 +918,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn state_is_held_between_bodies_but_never_longer_than_the_cap() {
+        let t0 = std::time::Instant::now();
+        set_between_bodies(Some(t0));
+        assert!(between_bodies(t0 + std::time::Duration::from_millis(150)));
+        assert!(!between_bodies(t0 + BETWEEN_BODIES_MAX), "a stuck switch must not freeze us");
+        set_between_bodies(None);
+        assert!(!between_bodies(t0));
+    }
+
+    #[test]
     fn teleport_moves_the_driver_with_the_car_and_never_a_passenger() {
         assert_eq!(teleport_mover(false, None, 0), TeleportMover::OnFoot);
         assert_eq!(teleport_mover(true, Some(0), 0x7000_0000), TeleportMover::Vehicle(0x7000_0000));
@@ -927,6 +959,6 @@ mod tests {
     #[test]
     fn blocking_flags_and_config_are_the_studied_ones() {
         assert_eq!(BLOCKING_FLAGS, [25, 131, 197, 724]);
-        assert_eq!(PLAYER_HEALTH_CONFIG, gottwoapples_game::ped::pose::joaat_lower_const(b"health_sp_player"));
+        assert_eq!(PLAYER_HEALTH_CONFIG, vicelink_game::ped::pose::joaat_lower_const(b"health_sp_player"));
     }
 }

@@ -19,10 +19,10 @@
 
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::entity::GameThread;
-use gottwoapples_game::mem::{USER_MIN_ADDR, veh_read};
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_mp_proto::{
+use vicelink_game::entity::GameThread;
+use vicelink_game::mem::{USER_MIN_ADDR, veh_read};
+use vicelink_game::rva::RvaTable;
+use vicelink_mp_proto::{
     RADIO_ENABLED, RADIO_HAS_TRACK, RADIO_HEARTBEAT_OFF_MS, RADIO_HEARTBEAT_ON_MS,
     RADIO_TIME_JUMP_MS, VehicleRadio,
 };

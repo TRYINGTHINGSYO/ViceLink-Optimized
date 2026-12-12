@@ -11,7 +11,7 @@ Built as a plain Windows x64 `cdylib` (`GotTwoApplesMP.dll`, **not** `.asi`) so 
 1. **Build `GotTwoApplesMP.dll`:**
    ```powershell
    # from the repository root
-   cargo +stable-x86_64-pc-windows-msvc build --release -p gottwoapples-mp
+   cargo +stable-x86_64-pc-windows-msvc build --release -p vicelink-mp
    ```
    Output DLL: `target\release\GotTwoApplesMP.dll`.
 
@@ -22,7 +22,7 @@ Built as a plain Windows x64 `cdylib` (`GotTwoApplesMP.dll`, **not** `.asi`) so 
    *(LarpCity also scans `<LarpRoot>\bin\mods\` and `%LOCALAPPDATA%\larp\mods\`, with `<LarpRoot>\mods\` taking top priority.)*
 
 3. **`rvas.json` handling:**
-   `GotTwoApplesMP.dll` searches for `rvas.json` in `gottwoapples-game`'s canonical order:
+   `GotTwoApplesMP.dll` searches for `rvas.json` in `vicelink-game`'s canonical order:
    1. `<dll dir>\GotTwoApplesMP\rvas.json` (e.g. `<LarpRoot>\mods\GotTwoApplesMP\rvas.json`)
    2. `<LarpRoot>\bin\GotTwoApples\rvas.json` *(automatically reused if our menu is installed!)*
    3. `config\rvas.json` (working directory fallback)

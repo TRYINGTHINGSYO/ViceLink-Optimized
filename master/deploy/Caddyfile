@@ -1,4 +1,4 @@
-# Example Caddyfile for gottwoapples-master.
+# Example Caddyfile for vicelink-master.
 #
 # Replace `master.example.com` with your real domain (pointing an A / AAAA record
 # to your VPS's public IP address). Caddy automatically obtains and renews a free
@@ -21,7 +21,7 @@ master.example.com {
 	}
 
 	log {
-		output file /var/log/caddy/gottwoapples-master.log {
+		output file /var/log/caddy/vicelink-master.log {
 			roll_size 10MiB
 			roll_keep 5
 		}

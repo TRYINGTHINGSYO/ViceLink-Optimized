@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use gottwoapples_mp_proto::{HEADER_SIZE, MAX_PACKET_SIZE};
+use vicelink_mp_proto::{HEADER_SIZE, MAX_PACKET_SIZE};
 
 /// Minimum bytes accepted in a binary WS frame (5 bytes suffices for `peek_version` on legacy v2).
 const MIN_WS_WIRE_BYTES: usize = 5;
@@ -136,7 +136,7 @@ const WORKER_JOIN_WAIT: std::time::Duration = std::time::Duration::from_millis(5
 pub enum WsEvent {
     /// WebSocket upgrade (HTTP 101) succeeded; datagrams can now flow.
     Connected,
-    /// One complete binary WebSocket frame (a single `G2MP` datagram).
+    /// One complete binary WebSocket frame (a single `VLMP` datagram).
     Datagram { received_at: Instant, bytes: Vec<u8> },
     /// Transport error or remote close with a plain-text reason.
     Closed(String),

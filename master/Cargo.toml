@@ -1,5 +1,5 @@
 [package]
-name = "gottwoapples-master"
+name = "vicelink-master"
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"
@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 description = "Public server list (master) HTTP service for GotTwoApples MP."
 
 [lib]
-name = "gottwoapples_master"
+name = "vicelink_master"
 path = "src/lib.rs"
 
 [[bin]]

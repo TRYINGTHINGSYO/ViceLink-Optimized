@@ -14,13 +14,13 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::ped::pose::{
+use vicelink_game::ped::pose::{
     BoneTransform, CanonicalPose, LocalPoseFrame, Part0BoneSet, Quat, SkeletonBindModel,
     capture_part0_sparse_rotations_into, decode_palette_wire_into_canonical_pose,
     decode_part0_sparse_into_local_pose, quat_angle_deg, quat_nlerp, quat_normalize, vec3_dist,
     vec3_lerp,
 };
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::{
     BoneRotation, DEFAULT_BONE_DELTA_THRESHOLD_DEG, MAX_BONES_PER_PACKET, MAX_PACKET_SIZE,
     POSE_BONE_SET_PALETTE_V1, POSE_KEYFRAME_INTERVAL, PlayerDiscreteState, PlayerPoseMsg,
     PlayerState, RootPoseData, pflag, pose_flag, seq_newer,
@@ -830,11 +830,11 @@ pub fn normalize_bone_quat(q: Quat) -> Quat {
 mod tests {
     use super::*;
     use core::f32::consts::FRAC_PI_2;
-    use gottwoapples_game::ped::pose::{
+    use vicelink_game::ped::pose::{
         PALETTE_LEN, POSE_PALETTE_V1, QUAT_IDENTITY, Vec3, apply_exact_local_pose_pure,
         bind_pos_from_inv, bind_quat_from_inv, fk_from_local_trs, quat_from_axis_angle,
     };
-    use gottwoapples_mp_proto::{Header, Packet, PacketType, Payload};
+    use vicelink_mp_proto::{Header, Packet, PacketType, Payload};
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -1201,7 +1201,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("crates")
-            .join("gottwoapples-game")
+            .join("vicelink-game")
             .join("tests")
             .join("fixtures")
             .join(file_name);

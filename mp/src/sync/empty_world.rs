@@ -5,7 +5,7 @@
 //! GotTwoApples MP works standalone without requiring the trainer menu:
 //! - While a session is active and `empty_world` is enabled in MP Settings (`mp.ini`, default `on`):
 //!   - Writes ped and vehicle population densities to `0.0` every game tick (cheap VEH writes).
-//!   - Runs [`gottwoapples_game::population::AmbientClearer`] incrementally (`radius = 150 m`),
+//!   - Runs [`vicelink_game::population::AmbientClearer`] incrementally (`radius = 150 m`),
 //!     excluding all live MP copies (`sync::world::with_world`: `vehicle_copies[*].entity`,
 //!     `player_copies[*].entity`) and `local_vehicle_entity` (in addition to `AmbientClearer`'s
 //!     built-in skips for local ped, local vehicle + occupants, dead slots, and player peds).
@@ -22,14 +22,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::budget::FrameBudget;
-use gottwoapples_game::entity::GameThread;
-use gottwoapples_game::mem::{PoolSlabDiscovery, USER_MIN_ADDR};
-use gottwoapples_game::population::{
+use vicelink_game::budget::FrameBudget;
+use vicelink_game::entity::GameThread;
+use vicelink_game::mem::{PoolSlabDiscovery, USER_MIN_ADDR};
+use vicelink_game::population::{
     AmbientClearer, ClearConfig, ClearEarlyReturn, ClearStepReport, DEFAULT_CLEAR_RADIUS_M,
     set_ped_density, set_vehicle_density,
 };
-use gottwoapples_game::rva::RvaTable;
+use vicelink_game::rva::RvaTable;
 
 use crate::config::live_empty_world;
 use crate::logger::LogHandle;
@@ -90,7 +90,7 @@ pub trait PopulationBackend: Send {
     }
 }
 
-/// Production [`PopulationBackend`] delegating to [`gottwoapples_game::population`].
+/// Production [`PopulationBackend`] delegating to [`vicelink_game::population`].
 #[derive(Default)]
 pub struct LivePopulationBackend {
     clearer: AmbientClearer,
@@ -133,7 +133,7 @@ impl PopulationBackend for LivePopulationBackend {
             return false;
         };
         if mult == 0.0 && crate::config::live_light_world() {
-            return gottwoapples_game::population::set_light_world_density(gt, title_base, rvas);
+            return vicelink_game::population::set_light_world_density(gt, title_base, rvas);
         }
         set_vehicle_density(gt, title_base, rvas, mult)
     }
@@ -729,7 +729,7 @@ mod tests {
             player_tick_hz: 30,
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
-            negotiated_caps: gottwoapples_mp_proto::caps::ALL_V3,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
             is_hosting: true,
         }
     }
@@ -970,7 +970,7 @@ mod tests {
 
     #[test]
     fn logs_pool_slab_discovery_once_and_early_return_first_time_per_reason() {
-        use gottwoapples_game::mem::{PoolLoadError, PoolLoadFailureKind, PoolSlab};
+        use vicelink_game::mem::{PoolLoadError, PoolLoadFailureKind, PoolSlab};
 
         world::clear();
         let dir = tempdir().expect("tempdir");

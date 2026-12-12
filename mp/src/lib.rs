@@ -6,9 +6,9 @@
 //! - Loader-lock-safe `DllMain`: stores `HMODULE`, calls `DisableThreadLibraryCalls`, and spawns
 //!   ONE init thread.
 //! - Resolves `<dll dir>\ViceLink\` (`mp.ini`, `ViceLink.log`, `profile.log`), loads
-//!   `rvas.json` via `gottwoapples-game`, attaches to `gottwoapples-hookhub`, starts standalone
+//!   `rvas.json` via `vicelink-game`, attaches to `vicelink-hookhub`, starts standalone
 //!   Present host when `bin\dxgi.dll` is absent, renders plain HUD + F11 / `RB + D-pad Right`
-//!   MP menu shell via `gottwoapples-mp-ui`, reads local player position at 1 Hz under
+//!   MP menu shell via `vicelink-mp-ui`, reads local player position at 1 Hz under
 //!   `FrameBudget`, and writes 5 s `profile.log` p50/p95/p99/max summaries when enabled.
 
 #![allow(non_snake_case)]
@@ -83,7 +83,7 @@ pub extern "system" fn DllMain(hinst: *mut c_void, reason: u32, reserved: *mut c
         DLL_PROCESS_DETACH => {
             if !reserved.is_null() {
                 // Process terminating: mark fast exit so HookHub drops skip in_flight spins.
-                gottwoapples_hookhub::unregister_fast_on_process_exit();
+                vicelink_hookhub::unregister_fast_on_process_exit();
             } else {
                 // Dynamic FreeLibrary unload: cleanly unregister everything (loader-lock safe).
                 runtime::shutdown_from_dll_detach();

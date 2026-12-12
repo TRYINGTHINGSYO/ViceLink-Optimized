@@ -17,10 +17,10 @@ use std::collections::{HashMap, HashSet};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::budget::FrameBudget;
-use gottwoapples_game::entity::GameThread;
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_mp_proto::{
+use vicelink_game::budget::FrameBudget;
+use vicelink_game::entity::GameThread;
+use vicelink_game::rva::RvaTable;
+use vicelink_mp_proto::{
     CompactEntityState, CompactPedState, DespawnReason, EntityAdmitRequest, EntityDespawn,
     EntityKind, EntityStateEntry, EntityStateMsg, EventPayload, caps, tflag,
 };
@@ -31,20 +31,27 @@ use crate::sync::world::with_world;
 use crate::sync::{SessionStartInfo, SyncModule, TickCtx};
 
 /// An owner shares people this close to it…
-pub const SHARE_RADIUS_M: f32 = 200.0;
+// Kept small on purpose (beta.9): 48 copies of many models within 200 m used up the game's
+// model-load slots on a follower and the game stopped itself (fatal 0x21 in request_model_by_id).
+pub const SHARE_RADIUS_M: f32 = 90.0;
 /// …and keeps sharing them until they are this far.
-pub const KEEP_RADIUS_M: f32 = 230.0;
+pub const KEEP_RADIUS_M: f32 = 110.0;
 /// People one owner shares at most.
-pub const MAX_SHARED: usize = 48;
+pub const MAX_SHARED: usize = 16;
 /// A follower removes its own people on foot within this radius.
-pub const FOLLOWER_CLEAR_RADIUS_M: f32 = 300.0;
+pub const FOLLOWER_CLEAR_RADIUS_M: f32 = 130.0;
 const SCAN_INTERVAL: Duration = Duration::from_millis(500);
-const STATE_INTERVAL: Duration = Duration::from_millis(200);
+// 3 Hz: copies are smoothed anyway, and player movement keeps the bandwidth (tunnels are TCP).
+const STATE_INTERVAL: Duration = Duration::from_millis(333);
 const ADMIT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PENDING: usize = 8;
 /// A copy whose owner sent nothing for this long is removed.
 pub const COPY_STALE: Duration = Duration::from_secs(3);
-const MAX_SPAWNS_PER_TICK: usize = 2;
+const MAX_SPAWNS_PER_TICK: usize = 1;
+/// At least this long between two copy spawns: model loads stay spread out.
+const SPAWN_GAP: Duration = Duration::from_millis(300);
+/// Copies use at most this many different models at once; others wait for one to free up.
+pub const MAX_COPY_MODELS: usize = 6;
 const SPAWN_RETRY: Duration = Duration::from_secs(5);
 const MAX_SPAWN_FAILS: u32 = 3;
 const SUMMARY_INTERVAL: Duration = Duration::from_secs(30);
@@ -171,6 +178,7 @@ pub struct NpcModule {
     game_thread: Option<ThreadId>,
     cached: Option<(u64, RvaTable)>,
     exclude: Vec<u64>,
+    last_spawn: Option<Instant>,
 }
 
 impl NpcModule {
@@ -198,6 +206,7 @@ impl NpcModule {
             next_summary: None,
             summary: Summary::default(),
             empty_world_noted: false,
+            last_spawn: None,
             game_thread: None,
             cached: None,
             exclude: Vec::new(),
@@ -362,7 +371,7 @@ impl NpcModule {
                 .map(|(&e, _)| e)
                 .collect();
             for e in gone {
-                self.unshare(ctx, e, DespawnReason::OutOfRange, "gone or farther than 230 m");
+                self.unshare(ctx, e, DespawnReason::OutOfRange, "gone or out of range");
             }
             let mut pending = pending;
             for p in &seen {
@@ -460,6 +469,8 @@ impl NpcModule {
             self.remove_copy(g, id, "no state from the owner for 3 s");
         }
         let mut spawned = 0usize;
+        let mut models_in_use: HashSet<u64> = self.copies.values().filter(|c| c.entity.is_some()).map(|c| c.model).collect();
+        let gap_ok = self.last_spawn.is_none_or(|t| now.saturating_duration_since(t) >= SPAWN_GAP);
         let ids: Vec<u32> = self.copies.keys().copied().collect();
         for id in ids {
             let Some(c) = self.copies.get(&id).cloned() else { continue };
@@ -474,12 +485,17 @@ impl NpcModule {
                     }
                 }
                 None => {
-                    if spawned >= MAX_SPAWNS_PER_TICK || c.fails >= MAX_SPAWN_FAILS || c.next_try.is_some_and(|t| now < t) {
+                    if !gap_ok || spawned >= MAX_SPAWNS_PER_TICK || c.fails >= MAX_SPAWN_FAILS || c.next_try.is_some_and(|t| now < t) {
+                        continue;
+                    }
+                    if !models_in_use.contains(&c.model) && models_in_use.len() >= MAX_COPY_MODELS {
                         continue;
                     }
                     match self.backend.spawn(g, c.model, &target) {
                         Ok(e) => {
                             spawned += 1;
+                            self.last_spawn = Some(now);
+                            models_in_use.insert(c.model);
                             self.summary.spawned += 1;
                             if let Some(c) = self.copies.get_mut(&id) {
                                 c.entity = Some(e);
@@ -489,7 +505,11 @@ impl NpcModule {
                                 c.model, target.pos[0], target.pos[1], target.pos[2], c.owner
                             ));
                         }
-                        Err(SpawnFail::Loading) => {}
+                        Err(SpawnFail::Loading) => {
+                            // A load was asked for (or is waiting): counts toward the spacing.
+                            spawned += 1;
+                            self.last_spawn = Some(now);
+                        }
                         Err(SpawnFail::Failed(why)) => {
                             self.summary.failed += 1;
                             let fails = c.fails + 1;
@@ -723,14 +743,14 @@ impl SyncModule for NpcModule {
 // Live game backend
 // ---------------------------------------------------------------------------
 
-use gottwoapples_game::entity::{read_heading_deg_in_slab, read_position_in_slab};
-use gottwoapples_game::ped::{
+use vicelink_game::entity::{read_heading_deg_in_slab, read_position_in_slab};
+use vicelink_game::ped::{
     CopyHandle, CopySpawnOptions, ModelRequestBook, PedContext, PedOrderBudget, PedOrderTier, RemotePedTarget, SpawnError,
     apply_copy_movement, despawn_player_copy, read_ped_health_fraction, read_ped_model_hash64,
     reap_model_requests, set_ped_health, spawn_player_copy,
 };
-use gottwoapples_game::pools::WorldPools;
-use gottwoapples_game::population::{
+use vicelink_game::pools::WorldPools;
+use vicelink_game::population::{
     AmbientCandidate, AmbientClearer, ClearConfig, is_ped_a_player, local_player_ped_pos, ped_in_any_vehicle,
     scan_ambient_candidates, set_ped_density,
 };
@@ -754,7 +774,8 @@ impl Default for LiveNpcBackend {
         clearer.set_peds_only(true);
         Self {
             pools: WorldPools::new(),
-            models: ModelRequestBook::new(8, 10_000.0),
+            // Two loads in flight at most: the game's own streaming shares these slots.
+            models: ModelRequestBook::new(2, 10_000.0),
             order: PedOrderBudget::default(),
             frame: 0,
             copies: HashMap::new(),
@@ -919,7 +940,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::net::{NetQueues, OutboundEvent, OutboundState};
     use crate::session::SessionSnapshot;
-    use gottwoapples_mp_proto::{EntityAdmitted, ReliableEvent};
+    use vicelink_mp_proto::{EntityAdmitted, ReliableEvent};
     use std::sync::{Arc, Mutex};
 
     /// Headless backend: a list of "world" people and a record of what was spawned/removed.
@@ -1102,8 +1123,11 @@ pub(crate) mod tests {
         let t0 = Instant::now();
         tick(&mut m, &q, t0);
         assert!(w.lock().unwrap().held, "own people held while following");
-        assert_eq!(w.lock().unwrap().spawned.len(), 2, "at most 2 spawns a tick");
-        tick(&mut m, &q, t0);
+        assert_eq!(w.lock().unwrap().spawned.len(), 1, "one spawn a tick");
+        tick(&mut m, &q, t0 + Duration::from_millis(100));
+        assert_eq!(w.lock().unwrap().spawned.len(), 1, "spawns stay SPAWN_GAP apart");
+        tick(&mut m, &q, t0 + SPAWN_GAP);
+        tick(&mut m, &q, t0 + SPAWN_GAP * 2);
         assert_eq!(m.copy_entities().len(), 3);
         assert_eq!(crate::sync::world::with_world(|w| w.npc_copies.len()), 3, "Empty World sees them");
 

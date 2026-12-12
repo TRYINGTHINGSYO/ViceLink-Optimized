@@ -3,16 +3,16 @@
 //! `Roster` broadcasts) encoded over protocol v3 reliable `EventPayload::Chat` messages with
 //! `sender_id == 0`.
 //!
-//! Because `crates/gottwoapples-mp-proto` v3 does not yet define dedicated join/leave/roster
-//! event variants, `mp-server` reserves `sender_id == 0` with the `$G2MP:` prefix for structured
+//! Because `crates/vicelink-mp-proto` v3 does not yet define dedicated join/leave/roster
+//! event variants, `mp-server` reserves `sender_id == 0` with the `$VLMP:` prefix for structured
 //! server session events. All client-originated chat events are stamped with the sender's non-zero
 //! `player_id` (`>= 1`) before relay, so clients cannot spoof server session events.
 
 use std::collections::BTreeMap;
 
-use gottwoapples_mp_proto::{ByeReason, EventPayload, MAX_CHAT_BYTES, ReliableEvent};
+use vicelink_mp_proto::{ByeReason, EventPayload, MAX_CHAT_BYTES, ReliableEvent};
 
-const PREFIX: &str = "$G2MP:";
+const PREFIX: &str = "$VLMP:";
 
 /// One entry in the periodic server roster broadcast (for the HUD player list & ping readout).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,7 +100,7 @@ pub fn encode_duel_draw(a: u16, b: u16, kills: u8, reason: &str) -> EventPayload
     text_event(format!("{PREFIX}DD:{a}:{b}:{kills}:"), reason)
 }
 
-/// Most spawn points one `$G2MP:S:` line carries (each takes about 26 bytes of 200).
+/// Most spawn points one `$VLMP:S:` line carries (each takes about 26 bytes of 200).
 pub const MAX_SPAWN_POINTS: usize = 7;
 
 fn text_event(head: String, text: &str) -> EventPayload {
@@ -220,7 +220,7 @@ pub fn encode_player_left(player_id: u16, name: &str, reason: ByeReason) -> Even
 /// Encodes a full roster snapshot into one or more [`EventPayload::Chat`] messages, each guaranteed
 /// to fit within [`MAX_CHAT_BYTES`] (200 bytes) even with long UTF-8 player names.
 pub fn encode_roster_events(generation: u32, entries: &[RosterEntry]) -> Vec<EventPayload> {
-    // Reserve room for "$G2MP:R:<u32>:255/255:" (worst-case header = 27 bytes).
+    // Reserve room for "$VLMP:R:<u32>:255/255:" (worst-case header = 27 bytes).
     const WORST_HEADER_BYTES: usize = 28;
     let max_body = MAX_CHAT_BYTES.saturating_sub(WORST_HEADER_BYTES);
 
@@ -512,8 +512,8 @@ mod tests {
         );
         // A start with no loadout still parses; a broken one does not.
         assert!(matches!(decode_session_event(&server_ev(encode_duel_start(1, 2, [0.0; 3], 50.0, 5, &[], 0))), Some(SessionEvent::DuelStart { .. })));
-        assert_eq!(decode_session_event(&server_ev(EventPayload::Chat { text: "$G2MP:DS:1:2:0,0,0:0:5:".into() })), None);
-        assert_eq!(decode_session_event(&server_ev(EventPayload::Chat { text: "$G2MP:T:1:nan,0,0".into() })), None);
+        assert_eq!(decode_session_event(&server_ev(EventPayload::Chat { text: "$VLMP:DS:1:2:0,0,0:0:5:".into() })), None);
+        assert_eq!(decode_session_event(&server_ev(EventPayload::Chat { text: "$VLMP:T:1:nan,0,0".into() })), None);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Binary entrypoint for `gottwoapples-master`.
+//! Binary entrypoint for `vicelink-master`.
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -10,7 +10,7 @@ use tokio::net::TcpListener;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
-use gottwoapples_master::{AppState, Config, ParseOutcome, SystemClock, build_router};
+use vicelink_master::{AppState, Config, ParseOutcome, SystemClock, build_router};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -31,7 +31,7 @@ async fn main() -> ExitCode {
     };
 
     let env_filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("gottwoapples_master=info,vicelink_master=info"));
+        .unwrap_or_else(|_| EnvFilter::new("vicelink_master=info,vicelink_master=info"));
     tracing_subscriber::fmt().with_env_filter(env_filter).init();
 
     let bind_addr = config.bind_addr;

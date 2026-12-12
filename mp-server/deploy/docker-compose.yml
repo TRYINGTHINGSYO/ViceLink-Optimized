@@ -6,18 +6,18 @@
 #
 # Lists itself in the in-game Server Browser through the list service from
 # master/deploy (it must be running: this joins its Docker network).
-# Console (status / players / kick <name> / help): docker attach gottwoapples-mp
+# Console (status / players / kick <name> / help): docker attach vicelink-mp
 # and detach again with Ctrl+P then Ctrl+Q (Ctrl+C would stop the server).
 
-name: gottwoapples-mp
+name: vicelink-mp
 
 services:
   server:
     build:
       context: ../..
       dockerfile: mp-server/deploy/Dockerfile
-    image: gottwoapples-mp-server:latest
-    container_name: gottwoapples-mp
+    image: vicelink-mp-server:latest
+    container_name: vicelink-mp
     restart: unless-stopped
     init: true
     stdin_open: true
@@ -40,4 +40,4 @@ services:
 networks:
   list:
     external: true
-    name: gottwoapples-master_list
+    name: vicelink-master_list

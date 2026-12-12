@@ -9,8 +9,8 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::missions::{ScriptThreadInfo, list_script_threads};
-use gottwoapples_game::rva::RvaTable;
+use vicelink_game::missions::{ScriptThreadInfo, list_script_threads};
+use vicelink_game::rva::RvaTable;
 
 use crate::logger::LogHandle;
 use crate::sync::{SessionStartInfo, SyncModule, TickCtx};

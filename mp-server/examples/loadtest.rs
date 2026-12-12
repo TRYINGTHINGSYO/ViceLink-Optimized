@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Headless UDP load-testing tool for `gottwoapples-mp-server` (protocol v3).
+//! Headless UDP load-testing tool for `vicelink-mp-server` (protocol v3).
 //!
 //! Spawns `N` simulated v3 clients multiplexed across a small pool of OS threads (non-blocking
 //! `UdpSocket`s, zero extra dependencies) and measures joins/refusals, per-client RX/TX rates,
@@ -10,7 +10,7 @@
 //!
 //! Example:
 //! ```text
-//! cargo run --release -p gottwoapples-mp-server --example loadtest -- \
+//! cargo run --release -p vicelink-mp-server --example loadtest -- \
 //!     --bots 100 --secs 120 --addr 127.0.0.1:21020
 //! ```
 
@@ -22,7 +22,7 @@ use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::{
     BoneRotation, Bye, ByeReason, ClothingPartPose, DriverInputs, EventPayload, Hello,
     MAX_PACKET_SIZE, MP_VERSION, POSE_KEYFRAME_INTERVAL, Packet, PacketType, Payload,
     PedLooksItem, PedLooksState, Ping, PlayerDiscreteState, PlayerPoseMsg, PlayerState,
@@ -31,7 +31,7 @@ use gottwoapples_mp_proto::{
     math::{quat_from_heading, vec3_dist},
     pflag, pose_flag, seq_newer, vflag, vlook_flag,
 };
-use gottwoapples_mp_server::{
+use vicelink_mp_server::{
     PoseRelayTier, PoseRelayTiers, RosterAssembler, SessionEvent, decode_session_event,
 };
 
@@ -44,7 +44,7 @@ const MAX_TRACKED_PLAYER_ID: usize = 512;
 const MAX_PENDING_PINGS: usize = 256;
 
 const USAGE: &str = "\
-loadtest: headless protocol v3 load generator for a LOCAL gottwoapples-mp-server
+loadtest: headless protocol v3 load generator for a LOCAL vicelink-mp-server
 
 Usage:
   loadtest [OPTIONS]
@@ -1374,8 +1374,8 @@ impl Bot {
                         let radio = if include_radio {
                             self.last_radio_tick = self.pose_frame;
                             Some(VehicleRadio {
-                                flags: gottwoapples_mp_proto::RADIO_ENABLED
-                                    | gottwoapples_mp_proto::RADIO_HAS_TRACK,
+                                flags: vicelink_mp_proto::RADIO_ENABLED
+                                    | vicelink_mp_proto::RADIO_HAS_TRACK,
                                 station_hash: 0x1234_5678,
                                 track_list_hash: 0x00AB_CDEF,
                                 track_sound_hash: 0x00FE_DCBA,

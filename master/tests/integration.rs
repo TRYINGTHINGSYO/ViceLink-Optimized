@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Integration tests for `gottwoapples-master` HTTP API using `MockClock`.
+//! Integration tests for `vicelink-master` HTTP API using `MockClock`.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -11,9 +11,9 @@ use axum::http::{Method, Request, StatusCode, header};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use gottwoapples_master::http::SERVER_SECRET_HEADER;
-use gottwoapples_master::model::{HealthResponse, HeartbeatResponse, ServerListResponse};
-use gottwoapples_master::{AppState, Config, MockClock, TrustedProxy, build_router};
+use vicelink_master::http::SERVER_SECRET_HEADER;
+use vicelink_master::model::{HealthResponse, HeartbeatResponse, ServerListResponse};
+use vicelink_master::{AppState, Config, MockClock, TrustedProxy, build_router};
 
 fn make_app(config: Config) -> (Router, Arc<MockClock>, Arc<AppState>) {
     let clock = Arc::new(MockClock::new(1_700_000_000));

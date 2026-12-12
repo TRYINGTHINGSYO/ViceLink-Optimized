@@ -20,13 +20,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::{
     Bye, ByeReason, DecodeError, EntityAdmitRequest, EntityAdmitted, EntityDespawn,
     EntityListDigest, EntityOwnerChange, EntityStateMsg, EventPayload, Hello, MAX_PACKET_SIZE,
     MP_VERSION, Packet, Payload, Ping, PlayerPoseMsg, PlayerState, PlayerStateMsg, Pong,
     ReliableChannel, ReliableEvent, VehicleState, caps, version_mismatch_message,
 };
-use gottwoapples_mp_server::{RosterAssembler, SessionEvent, decode_session_event};
+use vicelink_mp_server::{RosterAssembler, SessionEvent, decode_session_event};
 
 use crate::logger::LogHandle;
 use crate::net::queue::BoundedRingQueue;
@@ -349,6 +349,12 @@ impl OutboundSender {
     /// Queues a compact traffic `EntityStateMsg` for transmission (drop-oldest on full).
     /// Returns `true` if queued without dropping an older state.
     pub fn send_entity_state(&self, msg: EntityStateMsg) -> bool {
+        // NPC states give way: past half the queue they are skipped, so they never push a
+        // player's own movement out (drop-oldest would evict it). The next 3 Hz update follows.
+        let q = &self.queues.outbound_states;
+        if q.len() * 2 >= q.capacity() {
+            return false;
+        }
         let evicted = self
             .queues
             .outbound_states
@@ -1387,9 +1393,20 @@ fn run_net_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gottwoapples_mp_proto::{BoneRotation, pose_flag};
-    use gottwoapples_mp_server::{Config as ServerConfig, start as start_server};
+    use vicelink_mp_proto::{BoneRotation, pose_flag};
+    use vicelink_mp_server::{Config as ServerConfig, start as start_server};
     use std::sync::atomic::AtomicU16;
+
+    #[test]
+    fn npc_states_never_push_player_movement_out_of_the_queue() {
+        let q = Arc::new(NetQueues::with_capacities(4, 4, 4, 4));
+        let out = OutboundSender { queues: q.clone() };
+        assert!(out.send_entity_state(EntityStateMsg { entries: Vec::new() }));
+        assert!(out.send_player_state(PlayerState::default()));
+        assert!(!out.send_entity_state(EntityStateMsg { entries: Vec::new() }), "half full: NPC state skipped");
+        assert_eq!(q.outbound_states.len(), 2);
+        assert_eq!(q.outbound_states.dropped_count(), 0, "nothing evicted");
+    }
 
     static NET_TEST_PORT_CURSOR: AtomicU16 = AtomicU16::new(10);
 

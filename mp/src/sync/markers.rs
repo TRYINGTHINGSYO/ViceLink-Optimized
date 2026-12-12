@@ -10,7 +10,7 @@
 //! - **Nameplates:** super simple — just the player's name in small plain white text with a thin
 //!   dark drop-shadow above their head (no boxes, pills, icons, health bars, or distance). Hidden
 //!   when behind the camera, off screen, farther than ~150 m, or while paused. Computed once per
-//!   frame on `MainTick` and published to `gottwoapples_mp_ui::nameplates` via a non-blocking
+//!   frame on `MainTick` and published to `vicelink_mp_ui::nameplates` via a non-blocking
 //!   buffer so `Present` never blocks and preserves the 0.000 ms idle path when no peers exist.
 //! - **Player blips:** long-range map-wide blips on both the pause map and radar, labelled with
 //!   the player's name and coloured deterministically per player. Prefers an entity-attached blip
@@ -23,19 +23,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::thread::ThreadId;
 
-use gottwoapples_game::blips::{
+use vicelink_game::blips::{
     BlipCapabilities, OwnedBlip, create_coords_blip, create_entity_blip, destroy_blip,
     destroy_vanished_blip, ensure_blip_long_range, is_blip_live, peer_color_hash, set_blip_color,
     set_blip_coords, set_blip_scale, set_blip_text,
 };
-use gottwoapples_game::camera::{CameraFrame, project_point_aspect_independent, read_camera_frame};
-use gottwoapples_game::entity::{
+use vicelink_game::camera::{CameraFrame, project_point_aspect_independent, read_camera_frame};
+use vicelink_game::entity::{
     GameThread, read_matrix_in_slab, read_matrix_veh, read_position_veh,
 };
-use gottwoapples_game::mem::{USER_MIN_ADDR, veh_read};
-use gottwoapples_game::pools::WorldPools;
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_mp_ui::{
+use vicelink_game::mem::{USER_MIN_ADDR, veh_read};
+use vicelink_game::pools::WorldPools;
+use vicelink_game::rva::RvaTable;
+use vicelink_mp_ui::{
     MAX_NAMEPLATES, NameplateEntry, clear_nameplates, last_viewport_size, publish_nameplates,
     truncate_nameplate_label,
 };
@@ -560,7 +560,7 @@ struct LiveMarkerBlip {
 
 /// Map style for friends: the game's own companion marker, so friends stand out from other players.
 fn friend_blip_style() -> u32 {
-    gottwoapples_game::ped::pose::joaat_lower_const(b"blip_style_companion")
+    vicelink_game::ped::pose::joaat_lower_const(b"blip_style_companion")
 }
 /// Friends' markers are drawn this much larger.
 const FRIEND_BLIP_SCALE: f32 = 1.25;
@@ -920,7 +920,7 @@ impl MarkersModule {
     /// Whether nothing solid stands between our ped and player `id`'s copy. When it can't be
     /// checked (no handle yet, call failed) it says yes, so the hint never vanishes for no reason.
     fn clear_line_to(&mut self, gt: &GameThread, ctx: &TickCtx<'_>, id: u16) -> bool {
-        use gottwoapples_game::natives::{self, Arg, rva};
+        use vicelink_game::natives::{self, Arg, rva};
         let now = std::time::Instant::now();
         if let Some((cid, at, clear)) = self.aim_los
             && cid == id
@@ -936,7 +936,7 @@ impl MarkersModule {
             .then(|| veh_read::<u64>((ctx.title_base + ctx.rvas.local_player_ped) as usize))
             .flatten()
             .filter(|&p| (p as usize) >= USER_MIN_ADDR)
-            .and_then(|p| gottwoapples_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, p));
+            .and_then(|p| vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, p));
         let checked = match (mine, theirs) {
             (Some(me), Some(them)) => {
                 let r = ctx.rvas.get("native.has_entity_clear_los_to_entity").unwrap_or(rva::HAS_ENTITY_CLEAR_LOS_TO_ENTITY);

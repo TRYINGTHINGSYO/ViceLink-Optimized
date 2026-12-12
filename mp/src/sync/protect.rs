@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Publishes every live GotTwoApples MP remote player and vehicle copy from [`sync::world`] into
-//! `gottwoapples-hookhub`'s shared protected-entities table so the menu's Empty World, Clear Area,
+//! `vicelink-hookhub`'s shared protected-entities table so the menu's Empty World, Clear Area,
 //! and nearby-destroy loops never delete or disrupt MP copies.
 
-use gottwoapples_hookhub::HookHub;
+use vicelink_hookhub::HookHub;
 
 use crate::logger::LogHandle;
 use crate::sync::world;
@@ -169,8 +169,8 @@ mod tests {
     use crate::net::NetQueues;
     use crate::session::SessionSnapshot;
     use crate::sync::world::{PlayerCopy, VehicleCopy};
-    use gottwoapples_game::budget::FrameBudget;
-    use gottwoapples_game::rva::RvaTable;
+    use vicelink_game::budget::FrameBudget;
+    use vicelink_game::rva::RvaTable;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
@@ -197,7 +197,7 @@ mod tests {
             player_tick_hz: 30,
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
-            negotiated_caps: gottwoapples_mp_proto::caps::ALL_V3,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
             is_hosting: true,
         }
     }

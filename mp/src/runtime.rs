@@ -2,7 +2,7 @@
 //! GotTwoApples MP runtime orchestration:
 //! - Init thread startup (paths, off-thread logger, `mp.ini`, `rvas.json`, HookHub, standalone
 //!   Present host when `bin\dxgi.dll` is absent, input registration, title-base discovery).
-//! - Present callback feeding `gottwoapples-mp-ui` with zero work when nothing is shown.
+//! - Present callback feeding `vicelink-mp-ui` with zero work when nothing is shown.
 //! - 125 Hz input + UI loop + 5 s profiler flush.
 //! - Clean unload unregistering all HookHub tokens, VEH, GPU resources, and background threads.
 
@@ -12,15 +12,15 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::budget::FrameBudget;
-use gottwoapples_game::mem::VehGuard;
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_hookhub::{
+use vicelink_game::budget::FrameBudget;
+use vicelink_game::mem::VehGuard;
+use vicelink_game::rva::RvaTable;
+use vicelink_hookhub::{
     HookHub, PRESENT_PRIORITY_MP_HUD, PresentCallbacks, PresentFrameCtx, PresentHostMode,
     PresentToken, StandaloneHostOptions, TickToken,
 };
-use gottwoapples_mp_proto::{MP_VERSION, PROTO_VERSION};
-use gottwoapples_mp_ui::OverlayRenderer;
+use vicelink_mp_proto::{MP_VERSION, PROTO_VERSION};
+use vicelink_mp_ui::OverlayRenderer;
 use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::core::Interface;
@@ -69,7 +69,7 @@ struct RuntimeHandles {
     tick_ctx: Option<Box<GameTickContext>>,
     pose_debug: Option<PoseDebugRuntime>,
     present_token: Option<PresentToken>,
-    input_token: Option<gottwoapples_hookhub::InputToken>,
+    input_token: Option<vicelink_hookhub::InputToken>,
     veh_guard: Option<VehGuard>,
     base_scan_thread: Option<JoinHandle<()>>,
     ui_thread: Option<JoinHandle<()>>,
@@ -250,7 +250,7 @@ fn init_main() {
     // 2b. Optional weapon icons (`ViceLink\icons.rgba`, built from the player's game files).
     let icons_path = paths.data_dir.join("icons.rgba");
     let icons = match std::fs::read(&icons_path) {
-        Ok(bytes) => match gottwoapples_mp_ui::icons::IconAtlas::parse(&bytes) {
+        Ok(bytes) => match vicelink_mp_ui::icons::IconAtlas::parse(&bytes) {
             Some(a) => {
                 logger.info(format!("[ui] icons loaded: {} ({} icons, {}x{})", icons_path.display(), a.keys.len(), a.width, a.height));
                 Some(a)
@@ -266,7 +266,7 @@ fn init_main() {
         }
     };
     // The Vice Link menu banner is built in; it shares the icon texture.
-    gottwoapples_mp_ui::icons::set_icon_atlas(gottwoapples_mp_ui::icons::IconAtlas::with_banner(icons));
+    vicelink_mp_ui::icons::set_icon_atlas(vicelink_mp_ui::icons::IconAtlas::with_banner(icons));
 
     // 3. Load or create `mp.ini`.
     let (config, created_ini) = MpConfig::load_or_create(&paths.ini_path);
@@ -298,7 +298,7 @@ fn init_main() {
     profiler().set_enabled(config.profile);
     crate::profiler::register_active_profiler(profiler());
 
-    // 4. Load `rvas.json` via `gottwoapples-game`'s canonical lookup order.
+    // 4. Load `rvas.json` via `vicelink-game`'s canonical lookup order.
     let rvas = RvaTable::load_with_dirs(Some(&paths.dll_dir), paths.larp_root.as_deref());
     if rvas.loaded {
         logger.important(format!(
@@ -575,7 +575,7 @@ fn run_ui_input_loop(
                 let since = *silent_proxy_since.get_or_insert(now);
                 if now.duration_since(since) >= SILENT_PROXY_TAKEOVER_AFTER {
                     silent_proxy_checked = true;
-                    match gottwoapples_hookhub::present_host::take_over_from_silent_dxgi_proxy() {
+                    match vicelink_hookhub::present_host::take_over_from_silent_dxgi_proxy() {
                         Ok(_) => {
                             logger.important(format!(
                                 "Menu dxgi.dll is loaded but drew no frames in {}s of gameplay (another launcher owns the swapchain?): MP now hosts Present itself",
@@ -662,7 +662,7 @@ fn run_ui_input_loop(
             (true, pressed(ctrl.config.duel_accept_key, &mut accept_was)),
             (false, pressed(ctrl.config.duel_decline_key, &mut decline_was)),
         ] {
-            if hit && duel_cmd.is_none() && crate::duel::invite(now_duel).is_some() {
+            if hit && duel_cmd.is_none() && crate::duel::pending_answer(now_duel) {
                 match crate::duel::answer(accept, crate::profile::has_character(), now_duel) {
                     Ok(cmd) => {
                         logger.info(format!("[duel] answered the invite: {cmd}"));
@@ -683,7 +683,7 @@ fn run_ui_input_loop(
         // blocked it stays blocked until let go, so the game never sees half a press.
         {
             let keys = [ctrl.config.interact_key, ctrl.config.duel_accept_key, ctrl.config.duel_decline_key];
-            let inviting = free_keys && crate::duel::invite(now_duel).is_some();
+            let inviting = free_keys && crate::duel::pending_answer(now_duel);
             let want = [free_keys && aimed_now.is_some(), inviting, inviting];
             let mut vks = [0u32; 3];
             for i in 0..3 {
@@ -850,7 +850,7 @@ fn run_ui_input_loop(
         while let Ok(line) = auth_rx.try_recv() {
             // Only while still in a session that answers commands; never shown in chat.
             if crate::chat::server_commands()
-                && !bridge.send_reliable_event(gottwoapples_mp_proto::EventPayload::Chat { text: line })
+                && !bridge.send_reliable_event(vicelink_mp_proto::EventPayload::Chat { text: line })
             {
                 logger.warn("[account] ticket not sent (not connected)");
             }
@@ -907,10 +907,10 @@ fn run_ui_input_loop(
                             let display = target.display().to_owned();
                             let net_cfg = NetConfig {
                                 caps: if ctrl.config.pose_sync {
-                                    gottwoapples_mp_proto::caps::ALL_V3
+                                    vicelink_mp_proto::caps::ALL_V3
                                 } else {
-                                    gottwoapples_mp_proto::caps::ALL_V3
-                                        & !gottwoapples_mp_proto::caps::PED_POSE
+                                    vicelink_mp_proto::caps::ALL_V3
+                                        & !vicelink_mp_proto::caps::PED_POSE
                                 },
                                 password: ctrl.config.server_password.clone(),
                                 ..NetConfig::default()
@@ -978,10 +978,10 @@ fn run_ui_input_loop(
                             let display = target.display().to_owned();
                             let net_cfg = NetConfig {
                                 caps: if ctrl.config.pose_sync {
-                                    gottwoapples_mp_proto::caps::ALL_V3
+                                    vicelink_mp_proto::caps::ALL_V3
                                 } else {
-                                    gottwoapples_mp_proto::caps::ALL_V3
-                                        & !gottwoapples_mp_proto::caps::PED_POSE
+                                    vicelink_mp_proto::caps::ALL_V3
+                                        & !vicelink_mp_proto::caps::PED_POSE
                                 },
                                 password: ctrl.config.join_password.clone(),
                                 ..NetConfig::default()
@@ -1043,7 +1043,7 @@ fn run_ui_input_loop(
                         }
                     };
                     let payload =
-                        gottwoapples_mp_proto::EventPayload::Chat { text: text.clone() };
+                        vicelink_mp_proto::EventPayload::Chat { text: text.clone() };
                     if text.is_empty() {
                         // A local note only.
                     } else if bridge.send_reliable_event(payload) {

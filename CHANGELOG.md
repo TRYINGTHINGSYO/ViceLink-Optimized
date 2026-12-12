@@ -4,6 +4,37 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 1.0.2-beta.9 (Vice Link, test build) — 2026-12-13
+
+### Fixes
+- **A player's game no longer closes after a while near shared NPCs.** The copies of other players' NPCs asked the game for too many different models; when its request slots ran out the game shut itself down. Copies now come one at a time (one every 0.3 s), use at most 6 different models, and at most 2 models load at once.
+- **Shared NPCs are off by default again** while they are tested. The setting is now called `shared_npcs` (in `mp.ini` and `server.ini`); the old `npc_sync = true` from beta.8 no longer turns them on. Turn them on in Host Rules → Shared NPCs.
+- **Smoother movement on busy connections:** NPC updates are skipped when the outgoing queue is half full, so player movement is never pushed out by them.
+- **Invite sounds:** game sounds are played with a script owner so they are heard; a sound waiting more than 1.5 s is dropped instead of piling up, and the menu no longer freezes on it.
+- **Cars:** another player's copy now plays the real get-in animation from up to 10 m (was 6 m) and gets 6 s to finish (was 3 s, which cut the animation short). A copy the game no longer has in its seat is seated again, so it no longer stands in a moving car.
+
+- **Shots:** a pistol, revolver, shotgun or sniper fires once per trigger pull on the other screen (one pull used to become two shots and a doubled sound). Automatic weapons repeat only while the trigger is held past 0.15 s. Shots now play when the copy's movement reaches them, not when the packet arrives, so they no longer come in bursts.
+- **Weapons:** after a copy is given a weapon, what it really holds is checked 0.5 s later (was 3 s), so a wrong weapon is fixed sooner.
+- **Respawn and character change:** while you step from one body to the next (about 0.1-0.2 s), your state is not sent. Before, the others saw the story character for a moment: two model swaps, and the copy lost its looks and weapon each time.
+- **Looks log:** each looks send now lists the items sent and the base-body parts that are not sent, to find why hair can look different on the other screen.
+
+### Under the hood
+- Internal parts are renamed to `vicelink-*` (crates, folders, deploy files). The network magic is now `VLMP`, so **beta.9 only plays with beta.9**: everyone updates together. The server settings file is now `vicelink-mp-server.ini`.
+
+### Known limits
+- Weapons on the back are not shown on other players yet (only the weapon in hand is sent).
+- Bullets from other players fly toward where they face, not the exact point they aim at.
+
+### New look
+- **Teleport requests** show a card with Accept / Decline on your duel keys, like a duel invite; it disappears after 20 s.
+- **Who is talking:** names on the right side of the screen with a headset icon, no dark box; you are shown too while you talk.
+- **Player joined / left:** its own card at the top with an icon, instead of a line in the notifications.
+- **About** shows the version and short help; technical lines (paths, hook owner, position) stay in the log only.
+- **Chat:** quick messages are one row — pick with Left/Right, then "Send quick message".
+- **Move menu** (Settings → Screen): the arrows move the menu live, Enter keeps it, Esc undoes. Replaces the X / Y offset lists.
+
+---
+
 ## 1.0.2-beta.8 (Vice Link, test build) — 2026-12-13
 
 ### Fixes

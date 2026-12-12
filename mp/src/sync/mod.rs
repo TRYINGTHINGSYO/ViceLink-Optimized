@@ -24,9 +24,9 @@ pub mod world_env;
 
 use std::time::Instant;
 
-use gottwoapples_game::budget::FrameBudget;
-use gottwoapples_game::entity::GameThread;
-use gottwoapples_game::rva::RvaTable;
+use vicelink_game::budget::FrameBudget;
+use vicelink_game::entity::GameThread;
+use vicelink_game::rva::RvaTable;
 
 use crate::logger::LogHandle;
 use crate::net::{InboundMsg, OutboundSender};
@@ -266,7 +266,7 @@ impl SyncRegistry {
 mod tests {
     use super::*;
     use crate::net::NetQueues;
-    use gottwoapples_mp_proto::{PlayerState, PlayerStateMsg};
+    use vicelink_mp_proto::{PlayerState, PlayerStateMsg};
     use std::sync::{Arc, Mutex};
 
     struct SpyModule {
@@ -326,7 +326,7 @@ mod tests {
             player_tick_hz: 30,
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
-            negotiated_caps: gottwoapples_mp_proto::caps::ALL_V3,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
             is_hosting: false,
         };
         reg.on_session_start(&info);

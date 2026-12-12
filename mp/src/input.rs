@@ -24,14 +24,14 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gottwoapples_hookhub::input::{
+use vicelink_hookhub::input::{
     ps_hid_last_kind_label, ps_hid_read_buttons, ps_hid_seen_recently,
 };
-use gottwoapples_hookhub::{
+use vicelink_hookhub::{
     HID_FLAG_DPAD_HAT, HID_FLAG_PAD_CAPTURE, HookHub, InputFilterCallbacks, InputSuppressState,
     InputToken, XINPUT_CAPTURE_BUTTONS_MASK,
 };
-use gottwoapples_mp_ui::{InputEvent, InputState};
+use vicelink_mp_ui::{InputEvent, InputState};
 
 use crate::config::{
     DEFAULT_MENU_KEY_VK, LARP_BTN_A, LARP_BTN_B, LARP_BTN_DPAD_DOWN, LARP_BTN_DPAD_LEFT,
@@ -133,7 +133,7 @@ pub fn register_with_hookhub(
     hub: &HookHub,
     menu_key_vk: u32,
     pad_combo: PadCombo,
-) -> Result<InputToken, gottwoapples_hookhub::HubError> {
+) -> Result<InputToken, vicelink_hookhub::HubError> {
     let _ = resolve_real_get_async_key_state();
     let _ = resolve_real_xinput_get_state();
 

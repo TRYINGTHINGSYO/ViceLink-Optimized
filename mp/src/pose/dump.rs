@@ -9,13 +9,13 @@
 
 use std::path::{Path, PathBuf};
 
-use gottwoapples_game::entity::{GameThread, read_matrix_veh};
-use gottwoapples_game::mem::USER_MIN_ADDR;
-use gottwoapples_game::ped::skeleton::{
+use vicelink_game::entity::{GameThread, read_matrix_veh};
+use vicelink_game::mem::USER_MIN_ADDR;
+use vicelink_game::ped::skeleton::{
     BoneDumpEntry, InvBindCols, RawTrs, SkeletonFullDump, collect_full_skeleton_dump,
     resolve_ped_skeleton_chain,
 };
-use gottwoapples_game::ped::{PedContext, read_ped_model_hash64};
+use vicelink_game::ped::{PedContext, read_ped_model_hash64};
 use serde::{Deserialize, Serialize};
 
 use crate::logger::LogHandle;
@@ -282,7 +282,7 @@ impl SkeletonDumper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gottwoapples_game::ped::pose::{
+    use vicelink_game::ped::pose::{
         fk_from_local_trs, joaat_lower_const, quat_angle_deg, vec3_dist,
     };
     use tempfile::tempdir;

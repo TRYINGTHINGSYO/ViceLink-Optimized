@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! End-to-end localhost integration tests for `gottwoapples-mp-server` using real UDP sockets,
-//! a minimal protocol v3 test client built directly from `gottwoapples-mp-proto`, and a local
+//! End-to-end localhost integration tests for `vicelink-mp-server` using real UDP sockets,
+//! a minimal protocol v3 test client built directly from `vicelink-mp-proto`, and a local
 //! RFC 6455 WebSocket client for testing the WSS bridge without spawning a real `cloudflared`.
 
 use std::io::{Read, Write};
@@ -9,14 +9,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::{
     Bye, ByeReason, CompactCarState, CompactEntityState, EntityAdmitRequest, EntityStateEntry,
     EntityStateMsg, EventPayload, Header, Hello, InfoRequest, LEGACY_V2_MAGIC, MAX_PACKET_SIZE,
     MP_VERSION, PROTO_VERSION, Packet, PacketType, Payload, PlayerState, PlayerStateMsg, Pong,
     RefuseReason, ReliableChannel, ReliableEvent, VehicleClass, VehicleControls,
     VehicleState, Welcome, caps,
 };
-use gottwoapples_mp_server::{
+use vicelink_mp_server::{
     Config, DEFAULT_TIMEOUT_SECS, RosterAssembler, SessionEvent, TunnelStatus, UpnpStatus,
     decode_session_event, start,
 };
@@ -41,7 +41,7 @@ fn alloc_test_port() -> u16 {
     base + offset
 }
 
-/// Tiny protocol v3 UDP test client built directly on `gottwoapples-mp-proto`.
+/// Tiny protocol v3 UDP test client built directly on `vicelink-mp-proto`.
 struct TestClient {
     sock: UdpSocket,
     server: SocketAddr,
@@ -279,7 +279,7 @@ fn handshake_ok_and_version_mismatch_reject() {
         other => panic!("expected Refuse, got {other:?}"),
     }
 
-    // 2. Wrong G2MP wire version (v9) -> RefuseReason::VersionMismatch.
+    // 2. Wrong VLMP wire version (v9) -> RefuseReason::VersionMismatch.
     let raw_peer2 = TestClient::new(handle.port());
     let mut bad_v9 = Packet::new(
         1,
@@ -350,7 +350,7 @@ fn handshake_ok_and_version_mismatch_reject() {
     assert_eq!(w1.host_player_name, "Tide");
     assert_eq!(w1.max_players, 2);
     // NPC_SYNC is granted only when the host turns npc_sync on (default off).
-    assert_eq!(w1.caps, caps::ALL_V3);
+    assert_eq!(w1.caps, caps::ALL_V3 & !caps::NPC_SYNC);
     assert_ne!(w1.player_id, 0);
     assert_ne!(w1.session_token, 0);
 
@@ -1086,7 +1086,7 @@ fn wss_bridge_connects_ws_and_udp_clients_in_same_session() {
 
 #[test]
 fn udp_player_pose_relay_and_capability_isolation() {
-    use gottwoapples_mp_proto::{BoneRotation, PlayerPoseMsg, pose_flag};
+    use vicelink_mp_proto::{BoneRotation, PlayerPoseMsg, pose_flag};
 
     let handle = start(Config {
         name: "Pose Relay E2E".into(),

@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::budget::{
+use vicelink_game::budget::{
     DEFAULT_RING_CAPACITY, MpSection, Percentiles, SectionTimers, TimingRing, is_mp_caused_hitch,
 };
-use gottwoapples_game::mem::{VehFaultSample, recent_veh_faults, veh_total_faults};
+use vicelink_game::mem::{VehFaultSample, recent_veh_faults, veh_total_faults};
 
 use crate::logger::{LogHandle, format_local_hms};
 use crate::net::{NetQueues, NetStatsSnapshot};
@@ -817,7 +817,7 @@ impl MpProfiler {
 mod tests {
     use super::*;
     use crate::net::OutboundState;
-    use gottwoapples_mp_proto::PlayerState;
+    use vicelink_mp_proto::PlayerState;
     use tempfile::tempdir;
 
     #[test]
@@ -886,7 +886,7 @@ mod tests {
 
     #[test]
     fn profiler_prints_recent_veh_faults_relative_to_title_base_and_absolute() {
-        use gottwoapples_game::mem::{
+        use vicelink_game::mem::{
             VehGuard, reset_veh_fault_counters, veh_read,
         };
         use windows_sys::Win32::System::Memory::{

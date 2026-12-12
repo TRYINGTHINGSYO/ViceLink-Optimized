@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Standalone dedicated server executable `gottwoapples-mp-server` for GotTwoApples MP v3.
+//! Standalone dedicated server executable `vicelink-mp-server` for GotTwoApples MP v3.
 //!
 //! Logs to `stdout` without opening files per line. Supports both CLI flags and an optional
-//! `gottwoapples-mp-server.ini` configuration file beside the executable.
+//! `vicelink-mp-server.ini` configuration file beside the executable.
 
 use std::io::BufRead;
 use std::path::PathBuf;
 
-use gottwoapples_mp_proto::{MP_VERSION, PROTO_VERSION};
-use gottwoapples_mp_server::config::{self, Config};
-use gottwoapples_mp_server::heartbeat::{
+use vicelink_mp_proto::{MP_VERSION, PROTO_VERSION};
+use vicelink_mp_server::config::{self, Config};
+use vicelink_mp_server::heartbeat::{
     Heartbeat, HeartbeatConfig, ListingAddress, parse_master_url, parse_public_address,
 };
-use gottwoapples_mp_server::{LogLevel, Logger, local_addresses, start, tunnel};
+use vicelink_mp_server::{LogLevel, Logger, local_addresses, start, tunnel};
 
 const USAGE: &str = "\
-gottwoapples-mp-server: GotTwoApples MP v3 dedicated server
+vicelink-mp-server: GotTwoApples MP v3 dedicated server
 
 Usage:
-  gottwoapples-mp-server [OPTIONS]
+  vicelink-mp-server [OPTIONS]
 
 Options:
-  --config, -c <FILE>        Path to INI config file (default: gottwoapples-mp-server.ini next to exe)
+  --config, -c <FILE>        Path to INI config file (default: vicelink-mp-server.ini next to exe)
   --port, -p <PORT>          UDP port to listen on (default: 27460)
   --name, -n <NAME>          Public server name
   --host-name <NAME>         Fixed host player display name

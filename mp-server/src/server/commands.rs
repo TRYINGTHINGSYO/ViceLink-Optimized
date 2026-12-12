@@ -10,8 +10,8 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gottwoapples_mp_proto::math::vec3_dist;
-use gottwoapples_mp_proto::{EventPayload, caps};
+use vicelink_mp_proto::math::vec3_dist;
+use vicelink_mp_proto::{EventPayload, caps};
 
 use super::{Datagram, Server};
 use crate::config::TeleportMode;
@@ -496,11 +496,11 @@ mod tests {
     use super::*;
 
     /// Spends the ticket `worker_list_and_sign_in_roundtrip` (mp crate) left behind, against
-    /// the same local Worker; skipped unless `G2MP_WORKER_URL` is set.
+    /// the same local Worker; skipped unless `VICELINK_WORKER_URL` is set.
     #[test]
     #[ignore]
     fn worker_verifies_a_ticket_once() {
-        let Ok(base) = std::env::var("G2MP_WORKER_URL") else { return };
+        let Ok(base) = std::env::var("VICELINK_WORKER_URL") else { return };
         let ticket = std::fs::read_to_string(std::env::temp_dir().join("g2mp_ticket.txt")).unwrap();
         assert_eq!(super::verify_ticket_http(&base, ticket.trim()).as_deref(), Ok("Tide"));
         assert!(super::verify_ticket_http(&base, ticket.trim()).is_err());

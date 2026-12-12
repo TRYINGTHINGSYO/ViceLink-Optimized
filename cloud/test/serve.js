@@ -1,5 +1,5 @@
 // Serves the Worker on http://127.0.0.1:<port> with the D1 stand-in, for the Rust cross-tests:
-//   node cloud/test/serve.js 8787   then   G2MP_WORKER_URL=http://127.0.0.1:8787 cargo test -- --ignored worker_
+//   node cloud/test/serve.js 8787   then   VICELINK_WORKER_URL=http://127.0.0.1:8787 cargo test -- --ignored worker_
 // Fluxer is faked: /v1/auth/callback?state=<id>&code=ok signs in as "Tide".
 import http from "node:http";
 import { handle } from "../src/index.js";

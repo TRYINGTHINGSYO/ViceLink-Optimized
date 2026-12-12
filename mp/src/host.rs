@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! In-process `gottwoapples-mp-server` hosting manager, `cloudflared.exe` path lookup,
+//! In-process `vicelink-mp-server` hosting manager, `cloudflared.exe` path lookup,
 //! public-server heartbeat scheduling/worker, and Host page status formatting.
 
 use std::net::IpAddr;
@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::{MP_VERSION, PROTO_VERSION};
-use gottwoapples_mp_server::{
+use vicelink_mp_proto::{MP_VERSION, PROTO_VERSION};
+use vicelink_mp_server::{
     Config as ServerConfig, LogLevel, Logger as ServerLogger, ServerHandle, TunnelStatus,
     UpnpStatus, local_addresses, start as start_mp_server, tunnel::CLOUDFLARED_BIN_NAME,
 };

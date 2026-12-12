@@ -2,15 +2,15 @@
 //! Server-authoritative traffic entity registry seam (`EntityRegistry`).
 //!
 //! Tracks server-assigned traffic entity net ids, simulation owners, models, and last compact
-//! states using the v3 wire types from [`gottwoapples_mp_proto::traffic`]. Includes ownership
+//! states using the v3 wire types from [`vicelink_mp_proto::traffic`]. Includes ownership
 //! transfer and despawn logic when an owning player leaves; the game-side traffic driver arrives
 //! in a later milestone.
 
 use std::collections::HashMap;
 use std::time::Instant;
 
-use gottwoapples_mp_proto::math::vec3_dist;
-use gottwoapples_mp_proto::{
+use vicelink_mp_proto::math::vec3_dist;
+use vicelink_mp_proto::{
     CompactEntityState, DespawnReason, EntityAdmitRequest, EntityAdmitted, EntityDespawn,
     EntityKind, EntityListDigest, EntityOwnerChange, EntityStateEntry, EntityStateMsg,
 };
@@ -310,7 +310,7 @@ fn pick_next_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gottwoapples_mp_proto::{CompactCarState, CompactPedState};
+    use vicelink_mp_proto::{CompactCarState, CompactPedState};
 
     fn car_req(local_token: u32, pos: [f32; 3]) -> EntityAdmitRequest {
         EntityAdmitRequest {

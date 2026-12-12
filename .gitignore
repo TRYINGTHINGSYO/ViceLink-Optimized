@@ -6,7 +6,7 @@
 *.tmp
 *.zip
 GotTwoApples.ini
-gottwoapples-server.ini
+vicelink-mp-server.ini
 cloudflared.exe
 tunnel-url.txt
 # Legacy (pre-rename) local configs kept ignored for compatibility

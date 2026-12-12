@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::events::MAX_CHAT_BYTES;
+use vicelink_mp_proto::events::MAX_CHAT_BYTES;
 
 /// How long a chat line stays on the HUD after it arrives.
 pub const CHAT_LINE_LIFETIME: Duration = Duration::from_secs(15);
@@ -25,7 +25,7 @@ pub const MAX_CHAT_INPUT_CHARS: usize = 120;
 /// Lines kept in memory.
 const MAX_KEPT_LINES: usize = 32;
 /// Prefix the server reserves for its own structured session events (never sent as chat).
-const RESERVED_PREFIX: &str = "$G2MP:";
+const RESERVED_PREFIX: &str = "$VLMP:";
 
 struct ChatLine {
     text: String,
@@ -173,8 +173,8 @@ mod tests {
     fn sanitize_trims_strips_controls_and_reserved_prefix() {
         assert_eq!(sanitize_message("  hi\tthere\n "), Some("hithere".into()));
         assert_eq!(sanitize_message("   "), None);
-        assert_eq!(sanitize_message("$G2MP:J:1:Fake"), Some("J:1:Fake".into()));
-        assert_eq!(sanitize_message("$G2MP:$G2MP:"), None);
+        assert_eq!(sanitize_message("$VLMP:J:1:Fake"), Some("J:1:Fake".into()));
+        assert_eq!(sanitize_message("$VLMP:$VLMP:"), None);
         let long = "é".repeat(150); // 300 bytes
         let s = sanitize_message(&long).unwrap();
         assert!(s.len() <= MAX_CHAT_BYTES && s.chars().all(|c| c == 'é'));

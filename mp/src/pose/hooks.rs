@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Lock-free multi-copy `skin_mtx_*` Save -> Overwrite -> Upload -> Restore wrapper built on
-//! `gottwoapples-hookhub` ABI v1.2 shared chaining.
+//! `vicelink-hookhub` ABI v1.2 shared chaining.
 //!
 //! Coexists cleanly with `bin\dxgi.dll` (GotTwoApples menu Body Sculptor) in either load order:
 //! HookHub installs each `skin_mtx_*` callsite ONCE (or chains over an older foreign `E8` hook)
@@ -12,19 +12,19 @@ use std::cell::{Cell, UnsafeCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use gottwoapples_game::mem::{USER_MIN_ADDR, veh_read};
-use gottwoapples_game::ped::pose::{
+use vicelink_game::mem::{USER_MIN_ADDR, veh_read};
+use vicelink_game::ped::pose::{
     BoneTransform, LocalPoseFrame, MAX_SKELETON_BONES, PALETTE_LEN, QUAT_IDENTITY, Quat,
     ReconstructedCanonical, RetargetMode, SkeletonBindModel, TopoBoneEntry, Vec3, quat_conj,
     quat_mul, quat_nlerp, quat_normalize, quat_rot, quat_rot_inv, vec3_add, vec3_lerp, vec3_sub,
 };
-use gottwoapples_game::ped::rvas::resolve_rva;
-use gottwoapples_game::ped::skeleton::{
+use vicelink_game::ped::rvas::resolve_rva;
+use vicelink_game::ped::skeleton::{
     MAX_PED_SKEL_ALIASES, OFF_SKEL_BUF, OFF_SKEL_N_SLOTS, OFF_SKEL_PART0, OFF_SKEL_TOTAL_BONES,
     TRS_STRIDE,
 };
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_hookhub::{
+use vicelink_game::rva::RvaTable;
+use vicelink_hookhub::{
     HookHub, HubError, SkinMtxArgs, SkinMtxCallbacks, SkinMtxGroup, SkinMtxGroupSpec, SkinMtxToken,
 };
 
@@ -1581,8 +1581,8 @@ pub fn install_skin_mtx_hooks(
 mod tests {
     use super::*;
     use core::f32::consts::FRAC_PI_2;
-    use gottwoapples_game::mem::VehGuard;
-    use gottwoapples_game::ped::pose::{
+    use vicelink_game::mem::VehGuard;
+    use vicelink_game::ped::pose::{
         PALETTE_IDX_PELVIS, PALETTE_IDX_ROOT, quat_angle_deg, quat_from_axis_angle, vec3_dist,
     };
 
@@ -1717,7 +1717,7 @@ mod tests {
 
     #[test]
     fn exact_local_sandwich_reproduces_r2_fk_clothing_and_tolerates_slot_count_fluctuation() {
-        use gottwoapples_game::ped::pose::{capture_exact_local_pose, fk_from_local_trs};
+        use vicelink_game::ped::pose::{capture_exact_local_pose, fk_from_local_trs};
 
         let _veh = VehGuard::install().expect("install VEH");
 
@@ -1886,7 +1886,7 @@ mod tests {
 
     #[test]
     fn exact_local_sandwich_copies_matched_clothing_trs_and_restores_cleanly() {
-        use gottwoapples_game::ped::pose::{
+        use vicelink_game::ped::pose::{
             build_clothing_bone_map, capture_exact_local_pose_for_dst_into, fk_from_local_trs,
         };
 
@@ -2017,10 +2017,10 @@ mod tests {
 
     #[test]
     fn multi_skel_alias_routes_lod_mp_dq_remapped_clothing_and_logs_unmatched() {
-        use gottwoapples_game::ped::pose::{
+        use vicelink_game::ped::pose::{
             build_clothing_bone_map, capture_exact_local_pose_for_dst_into, fk_from_local_trs,
         };
-        use gottwoapples_game::ped::skeleton::resolve_skin_upload_slot;
+        use vicelink_game::ped::skeleton::resolve_skin_upload_slot;
 
         let _veh = VehGuard::install().expect("install VEH");
 
@@ -2292,7 +2292,7 @@ mod tests {
 
     #[test]
     fn unmatched_clothing_follows_live_attach_pose_not_bind_in_exact_and_canonical_hooks() {
-        use gottwoapples_game::ped::pose::{capture_exact_local_pose, fk_from_local_trs};
+        use vicelink_game::ped::pose::{capture_exact_local_pose, fk_from_local_trs};
 
         let _veh = VehGuard::install().expect("install VEH");
 

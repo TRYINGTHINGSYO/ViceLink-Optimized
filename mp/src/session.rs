@@ -6,8 +6,8 @@
 
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 
-use gottwoapples_mp_proto::{ByeReason, Welcome};
-use gottwoapples_mp_server::{DEFAULT_PORT, RosterEntry};
+use vicelink_mp_proto::{ByeReason, Welcome};
+use vicelink_mp_server::{DEFAULT_PORT, RosterEntry};
 
 use crate::net::ws_client::{ParsedWsUrl, parse_ws_url};
 
@@ -593,7 +593,7 @@ mod tests {
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
             server_time_ms: 1000,
-            negotiated_caps: gottwoapples_mp_proto::caps::ALL_V3,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
         };
         assert!(s.on_connected(&welcome));
         assert_eq!(s.state, SessionState::Connected);

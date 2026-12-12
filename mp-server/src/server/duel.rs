@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gottwoapples_mp_proto::caps;
+use vicelink_mp_proto::caps;
 
 use super::{Datagram, Server};
 use crate::session_events::{encode_duel_draw, encode_duel_end, encode_duel_invite, encode_duel_score, encode_duel_start, encode_teleport};
@@ -92,7 +92,7 @@ impl Server {
     }
 
     /// Sends `payload` to every duel-capable player (others don't need to know).
-    fn tell_duel_players(&mut self, payload: &gottwoapples_mp_proto::EventPayload, now: Instant) -> Vec<Datagram> {
+    fn tell_duel_players(&mut self, payload: &vicelink_mp_proto::EventPayload, now: Instant) -> Vec<Datagram> {
         let ids: Vec<u16> = self.clients.iter().filter(|c| c.caps & caps::DUEL != 0).map(|c| c.id).collect();
         let mut out = Vec::new();
         for id in ids {

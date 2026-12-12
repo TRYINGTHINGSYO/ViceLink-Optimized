@@ -1,6 +1,6 @@
 # 24/7 Dedicated Server in Docker
 
-Runs `gottwoapples-mp-server` on a Linux server around the clock and lists it in the in-game **Server Browser**.
+Runs `vicelink-mp-server` on a Linux server around the clock and lists it in the in-game **Server Browser**.
 
 It needs the server list from [`master/deploy`](../../master/deploy/README.md) running on the **same machine**: the game server joins its Docker network and announces itself to it at `http://master:8080`.
 
@@ -35,7 +35,7 @@ Players then find it in **Server Browser**, or join by address with `<IP>:27460`
 | What | Command |
 | --- | --- |
 | Logs | `docker compose logs -f` |
-| Console (`status`, `players`, `kick <name> [reason]`, `help`) | `docker attach gottwoapples-mp`, then detach with **Ctrl+P, Ctrl+Q** (Ctrl+C stops the server) |
+| Console (`status`, `players`, `kick <name> [reason]`, `help`) | `docker attach vicelink-mp`, then detach with **Ctrl+P, Ctrl+Q** (Ctrl+C stops the server) |
 | Restart | `docker compose restart` |
 | Stop | `docker compose down` |
 | Update | `git pull --ff-only && docker compose up -d --build` |

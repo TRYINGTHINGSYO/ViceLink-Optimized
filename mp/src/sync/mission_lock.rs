@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Multiplayer mission & blip lock [`SyncModule`] (`sync_mission_lock`).
 //!
-//! Wires [`gottwoapples_game::missions::MissionLock`] into the GotTwoApples MP session lifecycle:
+//! Wires [`vicelink_game::missions::MissionLock`] into the GotTwoApples MP session lifecycle:
 //! - On [`SyncModule::on_session_start`], arms a pending enter for the next game tick (because
 //!   `MissionLock::can_join` and `MissionLock::enter` require `&GameThread`).
 //! - On the first game tick:
@@ -36,15 +36,15 @@ use std::sync::atomic::Ordering;
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::budget::FrameBudget;
-use gottwoapples_game::entity::GameThread;
-use gottwoapples_game::mem::{PoolSlab, PoolSlabDiscovery, USER_MAX_ADDR, USER_MIN_ADDR, veh_read};
-use gottwoapples_game::missions::{
+use vicelink_game::budget::FrameBudget;
+use vicelink_game::entity::GameThread;
+use vicelink_game::mem::{PoolSlab, PoolSlabDiscovery, USER_MAX_ADDR, USER_MIN_ADDR, veh_read};
+use vicelink_game::missions::{
     ACTIVITY_TYPE_TOGGLEABLE_MASK, BlipInfo, LiveGameBackend, MissionBackend, MissionLock,
     MissionLockConfig, MissionLockCounters, OFF_CBLIP_TARGET, decode_blip_handle,
     slab_is_blip_handle_live,
 };
-use gottwoapples_game::rva::RvaTable;
+use vicelink_game::rva::RvaTable;
 
 use crate::config::parse_bool;
 use crate::logger::LogHandle;
@@ -972,7 +972,7 @@ impl MissionLockModule {
 }
 
 /// One line per (radar category, owning script) group: count, hidden count and sample sprites.
-fn summarize_blips(blips: &[gottwoapples_game::missions::BlipInfo]) -> Vec<String> {
+fn summarize_blips(blips: &[vicelink_game::missions::BlipInfo]) -> Vec<String> {
     use std::collections::BTreeMap;
     let mut groups: BTreeMap<(u32, u32), (usize, usize, Vec<u32>, Option<[f32; 3]>)> = BTreeMap::new();
     for b in blips {
@@ -1144,11 +1144,11 @@ mod tests {
     use crate::profiler::MpProfiler;
     use crate::session::SessionSnapshot;
     use crate::sync::{SyncRegistry, modules};
-    use gottwoapples_game::missions::{
+    use vicelink_game::missions::{
         BlipDecision, BlipHideReason, CBLIP_MIN_ELEM_SIZE, ERR_MISSION_ACTIVE, OFF_CBLIP_HANDLE,
         OFF_CBLIP_PENDING_DELETE, ScriptInstanceSlot, encode_blip_handle, pack_blip_gen,
     };
-    use gottwoapples_game::pools::FxBuildHasher;
+    use vicelink_game::pools::FxBuildHasher;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
     use tempfile::tempdir;
@@ -1163,7 +1163,7 @@ mod tests {
             player_tick_hz: 30,
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
-            negotiated_caps: gottwoapples_mp_proto::caps::ALL_V3,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
             is_hosting: true,
         }
     }
@@ -1936,7 +1936,7 @@ mod tests {
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
             server_time_ms: 1000,
-            negotiated_caps: gottwoapples_mp_proto::caps::ALL_V3,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
         }));
 
         let rvas = RvaTable::default();
@@ -1978,7 +1978,7 @@ mod tests {
 
     #[test]
     fn logs_blip_slab_discovery_once_per_session_and_resets_next_session() {
-        use gottwoapples_game::mem::{PoolLoadError, PoolLoadFailureKind};
+        use vicelink_game::mem::{PoolLoadError, PoolLoadFailureKind};
 
         let dir = tempdir().expect("tempdir");
         let log_path = dir.path().join("mp.log");

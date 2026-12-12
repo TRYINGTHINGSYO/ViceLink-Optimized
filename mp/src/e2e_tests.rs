@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Headless (no-game) end-to-end integration tests for `gottwoapples-mp`:
+//! Headless (no-game) end-to-end integration tests for `vicelink-mp`:
 //! - In-process `mp-server` + two headless `mp` clients over UDP (connect, roster + ping,
 //!   `PlayerState` exchange through bounded queues, `SyncModule` dispatch, clean leave).
 //! - End-to-end WebSocket (`ws://`) client through `mp-server`'s RFC 6455 WS bridge (no real
@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gottwoapples_game::budget::FrameBudget;
-use gottwoapples_game::rva::RvaTable;
-use gottwoapples_mp_proto::{PlayerState, PlayerStateMsg};
-use gottwoapples_mp_server::{Config as ServerConfig, start as start_server};
+use vicelink_game::budget::FrameBudget;
+use vicelink_game::rva::RvaTable;
+use vicelink_mp_proto::{PlayerState, PlayerStateMsg};
+use vicelink_mp_server::{Config as ServerConfig, start as start_server};
 use tempfile::tempdir;
 
 use crate::driver::SessionDriver;
@@ -194,7 +194,7 @@ fn loopback_two_headless_clients_connect_roster_ping_exchange_player_state_and_l
 
     // Presence module on Alice should have shown "Bob joined" notice.
     // beta.5: shown as a notification (process-wide queue shared with other tests: look for it).
-    assert!(crate::toasts::visible(Instant::now()).iter().any(|t| t.text == "Bob joined"));
+    assert!(crate::toasts::player_event_seen("Bob joined the game"));
 
     // 2. Alice sends a PlayerState through her outbound queue -> Bob receives it via his inbound queue.
     let sent_state = PlayerState {
@@ -249,7 +249,7 @@ fn loopback_two_headless_clients_connect_roster_ping_exchange_player_state_and_l
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(alice.driver.session().roster.len(), 1);
-    assert!(crate::toasts::visible(Instant::now()).iter().any(|t| t.text == "Bob left"));
+    assert!(crate::toasts::player_event_seen("Bob left"));
 
     // 4. Alice leaves cleanly and server drops to 0 players.
     alice.leave();
@@ -476,18 +476,18 @@ fn connection_timeout_and_server_shutdown_produce_clear_disconnect_reasons() {
     let mut silent_client = HeadlessClient::connect(&fake_addr, "Ghost", lost_cfg, false, None);
 
     // Reply with a valid Welcome once, then stop sending anything forever.
-    let mut buf = [0u8; gottwoapples_mp_proto::MAX_PACKET_SIZE];
+    let mut buf = [0u8; vicelink_mp_proto::MAX_PACKET_SIZE];
     let (n, peer) = fake_srv.recv_from(&mut buf).expect("recv Hello");
-    let pkt = gottwoapples_mp_proto::Packet::decode(&buf[..n]).expect("decode Hello");
-    let gottwoapples_mp_proto::Payload::Hello(h) = pkt.payload else {
+    let pkt = vicelink_mp_proto::Packet::decode(&buf[..n]).expect("decode Hello");
+    let vicelink_mp_proto::Payload::Hello(h) = pkt.payload else {
         panic!("expected Hello, got {:?}", pkt.payload);
     };
-    let welcome = gottwoapples_mp_proto::Packet::new(
+    let welcome = vicelink_mp_proto::Packet::new(
         1,
         pkt.header.seq,
         0,
         10,
-        gottwoapples_mp_proto::Payload::Welcome(gottwoapples_mp_proto::Welcome {
+        vicelink_mp_proto::Payload::Welcome(vicelink_mp_proto::Welcome {
             nonce: h.nonce,
             session_token: 99,
             player_id: 1,
@@ -498,7 +498,7 @@ fn connection_timeout_and_server_shutdown_produce_clear_disconnect_reasons() {
             vehicle_tick_hz: 30,
             traffic_tick_hz: 20,
             server_time_ms: 10,
-            caps: gottwoapples_mp_proto::caps::ALL_V3,
+            caps: vicelink_mp_proto::caps::ALL_V3,
         }),
     )
     .encode()
@@ -643,7 +643,7 @@ fn host_kicks_guest_end_to_end_shows_reason_removes_from_roster_and_allows_rejoi
     use crate::menu::{
         AboutSnapshot, KICKED_BY_HOST_REASON, MenuSessionAction, MpMenuController,
     };
-    use gottwoapples_mp_ui::{InputEvent, MenuItem};
+    use vicelink_mp_ui::{InputEvent, MenuItem};
 
     let port = alloc_test_port();
     let server = start_server(ServerConfig {
@@ -788,7 +788,7 @@ fn host_kicks_guest_end_to_end_shows_reason_removes_from_roster_and_allows_rejoi
 
     // Alice sees Bob removed from roster + "Bob was kicked" presence notice + Players page updated.
     assert_eq!(alice.driver.session().roster.len(), 1);
-    assert!(crate::toasts::visible(Instant::now()).iter().any(|t| t.text == "Bob was kicked"));
+    assert!(crate::toasts::player_event_seen("Bob was kicked"));
     alice_menu.sync_session(&alice.driver.session().snapshot(), &host_status, None);
     assert_eq!(alice_menu.ui.menu.page("players").unwrap().items.len(), 1);
 
