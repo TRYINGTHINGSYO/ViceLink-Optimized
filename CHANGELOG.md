@@ -1,6 +1,6 @@
 # Changelog
 
-All notable updates to **Vice Link** (formerly GotTwoApples MP): the multiplayer mod `ViceLink.dll`, the server `vicelink-server`, and the server list `vicelink-master`.
+All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the server `vicelink-server`, and the server list `vicelink-master`.
 
 ---
 
@@ -15,9 +15,6 @@ All notable updates to **Vice Link** (formerly GotTwoApples MP): the multiplayer
 - **The files are renamed too:**
   - `ViceLink.dll` with its folder `ViceLink\`;
   - `vicelink-server.exe` and `vicelink-master.exe`.
-- **Updating from GotTwoApples MP:**
-  - On first start, Vice Link copies your `mp.ini`, friends, character and `cloudflared.exe` from the old `GotTwoApplesMP\` folder. It never overwrites, and it leaves the logs behind.
-  - It also renames an old `GotTwoApplesMP.dll` to `.disabled`.
   - If both DLLs were loaded in the same session, Vice Link stays off until the next start, so the two never fight over the game. Delete the old DLL first and this never happens.
 - Server owners: `server.ini` and `bans.txt` keep working as they are.
 
@@ -65,7 +62,7 @@ All notable updates to **Vice Link** (formerly GotTwoApples MP): the multiplayer
 - If a game sound can't be made, the chime plays instead and the log says why (`[sound] ...`).
 
 ### Server list and accounts on Cloudflare
-- The default list address is now Vice Link's own service (`https://vicelink.gottwoapples-cloud.workers.dev`, the `cloud/` Worker). A saved copy of the old GotTwoApples address moves over by itself; any other address you set is kept.
+- The default list address is now Vice Link's own service (`https://vicelink.gottwoapples-cloud.workers.dev`, the `cloud/` Worker). A saved copy of the old default address moves over by itself; any other address you set is kept.
 
 - More log lines, so a problem can be understood from the log alone: `[stats]` (loaded, each +1, saved or not, online upload), `[keys]` (when G/Y/X are kept from the game and given back), `[voice]` (stereo output), `[duel]` (own or set weapons; the chime failing to play).
 - The HUD corner and About show `Vice Link 1.0.2-beta.7`.

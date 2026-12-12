@@ -15,7 +15,6 @@ Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, 
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
 > **Status:** beta. Features new in beta.5 to beta.7 are **still being tested**; see [Status](#status).
-> **Based on:** [GotTwoApples](https://github.com/TideOPL/GotTwoApples) by TideOPL and contributors. This is a **modified version** (see [NOTICE.md](NOTICE.md)).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -28,7 +27,7 @@ Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, 
 
 | | |
 |---|---|
-| [Install](#install) | First install and updating from GotTwoApples MP |
+| [Install](#install) | First install and updates |
 | [Controls](#controls) | Keys and controller |
 | [Features](#features) | What the mod does |
 | [Status](#status) | What works, what is in testing, known issues |
@@ -46,7 +45,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 | File | For |
 |---|---|
 | `ViceLink-v1.0.2-beta.7-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v1.0.2-beta.7-UPDATE.zip` | **You already have GotTwoApples MP or Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v1.0.2-beta.7-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
 | `ViceLink-v1.0.2-beta.7-source.zip` | The source code of this release. |
 
@@ -56,13 +55,11 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 2. Copy the `mods` folder from the FULL zip into it.
 3. Start the game and press **F11** (controller: **RB + D-pad Right**).
 
-### Update from GotTwoApples MP (game closed)
+### Update (game closed)
 
-1. Delete the old `mods\GotTwoApplesMP.dll`.
-2. Copy the `mods` folder from the UPDATE zip over your launcher folder.
-3. Start the game. Vice Link copies `mp.ini`, friends, your character and `cloudflared.exe` from `mods\GotTwoApplesMP\` to `mods\ViceLink\` (it never overwrites). Once everything works you can delete the old folder.
+1. Copy the `mods` folder from the UPDATE zip over your launcher folder (replace the files when asked).
+2. Start the game. Your settings, friends and character stay as they were.
 
-> Forgot step 1? Nothing breaks: Vice Link renames the old DLL to `.disabled` and stays off for that one session. Restart the game.
 > **Everyone in a session should run the same version.**
 
 ### Check your download
@@ -188,7 +185,7 @@ The crate names keep the upstream `gottwoapples-` prefix so the history stays ea
 
 ## Credits & license
 
-- **[GotTwoApples](https://github.com/TideOPL/GotTwoApples)** by **TideOPL** and **Andy** ([AUTHORS.md](AUTHORS.md)): the project Vice Link is based on.
+- **[GotTwoApples](https://github.com/TideOPL/GotTwoApples)** by **TideOPL** and **Andy** ([AUTHORS.md](AUTHORS.md)): Vice Link is built from their development version. Thank you!
 - **[menyoo-dx12](https://github.com/joeplenty/menyoo-dx12)** by **joeplenty**: parts of the game layer (MIT).
 - **[VISE](https://github.com/letilav0/VISE)** by **letilav0**: natives research (MIT).
 - **[Kerosene](https://github.com/ACDevkit/Kerosene)** by ACDevkit and contributors: the character list and the body-switch technique (MIT).
