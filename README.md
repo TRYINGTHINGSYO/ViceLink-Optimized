@@ -84,55 +84,32 @@ Get-FileHash .\ViceLink-v1.0.2-beta.7-FULL.zip   # compare with SHA256SUMS.txt
 | Aimed player's page (1v1, teleport, friend) | `G` | — |
 | Accept / decline a 1v1 | `Y` / `X` | — |
 
-Every key can be changed in **Settings** (or in `mods\ViceLink\mp.ini`). The `G`, `Y` and `X` keys reach the game as usual, except while they mean something to the mod: `G` while a `[G] Name` hint shows, `Y` / `X` while an invite waits.
+Every key can be changed in **Settings**.
 
 ---
 
 ## Features
 
-**Playing together**
-- Players on foot and in any vehicle (cars, bikes, boats, planes, helicopters), with 1:1 on-foot animation.
-- Outfits and car looks (liveries, extras, mods); lights, siren, horn, engine, doors and indicators; passengers.
-- The host's time of day, weather and radio station.
-- **Empty World** removes traffic so everyone sees the same streets. **Light World** keeps shops, gangs and parked cars.
-- No police and no random street events while in a session (both can be turned back on).
+### 🌴 Vice City, together
+Drive, fly, sail or just walk the streets with your friends. Everyone sees the same cars, outfits, weather, time of day and even the same radio station. Want quieter streets? One switch clears the traffic.
 
-**Your character**
-- Pick your own MP character (about 1,400 people, 6 categories, saved looks). Jason and Lucia are never deleted, only hidden.
-- After a death you come back as the same character, at the nearest spawn point.
+### 🧍 Be anyone
+Pick your own character from about 1,400 people in the game and keep your look. Jason and Lucia are always kept safe.
 
-**Fighting**
-- PvP with every weapon in the game (218), fair damage scaled to the victim's health, kill feed with weapon icons, death screen.
-- **1v1 duels:** aim at a player and press `G`, or `/duel <player>`. An invite card with a chime and a timer appears, and you answer with `Y` or `X`. Then:
-  - a 3-2-1-FIGHT countdown;
-  - your own weapons with endless ammo (or the same weapon set for both, if the host picks it);
-  - only the two of you can hurt each other;
-  - first to 10 kills wins, within 30 minutes (when time runs out, the most kills wins; equal is a draw);
-  - a score bar with the time left, and a VICTORY / DEFEAT / DRAW card at the end;
-  - the arena is 60 m; respawns stay inside it;
-  - the host changes kills, time, arena size and weapons in **Host Settings → 1v1 Duel Settings**, even during a session.
-- Your kills, deaths and 1v1 results are counted on the **Account** page (and on your online profile when signed in).
+### 🔫 Fight
+- **Free-for-all PvP** with every weapon in the game, plus a kill feed.
+- **1v1 duels:** aim at a player, press `G`, and challenge them. A 3-2-1 countdown, a private arena, a live score, and a big VICTORY at the end. The host picks the kills, the time and the arena size.
 
-**Talking**
-- Text chat with whispers (`/w`, `/r`), `/me`, nearby chat (`/l`) and notifications.
-- Proximity voice chat in stereo (you hear where people are): hold to talk or Open Mic. The mic opens only while you talk.
+### 🎙️ Talk
+Chat, private messages, and **voice chat in stereo**: you hear your friends from where they stand.
 
-**Getting around**
-- `/tp <player>` (the server decides: off / ask / on). It works in a vehicle when you drive, and everyone in the car comes along.
+### 🌐 Play your way
+- Find games in the in-game **Server Browser**, or host your own and share a link. Your IP stays private.
+- Add friends with a code like `Name#1234`, and jump to them with `/tp`, car and passengers included.
+- **New, in testing:** see the same people on the street as your friends (Host Settings → Shared NPCs).
 
-**Servers and friends**
-- An in-game Server Browser, password-protected servers and friend codes (`Name#1234`).
-- Admins: `/login`, `/kick`, `/ban`, `/announce`, and spawn points.
-- Hosting through **Cloudflare Tunnel** gives a `https://….trycloudflare.com` link, so your IP stays private.
-- Vice Link's own server list on Cloudflare (`cloud/`).
-
-**Sign in with Fluxer (optional)**
-- In the menu: **Account → Sign in with Fluxer**. Your browser opens Fluxer's own page; approve, and the game signs you in.
-- What you get:
-  - a **verified** mark next to your name on servers (in `/players`), so nobody can pass as you;
-  - your **stats** (kills, deaths, 1v1 wins / losses / draws) on your online profile, not only on this PC.
-- Your password is typed only on Fluxer's site; Vice Link never sees it. Only a sign-in token is kept on your PC (`mods\ViceLink\account.dat`), and **Sign Out** removes it.
-- Everything else works the same without an account.
+### ✅ Sign in with Fluxer (optional)
+Get a **verified** name on servers and keep your **stats** (kills, deaths, duel wins) online. Your password stays with Fluxer, and everything works without an account too.
 
 Full history: [CHANGELOG.md](CHANGELOG.md).
 
