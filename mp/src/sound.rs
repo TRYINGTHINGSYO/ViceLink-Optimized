@@ -40,6 +40,50 @@ static PENDING: AtomicUsize = AtomicUsize::new(0);
 /// The last game sound id we made (-1 = none), freed before the next one.
 static LAST_SOUND: AtomicI64 = AtomicI64::new(-1);
 
+/// The game's script sound table (RVA, 16 slots of 0x80; read from the PLAY_FRONTEND handler 0x04C0F5C0).
+/// PLAY only sets slot+0x79 = 1; the game's update (0x04862C40) plays it once vtable+0x20 says "ready".
+const SOUND_TABLE_RVA: usize = 0x0AA5_2808;
+const WATCH_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Slot being watched after a play: (sound id, started, last state seen). Main tick only.
+static WATCH: std::sync::Mutex<Option<(u32, std::time::Instant, String)>> = std::sync::Mutex::new(None);
+
+/// What the game's slot says: the play flag, the entity link, and which "ready" check it runs.
+fn slot_state(title_base: usize, sound: u32) -> String {
+    use gottwoapples_game::mem::veh_read;
+    if sound >= 16 || title_base == 0 {
+        return format!("slot {sound} out of the table");
+    }
+    let e = title_base + SOUND_TABLE_RVA + sound as usize * 0x80;
+    let vt = veh_read::<u64>(e).unwrap_or(0) as usize;
+    let ready_fn = if vt > title_base { veh_read::<u64>(vt + 0x20).map_or(0, |f| (f as usize).wrapping_sub(title_base)) } else { 0 };
+    format!(
+        "vtable {:#x} ready_fn {:#x} +0x10={:#x} play(+0x79)={} +0x7a={} entity(+0x74)={:#x} +0x7c={:#x}",
+        vt.wrapping_sub(title_base),
+        ready_fn,
+        veh_read::<u32>(e + 0x10).unwrap_or(0xdead),
+        veh_read::<u8>(e + 0x79).unwrap_or(0xff),
+        veh_read::<u8>(e + 0x7a).unwrap_or(0xff),
+        veh_read::<u32>(e + 0x74).unwrap_or(0xdead),
+        veh_read::<u32>(e + 0x7c).unwrap_or(0xdead),
+    )
+}
+
+/// After a play: one log line now, one whenever the slot changes, one at the end (finds why it is silent).
+fn watch_step(ctx: &TickCtx<'_>) -> Option<String> {
+    let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+    let (sound, since, last) = w.as_mut()?;
+    let now = slot_state(ctx.title_base as usize, *sound);
+    let age = ctx.now.saturating_duration_since(*since);
+    let done = age >= WATCH_FOR;
+    let line = (done || now != *last).then(|| format!("[sound] slot {sound} after {} ms: {now}{}", age.as_millis(), if done { " (end of watch)" } else { "" }));
+    *last = now;
+    if done {
+        *w = None;
+    }
+    line
+}
+
 /// The player's invite sound (from `mp.ini` `invite_sound`).
 static CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
@@ -74,7 +118,7 @@ pub fn play_choice(choice: u8) -> bool {
 pub fn service(ctx: &TickCtx<'_>, gt: &GameThread) -> Option<String> {
     let n = PENDING.swap(0, Ordering::Relaxed);
     if n == 0 {
-        return None;
+        return watch_step(ctx);
     }
     let (set_hash, sound_hash, from) = GAME_SOUNDS[n - 1];
     let call = |key: &str, fallback: u64, args: &[Arg]| natives::call(gt, ctx.title_base, ctx.rvas.get(key).unwrap_or(fallback), args);
@@ -102,7 +146,9 @@ pub fn service(ctx: &TickCtx<'_>, gt: &GameThread) -> Option<String> {
     }
     let played = call("native.audio_sound_set_sound_play_frontend", rva::AUDIO_SOUND_SET_SOUND_PLAY_FRONTEND, &[Arg::U32(sound as u32)]).is_some();
     LAST_SOUND.store(i64::from(sound), Ordering::Relaxed);
-    Some(format!("[sound] game sound {n} ({set_hash:#010x}/{sound_hash:#010x} from {from}): set {set}, sound {sound}, play {}", if played { "sent" } else { "REFUSED" }))
+    let state = slot_state(ctx.title_base as usize, sound as u32);
+    *WATCH.lock().unwrap_or_else(|e| e.into_inner()) = Some((sound as u32, ctx.now, state.clone()));
+    Some(format!("[sound] game sound {n} ({set_hash:#010x}/{sound_hash:#010x} from {from}): set {set}, sound {sound}, play {}; slot: {state}", if played { "sent" } else { "REFUSED" }))
 }
 
 const RATE: u32 = 22_050;

@@ -432,31 +432,26 @@ fn draw_revamp_header(
     b.push_rect(panel.x, panel.y + header_h, panel.w, sep_h, REV_DIVIDER);
 }
 
-fn revamp_footer_hint(menu: &Menu, page: &MenuPage) -> &'static str {
+/// The key bar: always three (key, what it does) pairs, for the page and the selected row.
+fn revamp_footer_keys(menu: &Menu, page: &MenuPage) -> [(&'static str, String); 3] {
+    let back = if menu.page_stack.len() > 1 { "Back" } else { "Close" }.to_owned();
     if menu.is_editing_text() {
-        return "TYPE TO EDIT  \u{00B7}  CTRL+V PASTE  \u{00B7}  ENTER CONFIRM  \u{00B7}  ESC CANCEL";
+        return [("Enter", "Done".into()), ("Ctrl+V", "Paste".into()), ("Esc", "Cancel".into())];
     }
-    if let Some(sel) = page.selected_item() {
-        match &sel.kind {
-            MenuItemKind::Choice { .. } | MenuItemKind::Toggle { .. } => {
-                if menu.page_stack.len() > 1 {
-                    return "UP/DOWN NAVIGATE  \u{00B7}  LEFT/RIGHT CHANGE  \u{00B7}  ESC BACK";
-                }
-                return "UP/DOWN NAVIGATE  \u{00B7}  LEFT/RIGHT CHANGE  \u{00B7}  ESC CLOSE";
-            }
-            MenuItemKind::ServerRow(_) => {
-                return "UP/DOWN NAVIGATE  \u{00B7}  ENTER JOIN SERVER  \u{00B7}  ESC BACK";
-            }
-            _ => {}
-        }
-    }
-    if menu.page_stack.len() > 1 {
-        "UP/DOWN NAVIGATE  \u{00B7}  ENTER SELECT  \u{00B7}  ESC BACK"
-    } else {
-        "UP/DOWN NAVIGATE  \u{00B7}  ENTER SELECT  \u{00B7}  ESC CLOSE"
-    }
+    let enter = match page.selected_item().map(|i| &i.kind) {
+        Some(MenuItemKind::Choice { .. }) => return [("\u{2190} \u{2192}", "Change".into()), ("\u{2191} \u{2193}", "Move".into()), ("Esc", back)],
+        Some(MenuItemKind::Toggle { .. }) => "Switch".to_owned(),
+        Some(MenuItemKind::ServerRow(_)) => "Join".to_owned(),
+        Some(MenuItemKind::Submenu { .. }) => "Open".to_owned(),
+        Some(MenuItemKind::TextInput(_)) => "Type".to_owned(),
+        _ => "Select".to_owned(),
+    };
+    let enter = page.enter_hint.clone().unwrap_or(enter);
+    let moves = if page.tiles { "\u{2190} \u{2191} \u{2192} \u{2193}" } else { "\u{2191} \u{2193}" };
+    [("Enter", enter), (moves, "Move".into()), ("Esc", back)]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_revamp_footer(
     b: &mut QuadBuilder<'_>,
     panel: Rect,
@@ -469,16 +464,58 @@ fn draw_revamp_footer(
 ) {
     let sep_h = (1.0 * scale).round().max(1.0);
     b.push_rect(panel.x, y, panel.w, sep_h, REV_DIVIDER);
-    let hint_px = (11.5 * scale).round();
-    let inner_w = (panel.w - pad_x * 2.0).max(40.0);
-    let hint = b
-        .atlas
-        .truncate_to_width(hint_px, revamp_footer_hint(menu, page), inner_w);
-    let ext = b.atlas.measure_text(hint_px, &hint);
-    let ty = y + sep_h + ((footer_h - ext.height) * 0.5).floor();
-    b.push_text(panel.x + pad_x, ty, hint_px, &hint, REV_TEXT_MUTED, false);
+    let px = (11.5 * scale).round();
+    let cap_pad = (5.0 * scale).round();
+    let cap_h = (px + 6.0 * scale).round();
+    let cap_y = y + sep_h + ((footer_h - cap_h) * 0.5).floor();
+    let mut x = panel.x + pad_x;
+    let right = panel.right() - pad_x;
+    for (i, (key, what)) in revamp_footer_keys(menu, page).iter().enumerate() {
+        let kw = b.atlas.measure_text(px, key).width;
+        let ext = b.atlas.measure_text(px, what);
+        let ty = cap_y + ((cap_h - ext.height) * 0.5).floor();
+        // The first pair (what Enter does) is the one to notice: its cap is the accent color.
+        let (cap_bg, key_col) = if i == 0 { (REV_TOP_ACCENT, REV_DARK_TEXT) } else { (REV_INPUT_BG, REV_TEXT_PRIMARY) };
+        b.push_rect(x, cap_y, kw + cap_pad * 2.0, cap_h, cap_bg);
+        b.push_text(x + cap_pad, ty, px, key, key_col, false);
+        x += kw + cap_pad * 2.0 + (6.0 * scale).round();
+        let fitted = b.atlas.truncate_to_width(px, what, (right - x).max(0.0));
+        b.push_text(x, ty, px, &fitted, if i == 0 { REV_TEXT_PRIMARY } else { REV_TEXT_MUTED }, false);
+        x += b.atlas.measure_text(px, &fitted).width + (16.0 * scale).round();
+    }
 }
 
+/// `truncate_to_width` for text that may hold icon characters (icons kept whole, text cut).
+fn truncate_with_icons(b: &QuadBuilder<'_>, px: f32, text: &str, max_w: f32) -> String {
+    if b.measure_with_icons(px, text) <= max_w {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        out.push(ch);
+        if b.measure_with_icons(px, &format!("{out}...")) > max_w {
+            out.pop();
+            break;
+        }
+    }
+    out.push_str("...");
+    out
+}
+
+fn is_ui_icon(key: u32) -> bool {
+    (u32::from(crate::icons::ui::FIRST)..0x100).contains(&key)
+}
+
+/// `"\u{E020}Settings"` -> (Some(icon key), "Settings"); text without a leading icon is returned whole.
+fn split_leading_icon(label: &str) -> (Option<u32>, &str) {
+    let mut chars = label.chars();
+    match chars.next().and_then(crate::icons::icon_key) {
+        Some(key) => (Some(key), chars.as_str().trim_start()),
+        None => (None, label),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_scrollbar(
     b: &mut QuadBuilder<'_>,
     x: f32,
@@ -513,6 +550,9 @@ fn layout_menu_page_revamp(
 ) -> Rect {
     if page.id == "browser" {
         return layout_server_browser_revamp(b, menu, page, vw, vh, scale);
+    }
+    if page.tiles {
+        return layout_menu_tiles_revamp(b, menu, page, vw, vh, scale);
     }
 
     let safe_margin = (24.0 * scale).round();
@@ -647,6 +687,69 @@ fn layout_menu_page_revamp(
     full
 }
 
+/// The home page: a grid of cards, each with the game's icon, a name and one line under it.
+fn layout_menu_tiles_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage, vw: f32, vh: f32, scale: f32) -> Rect {
+    let cols = crate::model::TILE_COLS;
+    let safe_margin = (24.0 * scale).round();
+    let panel_w = (640.0 * scale).round().min((vw - safe_margin * 2.0).max(260.0));
+    let pad_x = (16.0 * scale).round();
+    let gap = (8.0 * scale).round();
+    let sep_h = (1.0 * scale).round().max(1.0);
+    let header_h = (56.0 * scale).round();
+    let footer_h = (30.0 * scale).round();
+    let tile_h = (62.0 * scale).round();
+    let rows = page.items.len().div_ceil(cols).max(1);
+    let grid_h = rows as f32 * tile_h + (rows as f32 - 1.0) * gap + gap * 2.0;
+
+    let banner_h = banner_height(panel_w, scale);
+    let panel_h = (banner_h + header_h + sep_h + grid_h + footer_h).min((vh - safe_margin).max(120.0));
+    let (panel_x, panel_y) = resolve_panel_origin(menu.placement, panel_w, panel_h, vw, vh, scale);
+    let full = Rect::new(panel_x, panel_y, panel_w, panel_h);
+    draw_revamp_panel_frame(b, full, scale);
+    let panel = draw_revamp_banner(b, full, banner_h, scale);
+    draw_revamp_header(b, panel, pad_x, header_h, page, "", scale);
+
+    let tile_w = ((panel.w - pad_x * 2.0 - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+    let top = panel.y + header_h + sep_h + gap;
+    let (label_px, detail_px) = ((14.0 * scale).round(), (11.5 * scale).round());
+    let icon_h = (26.0 * scale).round();
+    for (i, item) in page.items.iter().enumerate() {
+        let (r, c) = (i / cols, i % cols);
+        let x = panel.x + pad_x + c as f32 * (tile_w + gap);
+        let y = top + r as f32 * (tile_h + gap);
+        let sel = i == page.selected && item.is_selectable();
+        b.push_rect(x, y, tile_w, tile_h, if sel { REV_ROW_SELECTED } else { REV_SUBTLE_FILL });
+        if !sel {
+            b.push_rect(x, y, (3.0 * scale).round(), tile_h, REV_DIVIDER);
+        }
+        let (icon, text) = split_leading_icon(&item.label);
+        let ix = x + (12.0 * scale).round();
+        let tx = ix + if icon.is_some() { icon_h + (10.0 * scale).round() } else { 0.0 };
+        if let Some(key) = icon {
+            b.push_icon_tinted(ix, y + ((tile_h - icon_h) * 0.5).floor(), icon_h, key, if sel { REV_DARK_TEXT } else { REV_ACCENT_COOL });
+        }
+        let text_w = (x + tile_w - tx - (8.0 * scale).round()).max(20.0);
+        let label = b.atlas.truncate_to_width(label_px, text, text_w);
+        let (label_col, detail_col) = if !item.enabled {
+            (REV_TEXT_DISABLED, REV_TEXT_DISABLED)
+        } else if sel {
+            (REV_DARK_TEXT, REV_DARK_MUTED)
+        } else {
+            (REV_TEXT_PRIMARY, REV_TEXT_MUTED)
+        };
+        if item.detail.is_empty() {
+            let ext = b.atlas.measure_text(label_px, &label);
+            b.push_text(tx, y + ((tile_h - ext.height) * 0.5).floor(), label_px, &label, label_col, false);
+        } else {
+            b.push_text(tx, y + (13.0 * scale).round(), label_px, &label, label_col, false);
+            let detail = b.atlas.truncate_to_width(detail_px, &item.detail, text_w);
+            b.push_text(tx, y + (34.0 * scale).round(), detail_px, &detail, detail_col, false);
+        }
+    }
+    draw_revamp_footer(b, panel, pad_x, panel.y + panel.h - footer_h, footer_h, menu, page, scale);
+    full
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_standard_row_revamp(
     b: &mut QuadBuilder<'_>,
@@ -747,11 +850,18 @@ fn layout_standard_row_revamp(
         .map(|(t, _)| b.atlas.measure_text(item_px, t).width + pip_pad + gap)
         .unwrap_or(0.0);
 
-    let label_max_w = (inner_w - right_w).max(36.0);
-    let label = b.atlas.truncate_to_width(item_px, &item.label, label_max_w);
+    let (icon, label_text) = split_leading_icon(&item.label);
+    let icon_h = (item_px * 1.3).round();
+    let icon_w = if icon.is_some() { icon_h + (8.0 * scale).round() } else { 0.0 };
+    let label_max_w = (inner_w - right_w - icon_w).max(36.0);
+    let label = b.atlas.truncate_to_width(item_px, label_text, label_max_w);
     let label_ext = b.atlas.measure_text(item_px, &label);
     let ty = y + ((row_h - label_ext.height) * 0.5).floor();
-    b.push_text(x, ty, item_px, &label, label_col, false);
+    if let Some(key) = icon {
+        let icon_col = if is_selected { REV_DARK_TEXT } else { REV_ACCENT_COOL };
+        b.push_icon_tinted(x, y + ((row_h - icon_h) * 0.5).floor(), icon_h, key, icon_col);
+    }
+    b.push_text(x + icon_w, ty, item_px, &label, label_col, false);
 
     if let Some((rt, rcol)) = fitted_right {
         let rt_ext = b.atlas.measure_text(item_px, &rt);
@@ -1193,8 +1303,7 @@ fn draw_revamp_server_row(
     let sub_px = (11.5 * scale).round();
     let name_max_w = (players_col_right - name_col_x - (56.0 * scale).round()).max(80.0);
 
-    let title_upper = entry.name.to_uppercase();
-    let title = b.atlas.truncate_to_width(name_px, &title_upper, name_max_w);
+    let title = b.atlas.truncate_to_width(name_px, &entry.name, name_max_w);
     b.push_text(
         name_col_x,
         y + (7.0 * scale).round(),
@@ -1204,35 +1313,29 @@ fn draw_revamp_server_row(
         false,
     );
 
+    let icon = |k: u8| crate::icons::icon_char(k).to_string();
     let mut meta_parts: Vec<String> = Vec::with_capacity(4);
     if !entry.host_name.is_empty() {
-        meta_parts.push(format!("HOST: {}", entry.host_name.to_uppercase()));
+        meta_parts.push(format!("{}{}", icon(crate::icons::ui::PERSON), entry.host_name));
     }
     meta_parts.push(if entry.uses_tunnel {
-        "CLOUDFLARE TUNNEL".to_owned()
+        format!("{}IP hidden", icon(crate::icons::ui::SHIELD))
     } else {
-        "DIRECT".to_owned()
+        "Direct".to_owned()
     });
     if !entry.region.is_empty() {
-        meta_parts.push(entry.region.to_uppercase());
+        meta_parts.push(entry.region.clone());
     }
     if entry.is_full {
-        meta_parts.push("FULL".to_owned());
+        meta_parts.push("Full".to_owned());
     }
     if entry.version_mismatch && !entry.mp_version.is_empty() {
         let ver = entry.mp_version.trim_start_matches(['v', 'V']);
-        meta_parts.push(format!("V{}", ver.to_uppercase()));
+        meta_parts.push(format!("Needs v{ver}"));
     }
-    let meta_joined = meta_parts.join("  \u{00B7}  ");
-    let sub = b.atlas.truncate_to_width(sub_px, &meta_joined, name_max_w);
-    b.push_text(
-        name_col_x,
-        y + (26.0 * scale).round(),
-        sub_px,
-        &sub,
-        muted_col,
-        false,
-    );
+    let meta_joined = meta_parts.join("   ");
+    let sub = truncate_with_icons(b, sub_px, &meta_joined, name_max_w);
+    b.push_text_with_icons(name_col_x, y + (26.0 * scale).round(), sub_px, &sub, muted_col);
 
     // Players count column (`34 / 40`).
     let players_str = format!("{} / {}", entry.players, entry.max_players);
@@ -1247,6 +1350,9 @@ fn draw_revamp_server_row(
     } else {
         primary_col
     };
+    let bar_w = (56.0 * scale).round();
+    let bar_h = (4.0 * scale).round().max(2.0);
+    let players_y = players_y - (4.0 * scale).round();
     b.push_text(
         (players_col_right - players_ext.width).floor(),
         players_y,
@@ -1255,6 +1361,15 @@ fn draw_revamp_server_row(
         players_col,
         false,
     );
+    // How full it is, at a glance.
+    let bar_x = (players_col_right - bar_w).floor();
+    let bar_y = players_y + players_ext.height + (5.0 * scale).round();
+    let fill = if entry.max_players == 0 { 0.0 } else { (f32::from(entry.players) / f32::from(entry.max_players)).clamp(0.0, 1.0) };
+    b.push_rect(bar_x, bar_y, bar_w, bar_h, if is_selected { REV_ROW_SELECTED_DIV } else { REV_BAR_OFF });
+    if fill > 0.0 {
+        let col = if entry.is_full { players_col } else if is_selected { REV_DARK_TEXT } else { REV_ACCENT_COOL };
+        b.push_rect(bar_x, bar_y, (bar_w * fill).round().max(bar_h), bar_h, col);
+    }
 
     // Signal bars + Ping / Transport column.
     let (ping_label, active_bars, active_col) = if entry.ping_ms > 0 {
@@ -1552,6 +1667,26 @@ impl<'a> QuadBuilder<'a> {
         w
     }
 
+    /// A UI icon (white art) drawn in `color`. Returns its width (0 if the atlas has no such icon).
+    pub(crate) fn push_icon_tinted(&mut self, x: f32, y: f32, h: f32, key: u32, color: Rgba) -> f32 {
+        let Some(atlas) = crate::icons::icon_atlas() else { return 0.0 };
+        let Some([u0, v0, u1, v1]) = atlas.uv(key) else { return 0.0 };
+        if self.quads.len() >= self.limit || h <= 0.0 {
+            return 0.0;
+        }
+        let w = (h * atlas.aspect(key)).round();
+        let p = crate::quad::pack_uv_norm;
+        self.quads.push(QuadInstance {
+            pos_px: [x, y],
+            size_px: [w, h],
+            uv_min: [p(u0), p(v0)],
+            uv_max: [p(u1), p(v1)],
+            rgba: color.to_u32(),
+            flags: crate::quad::FLAG_ICON,
+        });
+        w
+    }
+
     /// Text that may hold icon characters: each one is drawn as its icon, the rest as text.
     pub(crate) fn push_text_with_icons(&mut self, x: f32, y: f32, font_px: f32, text: &str, color: Rgba) {
         let mut pen = x;
@@ -1564,7 +1699,9 @@ impl<'a> QuadBuilder<'a> {
                     run.clear();
                 }
                 let ih = (font_px * 1.25).round();
-                pen += self.push_icon_alpha(pen, y - ((ih - font_px) * 0.5).round(), ih, key, color.a);
+                let iy = y - ((ih - font_px) * 0.5).round();
+                // Game UI icons are white art and take the text color; weapon pictures keep theirs.
+                pen += if is_ui_icon(key) { self.push_icon_tinted(pen, iy, ih, key, color) } else { self.push_icon_alpha(pen, iy, ih, key, color.a) };
             } else {
                 run.push(ch);
             }

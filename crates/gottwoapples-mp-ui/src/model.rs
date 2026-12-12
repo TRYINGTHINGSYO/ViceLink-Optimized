@@ -654,6 +654,8 @@ pub struct MenuItem {
     pub id: String,
     pub label: String,
     pub enabled: bool,
+    /// Second line for tile pages (empty: none).
+    pub detail: String,
     pub kind: MenuItemKind,
 }
 
@@ -663,6 +665,7 @@ impl MenuItem {
             id: id.into(),
             label: label.into(),
             enabled: true,
+            detail: String::new(),
             kind: MenuItemKind::Action,
         }
     }
@@ -676,6 +679,7 @@ impl MenuItem {
             id: id.into(),
             label: label.into(),
             enabled: true,
+            detail: String::new(),
             kind: MenuItemKind::Submenu {
                 target_page: target_page.into(),
             },
@@ -687,6 +691,7 @@ impl MenuItem {
             id: id.into(),
             label: label.into(),
             enabled: false,
+            detail: String::new(),
             kind: MenuItemKind::Label {
                 value: value.into(),
             },
@@ -698,6 +703,7 @@ impl MenuItem {
             id: id.into(),
             label: label.into(),
             enabled: true,
+            detail: String::new(),
             kind: MenuItemKind::Toggle {
                 value,
                 on_text: "On".into(),
@@ -717,6 +723,7 @@ impl MenuItem {
             id: id.into(),
             label: label.into(),
             enabled: true,
+            detail: String::new(),
             kind: MenuItemKind::Toggle {
                 value,
                 on_text: on_text.into(),
@@ -740,6 +747,7 @@ impl MenuItem {
             id: id.into(),
             label: label.into(),
             enabled: true,
+            detail: String::new(),
             kind: MenuItemKind::Choice {
                 options,
                 selected: clamped,
@@ -756,6 +764,7 @@ impl MenuItem {
             id: id.into(),
             label: label.into(),
             enabled: true,
+            detail: String::new(),
             kind: MenuItemKind::TextInput(field),
         }
     }
@@ -766,6 +775,7 @@ impl MenuItem {
             id: id.into(),
             label,
             enabled: true,
+            detail: String::new(),
             kind: MenuItemKind::ServerRow(entry),
         }
     }
@@ -781,8 +791,15 @@ impl MenuItem {
             id: id.into(),
             label: label.into(),
             enabled: true,
+            detail: String::new(),
             kind: MenuItemKind::ServerRow(entry),
         }
+    }
+
+    /// A short second line (shown under the label on tile pages).
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
     }
 
     pub fn with_enabled(mut self, enabled: bool) -> Self {
@@ -830,6 +847,9 @@ impl MenuItem {
     }
 }
 
+/// Cards per row on tile pages (the layout draws this many).
+pub const TILE_COLS: usize = 3;
+
 /// A single page inside [`Menu`] with selection and scrolling window state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuPage {
@@ -841,6 +861,10 @@ pub struct MenuPage {
     pub max_visible_rows: usize,
     /// Optional wider panel hint (e.g., Server Browser needs room for name + players + ping).
     pub wide: bool,
+    /// Draw the items as a grid of icon cards (the home page).
+    pub tiles: bool,
+    /// What Enter does on this page right now, for the key bar (`None`: from the selected item).
+    pub enter_hint: Option<String>,
 }
 
 impl MenuPage {
@@ -853,6 +877,8 @@ impl MenuPage {
             scroll_offset: 0,
             max_visible_rows: 10,
             wide: false,
+            tiles: false,
+            enter_hint: None,
         };
         page.select_first_selectable();
         page
@@ -861,6 +887,13 @@ impl MenuPage {
     pub fn with_max_visible_rows(mut self, rows: usize) -> Self {
         self.max_visible_rows = rows.max(1);
         self.sync_scroll();
+        self
+    }
+
+    pub fn with_tiles(mut self) -> Self {
+        self.tiles = true;
+        self.wide = true;
+        self.max_visible_rows = 64;
         self
     }
 
@@ -879,6 +912,32 @@ impl MenuPage {
     }
 
     /// Moves selection up or down by one selectable item, wrapping around.
+    /// Tile grid move: by `delta` cards, stopping at the first and last (no wrap), skipping
+    /// cards that can't be picked in that direction.
+    pub fn move_tile(&mut self, delta: isize) -> bool {
+        let len = self.items.len() as isize;
+        let mut idx = self.selected as isize;
+        loop {
+            let next = idx + delta;
+            if delta == 0 || next < 0 || next >= len {
+                // A step down from the last full row lands on the last card.
+                if delta > 1 && idx + 1 < len && self.items[len as usize - 1].is_selectable() && idx == self.selected as isize {
+                    idx = len - 1;
+                    break;
+                }
+                return false;
+            }
+            idx = next;
+            if self.items[idx as usize].is_selectable() {
+                break;
+            }
+        }
+        let changed = idx as usize != self.selected;
+        self.selected = idx as usize;
+        self.sync_scroll();
+        changed
+    }
+
     pub fn move_selection(&mut self, delta: isize) -> bool {
         let len = self.items.len();
         if len == 0 || !self.items.iter().any(MenuItem::is_selectable) {
@@ -1326,5 +1385,23 @@ mod ping_tests {
         use crate::layout::chat_name_color;
         assert_eq!(chat_name_color("Sam"), chat_name_color("Sam"));
         assert_ne!(chat_name_color("PvP"), chat_name_color("Sam"));
+    }
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::*;
+
+    #[test]
+    fn tile_grid_moves_by_card_and_by_row_without_wrapping() {
+        let items = (0..8).map(|i| MenuItem::action(format!("t{i}"), "x")).collect();
+        let mut p = MenuPage::new("root", "Home", items).with_tiles();
+        assert!(p.move_tile(1) && p.selected == 1);
+        assert!(p.move_tile(TILE_COLS as isize) && p.selected == 1 + TILE_COLS);
+        assert!(p.move_tile(TILE_COLS as isize) && p.selected == 7, "a short last row: down lands on the last card");
+        assert!(!p.move_tile(TILE_COLS as isize) && p.selected == 7);
+        assert!(!p.move_tile(1), "no wrap past the end");
+        p.selected = 0;
+        assert!(!p.move_tile(-1) && !p.move_tile(-(TILE_COLS as isize)));
     }
 }

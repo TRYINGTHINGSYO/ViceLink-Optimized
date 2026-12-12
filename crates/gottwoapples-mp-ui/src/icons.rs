@@ -23,6 +23,33 @@ pub struct IconAtlas {
     rects: Vec<[u32; 4]>,
 }
 
+/// Keys of the game's own UI icons in `icons.rgba` (white art, tinted when drawn).
+pub mod ui {
+    /// First UI icon key; lower keys are weapon classes.
+    pub const FIRST: u8 = 32;
+    pub const SETTINGS: u8 = 32;
+    pub const PERSON: u8 = 33;
+    pub const MAP: u8 = 34;
+    pub const GANGS: u8 = 35;
+    pub const FLAG: u8 = 36;
+    pub const LOCATION: u8 = 37;
+    pub const SHIELD: u8 = 38;
+    pub const HELP: u8 = 39;
+    pub const HEADSET_ON: u8 = 40;
+    pub const HEADSET_OFF: u8 = 41;
+    pub const LOCK: u8 = 42;
+    pub const CHECK: u8 = 43;
+    pub const CROSS: u8 = 44;
+    pub const ARROW: u8 = 45;
+    pub const HEALTH: u8 = 46;
+    pub const STAR: u8 = 47;
+    pub const RACING: u8 = 48;
+    pub const PROGRESS: u8 = 49;
+    pub const BRIEF: u8 = 50;
+    pub const GAMEPAD: u8 = 51;
+    pub const QUIT: u8 = 52;
+}
+
 /// Key of the Vice Link banner (outside the `u8` icon-character range).
 pub const BANNER_KEY: u32 = 0x1_0000;
 const BANNER_W: u32 = 512;
@@ -52,7 +79,14 @@ impl IconAtlas {
         if bytes.len() != start + len {
             return None;
         }
-        let rects = (0..count).map(|i| [0, i * cell_h, width, cell_h]).collect();
+        // UI icons (keys from [`ui::FIRST`]) are square, centered in their cell; weapon icons use the whole cell.
+        let rects = (0..count)
+            .map(|i| if keys[i as usize] >= u32::from(ui::FIRST) && keys[i as usize] < 0x100 && width > cell_h {
+                [(width - cell_h) / 2, i * cell_h, cell_h, cell_h]
+            } else {
+                [0, i * cell_h, width, cell_h]
+            })
+            .collect();
         Some(Self { width, height, cell_h, keys, rgba: bytes[start..].to_vec(), rects })
     }
 
@@ -137,6 +171,14 @@ mod tests {
         assert!(IconAtlas::parse(&short).is_none());
         assert!(IconAtlas::parse(b"nope").is_none());
         assert!(IconAtlas::parse(&file(4096, 2, &[1])).is_none());
+    }
+
+    #[test]
+    fn ui_icons_are_square_in_the_middle_of_their_cell() {
+        let a = IconAtlas::parse(&file(8, 2, &[1, u32::from(ui::CHECK)])).expect("valid");
+        assert_eq!(a.aspect(1), 4.0, "weapon icon keeps the wide cell");
+        assert_eq!(a.aspect(u32::from(ui::CHECK)), 1.0);
+        assert_eq!(a.uv(u32::from(ui::CHECK)), Some([3.0 / 8.0, 0.5, 5.0 / 8.0, 1.0]));
     }
 
     #[test]

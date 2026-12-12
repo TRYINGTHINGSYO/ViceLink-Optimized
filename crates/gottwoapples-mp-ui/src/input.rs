@@ -250,7 +250,25 @@ pub fn handle_menu_input(menu: &mut Menu, event: InputEvent) -> Option<UiAction>
         }
     }
 
-    // 3. Standard page navigation.
+    // 3. Tile pages move in the grid: left/right one card, up/down one row.
+    if let Some(page) = menu.current_page_mut()
+        && page.tiles
+    {
+        let cols = crate::model::TILE_COLS as isize;
+        let step = match event {
+            InputEvent::Left => Some(-1),
+            InputEvent::Right => Some(1),
+            InputEvent::Up => Some(-cols),
+            InputEvent::Down => Some(cols),
+            _ => None,
+        };
+        if let Some(step) = step {
+            page.move_tile(step);
+            return None;
+        }
+    }
+
+    // 4. Standard page navigation.
     match event {
         InputEvent::Up => {
             if let Some(page) = menu.current_page_mut() {

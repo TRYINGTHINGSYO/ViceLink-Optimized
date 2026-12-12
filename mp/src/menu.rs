@@ -714,11 +714,11 @@ impl MpMenuController {
         use gottwoapples_mp_ui::{Toast, ToastTone};
         let mut v = Vec::new();
         if crate::voice::talking() {
-            v.push(Toast { tone: ToastTone::Good, text: "Talking".into(), alpha: 255, slide: 0 });
+            v.push(Toast { tone: ToastTone::Good, text: format!("{} Talking", ic(gottwoapples_mp_ui::icons::ui::HEADSET_ON)), alpha: 255, slide: 0 });
         }
         for id in crate::voice::speaking(now) {
             if let Some(p) = self.session.roster.iter().find(|p| p.id == id) {
-                v.push(Toast { tone: ToastTone::Whisper, text: format!("{} is talking", p.name), alpha: 255, slide: 0 });
+                v.push(Toast { tone: ToastTone::Whisper, text: format!("{} {} is talking", ic(gottwoapples_mp_ui::icons::ui::HEADSET_ON), p.name), alpha: 255, slide: 0 });
             }
         }
         v.extend(crate::toasts::visible(now));
@@ -850,7 +850,13 @@ impl MpMenuController {
                 let cat = crate::characters::categories().get(self.pick_category).copied().unwrap_or("");
                 let shown = crate::characters::shown_in(cat, false);
                 if let Some(e) = id["pick_m_".len()..].parse::<usize>().ok().and_then(|i| shown.get(i)) {
-                    self.try_character(crate::profile::Character { model: e.key, outfit: 0, name: crate::characters::pretty(e.name) });
+                    let worn = crate::sync::character::status().body_model == e.key;
+                    if worn && self.pick_trying.as_ref().is_some_and(|c| c.model == e.key) {
+                        // Second Enter on the person you are wearing: keep them.
+                        self.keep_tried_character();
+                    } else {
+                        self.try_character(crate::profile::Character { model: e.key, outfit: 0, name: crate::characters::pretty(e.name) });
+                    }
                 }
             }
             UiAction::Triggered(id) if id.starts_with("prof_slot_") => {
@@ -860,17 +866,7 @@ impl MpMenuController {
                     self.sync_character_pages();
                 }
             }
-            UiAction::Triggered(id) if id == "pick_confirm" => {
-                if let Some(c) = self.pick_trying.take() {
-                    let _ = crate::profile::choose(c);
-                    self.ui.with_menu_mut(|m| {
-                        if m.current_page_id() == "character" {
-                            m.pop_page();
-                        }
-                    });
-                    self.sync_character_pages();
-                }
-            }
+            UiAction::Triggered(id) if id == "pick_confirm" => self.keep_tried_character(),
             UiAction::Triggered(id) if id == "pick_cancel" => {
                 crate::profile::cancel_preview();
                 self.pick_trying = None;
@@ -1465,11 +1461,11 @@ impl MpMenuController {
                             .unwrap_or(root.items.len());
                         root.items.insert(
                             insert_at,
-                            MenuItem::submenu("players", "Players", "players"),
+                            MenuItem::submenu("players", format!("{}Players", ic(gottwoapples_mp_ui::icons::ui::GANGS)), "players").with_detail("Who's here"),
                         );
                         root.items.insert(
                             insert_at + 1,
-                            MenuItem::submenu("scoreboard", "Scoreboard", "scoreboard"),
+                            MenuItem::submenu("scoreboard", format!("{}Scoreboard", ic(gottwoapples_mp_ui::icons::ui::PROGRESS)), "scoreboard").with_detail("Kills and deaths"),
                         );
                     }
                     if !has_chat {
@@ -1479,10 +1475,10 @@ impl MpMenuController {
                             .position(|i| i.id == "settings")
                             .unwrap_or(root.items.len());
                         root.items
-                            .insert(insert_at, MenuItem::submenu("chat", "Chat", "chat"));
+                            .insert(insert_at, MenuItem::submenu("chat", format!("{}Chat", ic(gottwoapples_mp_ui::icons::ui::BRIEF)), "chat").with_detail("Talk to everyone"));
                     }
                     if !has_leave {
-                        root.items.push(MenuItem::action("leave", "Leave"));
+                        root.items.push(MenuItem::action("leave", format!("{}Leave", ic(gottwoapples_mp_ui::icons::ui::QUIT))).with_detail("Back to story mode"));
                     }
                 } else {
                     if has_players || has_leave || has_chat {
@@ -1863,6 +1859,19 @@ impl MpMenuController {
         self.sync_character_pages();
     }
 
+    /// Keep the character being tried on, and leave the picker.
+    fn keep_tried_character(&mut self) {
+        if let Some(c) = self.pick_trying.take() {
+            let _ = crate::profile::choose(c);
+            self.ui.with_menu_mut(|m| {
+                if m.current_page_id() == "character" {
+                    m.pop_page();
+                }
+            });
+            self.sync_character_pages();
+        }
+    }
+
     /// Picker "Try": wear `c` for a moment (at most once per [`TRY_EVERY`]).
     fn try_character(&mut self, c: crate::profile::Character) {
         let now = std::time::Instant::now();
@@ -1914,28 +1923,35 @@ impl MpMenuController {
         let shown = crate::characters::shown_in(cat, false);
         let (asked, _) = crate::characters::check_progress();
         let info = match &self.pick_trying {
-            Some(c) if st.body_model == c.model => format!("Wearing {}: Confirm to keep", c.name),
+            Some(c) if st.body_model == c.model => format!("Wearing {}: press Enter again to keep", c.name),
             Some(c) => format!("Trying {}: {state}", c.name),
             None if !connected => "Join a session to try characters on".to_owned(),
             None if prof.character.is_none() => "Pick someone (Jason and Lucia stay in story mode)".to_owned(),
             None => "Pick someone to try them on".to_owned(),
         };
+        let trying = self.pick_trying.as_ref().map(|c| (c.model, st.body_model == c.model));
         let mut pick = vec![
             MenuItem::choice("pick_cat", "Category", cats.iter().map(|c| (*c).to_owned()).collect(), self.pick_category),
             MenuItem::label("pick_info", "", info),
-            MenuItem::action("pick_confirm", "Confirm").with_enabled(self.pick_trying.is_some()),
-            MenuItem::action("pick_cancel", if prof.character.is_none() && connected { "Stop Trying" } else { "Cancel" }),
+            MenuItem::action("pick_confirm", format!("{}Keep This Character", ic(gottwoapples_mp_ui::icons::ui::CHECK))).with_enabled(self.pick_trying.is_some()),
+            MenuItem::action("pick_cancel", format!("{}{}", ic(gottwoapples_mp_ui::icons::ui::CROSS), if prof.character.is_none() && connected { "Stop Trying" } else { "Cancel" })),
         ];
         if shown.is_empty() {
             let why = if asked == 0 { "Checking models with the game..." } else { "None in this game" };
             pick.push(MenuItem::label("pick_none", why, ""));
         }
         for (i, e) in shown.iter().enumerate() {
-            let mark = if self.pick_trying.as_ref().is_some_and(|c| c.model == e.key) { "> " } else { "" };
+            let mark = if self.pick_trying.as_ref().is_some_and(|c| c.model == e.key) { ic(gottwoapples_mp_ui::icons::ui::ARROW) } else { String::new() };
             pick.push(MenuItem::action(format!("pick_m_{i}"), format!("{mark}{}", crate::characters::pretty(e.name))).with_enabled(connected));
         }
 
         self.ui.with_menu_mut(|m| {
+            if let Some(page) = m.page_mut("character") {
+                page.enter_hint = Some(match &trying {
+                    Some((model, true)) if *model != 0 => "Try on \u{00B7} again to keep".to_owned(),
+                    _ => "Try on".to_owned(),
+                });
+            }
             for (id, new_items) in [("profile", items), ("character", pick)] {
                 if let Some(page) = m.page_mut(id) {
                     let sel = page.selected;
@@ -2022,6 +2038,11 @@ const DUEL_MINUTE_CHOICES: [u16; 10] = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];
 const DUEL_ARENA_CHOICES: [u16; 6] = [40, 60, 80, 100, 150, 200];
 
 /// Index of `v` in `list`, or of the closest value (a hand-edited mp.ini may hold any number).
+/// The text character that draws UI icon `key` (see `gottwoapples_mp_ui::icons::ui`).
+fn ic(key: u8) -> String {
+    gottwoapples_mp_ui::icons::icon_char(key).to_string()
+}
+
 fn closest_index<T: Copy + Into<i32>>(list: &[T], v: T) -> usize {
     let v: i32 = v.into();
     (0..list.len()).min_by_key(|&i| (list[i].into() - v).abs()).unwrap_or(0)
@@ -2086,21 +2107,26 @@ fn build_mp_menu(
     about: &AboutSnapshot,
     host_status: &HostStatusSnapshot,
 ) -> Menu {
+    use gottwoapples_mp_ui::icons::ui;
+    let tile = |id: &str, icon: u8, label: &str, target: &str, detail: &str| {
+        MenuItem::submenu(id, format!("{}{label}", ic(icon)), target).with_detail(detail)
+    };
     let root = MenuPage::new(
         "root",
         "Main Menu",
         vec![
-            MenuItem::submenu("server_browser", "Server Browser", "browser"),
-            MenuItem::submenu("host", "Host", "host"),
-            MenuItem::submenu("host_settings", "Host Settings", "host_settings"),
-            MenuItem::submenu("join", "Join by Link or Address", "join"),
-            MenuItem::submenu("friends", "Friends", "friends"),
-            MenuItem::submenu("settings", "Settings", "settings"),
-            MenuItem::submenu("profile", "Profile", "profile"),
-            MenuItem::submenu("account", "Account", "account"),
-            MenuItem::submenu("about", "About", "about"),
+            tile("server_browser", ui::MAP, "Play Online", "browser", "Find a server"),
+            tile("host", ui::FLAG, "Host a Game", "host", "Friends join you"),
+            tile("host_settings", ui::RACING, "Host Rules", "host_settings", "PvP, duels, world"),
+            tile("join", ui::LOCATION, "Join by Link", "join", "Link or address"),
+            tile("friends", ui::STAR, "Friends", "friends", "Your crew"),
+            tile("settings", ui::SETTINGS, "Settings", "settings", "Keys, sound, voice"),
+            tile("profile", ui::PERSON, "Character", "profile", "Who you play as"),
+            tile("account", ui::SHIELD, "Account", "account", "Sign in with Fluxer"),
+            tile("about", ui::HELP, "About", "about", "Version and credits"),
         ],
-    );
+    )
+    .with_tiles();
 
     let browser = MenuPage::new(
         "browser",
@@ -2582,11 +2608,11 @@ mod tests {
         assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.7");
 
         // Navigate to Settings -> Preview HUD -> turn On.
-        ctrl.handle_event(InputEvent::Down); // Host
-        ctrl.handle_event(InputEvent::Down); // Host Settings
-        ctrl.handle_event(InputEvent::Down); // Join
-        ctrl.handle_event(InputEvent::Down); // Friends
-        ctrl.handle_event(InputEvent::Down); // Settings
+        ctrl.handle_event(InputEvent::Right); // Host
+        ctrl.handle_event(InputEvent::Right); // Host Settings
+        ctrl.handle_event(InputEvent::Right); // Join
+        ctrl.handle_event(InputEvent::Right); // Friends
+        ctrl.handle_event(InputEvent::Right); // Settings
         ctrl.handle_event(InputEvent::Select);
         assert_eq!(ctrl.ui.menu.current_page_id(), "settings");
 
@@ -2909,7 +2935,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Back);
 
         // Host page: Start Hosting action + direct UPnP note when tunnel is off.
-        ctrl.handle_event(InputEvent::Down);
+        ctrl.handle_event(InputEvent::Right);
         ctrl.handle_event(InputEvent::Select);
         assert_eq!(ctrl.ui.menu.current_page_id(), "host");
         let host_page = ctrl.ui.menu.current_page().unwrap();
@@ -3154,11 +3180,11 @@ mod tests {
 
         // Open menu and navigate to Players via root submenu.
         host_ctrl.handle_event(InputEvent::ToggleOpen);
-        host_ctrl.handle_event(InputEvent::Down); // host
-        host_ctrl.handle_event(InputEvent::Down); // host settings
-        host_ctrl.handle_event(InputEvent::Down); // join
-        host_ctrl.handle_event(InputEvent::Down); // friends
-        host_ctrl.handle_event(InputEvent::Down); // players
+        host_ctrl.handle_event(InputEvent::Right); // host
+        host_ctrl.handle_event(InputEvent::Right); // host settings
+        host_ctrl.handle_event(InputEvent::Right); // join
+        host_ctrl.handle_event(InputEvent::Right); // friends
+        host_ctrl.handle_event(InputEvent::Right); // players
         host_ctrl.handle_event(InputEvent::Select);
         assert_eq!(host_ctrl.ui.menu.current_page_id(), "players");
 
