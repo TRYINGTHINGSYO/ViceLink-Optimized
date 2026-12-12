@@ -389,14 +389,14 @@ mod tests {
     }
 
     #[test]
-    fn npc_cap_is_off_by_default_and_only_granted_when_the_host_turns_it_on() {
+    fn npc_cap_is_on_by_default_and_withheld_when_the_host_turns_it_off() {
         let t0 = Instant::now();
         let mut srv = Server::new(Config::default(), t0);
         let _ = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
-        assert_eq!(srv.clients[0].caps & caps::NPC_SYNC, 0);
-        let mut srv = Server::new(Config { npc_sync: true, ..Config::default() }, t0);
-        let _ = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
         assert_ne!(srv.clients[0].caps & caps::NPC_SYNC, 0);
+        let mut srv = Server::new(Config { npc_sync: false, ..Config::default() }, t0);
+        let _ = srv.on_datagram(addr(1), &hello(1, "Ana", caps::ALL_V3), t0);
+        assert_eq!(srv.clients[0].caps & caps::NPC_SYNC, 0);
     }
 
     #[test]

@@ -103,7 +103,7 @@ Chat, private messages, and **voice chat in stereo**: you hear your friends from
 ### 🌐 Play your way
 - Find games in the in-game **Server Browser**, or host your own and share a link. Your IP stays private.
 - Add friends with a code like `Name#1234`, and jump to them with `/tp`, car and passengers included.
-- **New, in testing:** see the same people on the street as your friends (Host Settings → Shared NPCs).
+- **New:** see the same people on the street as your friends.
 
 ### ✅ Sign in with Fluxer (optional)
 Get a **verified** name on servers and keep your **stats** (kills, deaths, duel wins) online. Your password stays with Fluxer, and everything works without an account too.
@@ -122,7 +122,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Chat commands, admins, Light World | 🧪 In testing (beta.6) |
 | Proximity voice chat | 🧪 In testing (beta.6) |
 | Teleport in a vehicle, 1v1 duels and their settings, stereo voice, stats, new name and look | 🧪 In testing (beta.7, built and unit-tested, not yet played) |
-| Shared NPCs and zones (`npc_sync`, off by default) | 🧪 Built and tested without the game, not played yet |
+| Shared NPCs and zones (`npc_sync`, on by default) | 🧪 Built and tested without the game, not played yet |
 | Accounts and server list on Cloudflare | 🧪 Server list live; Fluxer sign-in waits for the app setup |
 
 **Known limits**

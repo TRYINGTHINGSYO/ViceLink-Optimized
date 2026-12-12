@@ -2284,7 +2284,7 @@ fn build_mp_menu(
         "Host Settings",
         vec![
             MenuItem::toggle("settings_pvp", "PvP (players can kill each other)", config.pvp),
-            MenuItem::toggle("settings_npc_sync", "Shared NPCs (test, from your next host)", config.npc_sync),
+            MenuItem::toggle("settings_npc_sync", "Shared NPCs (from your next host)", config.npc_sync),
             MenuItem::submenu("duel_settings", "1v1 Duel Settings", "duel_settings"),
             MenuItem::choice(
                 "host_time",

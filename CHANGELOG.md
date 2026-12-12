@@ -49,10 +49,10 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 ### Stats
 - Your PvP kills and deaths and your 1v1 wins, losses and draws, on the **Account** page. Kept in `mods\ViceLink\stats.txt`; while signed in they go to your online profile at most once a minute (numbers only).
 
-### Shared NPCs and zones (test feature, off by default)
+### Shared NPCs and zones (new, on by default)
 - Players near each other see the **same people**: the player whose area it is (the zone owner) shares the people their game made around them, up to 48 within 200 m; the others hide their own people there and show the owner's.
 - Zones: you join one within 250 m of its owner and leave at 350 m. About 7 KB/s for each player following a zone.
-- Turn it on in **Host Settings → Shared NPCs** (from your next host) or `npc_sync = true` in `server.ini` / `mp.ini`. Old mods and servers are unaffected (a new capability bit).
+- On by default. The host can turn it off in **Host Settings → Shared NPCs** (from the next host) or with `npc_sync = false` in `server.ini` / `mp.ini`. Old mods and servers are unaffected (a new capability bit).
 - With Light World (the default) the shared people are the ones Light World keeps: shopkeepers, gangs, people at work. Full Empty World has none to share.
 - Jason and Lucia, players and copies are never touched. Every decision is logged as `[npc] ...`. Design: `docs/research/npc-sync/NOTES.md`.
 
@@ -62,7 +62,7 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 - If a game sound can't be made, the chime plays instead and the log says why (`[sound] ...`).
 
 ### Server list and accounts on Cloudflare
-- The default list address is now Vice Link's own service (`https://vicelink.gottwoapples-cloud.workers.dev`, the `cloud/` Worker). A saved copy of the old default address moves over by itself; any other address you set is kept.
+- The default list address is now Vice Link's own service (`https://vicelink.vicelink-mp.workers.dev`, the `cloud/` Worker). A saved copy of the old default address moves over by itself; any other address you set is kept.
 
 - More log lines, so a problem can be understood from the log alone: `[stats]` (loaded, each +1, saved or not, online upload), `[keys]` (when G/Y/X are kept from the game and given back), `[voice]` (stereo output), `[duel]` (own or set weapons; the chime failing to play).
 - The HUD corner and About show `Vice Link 1.0.2-beta.7`.

@@ -277,8 +277,10 @@ impl CharacterModule {
     }
 
     fn take_control(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle) -> bool {
-        let player = Self::n(ctx, gt, "native.player_id", rva::PLAYER_ID, &[]).map_or(0, natives::ret_i32);
-        let player = u32::try_from(player).unwrap_or(0) & 0xFF;
+        // Never PLAYER_ID here: it allocates from the script thread's pool ([TLS+0x1470]), which is null on
+        // our main-tick call, and the game crashed (read 0xC8) on every switch. The local player is index 0
+        // in free roam, as IS_PLAYER_FREE_AIMING(0) already uses in game.
+        let player = LOCAL_PLAYER_INDEX;
         Self::flag(
             ctx,
             gt,
@@ -831,6 +833,9 @@ impl CharacterModule {
 }
 
 /// Monotonic ms for the model book (same clock for every call).
+/// The local player's index for PLAYER natives (see `take_control`).
+const LOCAL_PLAYER_INDEX: u32 = 0;
+
 fn mono_ms() -> f64 {
     use std::sync::OnceLock;
     static T0: OnceLock<Instant> = OnceLock::new();

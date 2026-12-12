@@ -1,6 +1,6 @@
 # Shared NPCs and zones ("bubble" sync), 1.0.2-beta.8 design
 
-Status: 🧪 built and unit/e2e-tested headless; **not yet played**. Off by default (`npc_sync = false`).
+Status: 🧪 built and unit/e2e-tested headless; **not yet played**. On by default since the release build (`npc_sync = true`); `false` turns it off.
 
 ## What already existed (traced before writing code)
 

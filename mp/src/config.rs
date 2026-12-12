@@ -31,9 +31,9 @@ pub const DEFAULT_SKELETON_DUMP_KEY_VK: u32 = 0x2D;
 pub const DEFAULT_PLAYER_NAME: &str = "Player";
 /// Default public server list (master) base URL.
 /// Vice Link's own list and account service (Cloudflare Worker, `cloud/`).
-pub const DEFAULT_MASTER_URL: &str = "https://vicelink.gottwoapples-cloud.workers.dev";
-/// The GotTwoApples default before Vice Link: a saved copy of it moves to [`DEFAULT_MASTER_URL`].
-const OLD_DEFAULT_MASTER_URL: &str = "https://servers.hykits.club";
+pub const DEFAULT_MASTER_URL: &str = "https://vicelink.vicelink-mp.workers.dev";
+/// Earlier default addresses: a saved copy of one moves to [`DEFAULT_MASTER_URL`].
+const OLD_DEFAULT_MASTER_URLS: [&str; 2] = ["https://servers.hykits.club", "https://vicelink.gottwoapples-cloud.workers.dev"];
 
 /// Process-wide live `empty_world` setting shared between `mp.ini` load / MP Settings menu and
 /// [`crate::sync::empty_world::EmptyWorldModule`] so mid-session toggles take effect on the next
@@ -301,7 +301,7 @@ impl Default for MpConfig {
             duel_first_to: 10,
             duel_minutes: 30,
             duel_arena_m: 60,
-            npc_sync: false,
+            npc_sync: true,
             duel_own_weapons: true,
             pvp: false,
             server_password: String::new(),
@@ -766,7 +766,7 @@ pub fn sanitize_master_url(raw: &str) -> String {
         .take(256)
         .collect();
     let trimmed = clean.trim().trim_end_matches('/');
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(OLD_DEFAULT_MASTER_URL) {
+    if trimmed.is_empty() || OLD_DEFAULT_MASTER_URLS.iter().any(|o| trimmed.eq_ignore_ascii_case(o)) {
         DEFAULT_MASTER_URL.into()
     } else {
         trimmed.to_owned()
@@ -1065,6 +1065,8 @@ mod tests {
         assert!(!cfg.use_tunnel);
         assert_eq!(cfg.last_server, "192.168.1.50:7777");
         assert_eq!(cfg.master_url, DEFAULT_MASTER_URL, "the old default moves to Vice Link's own");
+        assert_eq!(sanitize_master_url("https://vicelink.gottwoapples-cloud.workers.dev/"), DEFAULT_MASTER_URL, "the first Worker address moves too");
+        assert_eq!(sanitize_master_url("https://my.own.list"), "https://my.own.list", "a custom address is kept");
 
         // Garbage values fall back cleanly to defaults without panicking.
         let broken = "menu_key = not_a_key\npad_combo = bogus\nshow_hud = maybe\nempty_world = bogus\nplayer_name =   \nmaster_url =   ///  \n";

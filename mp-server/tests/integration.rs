@@ -350,7 +350,7 @@ fn handshake_ok_and_version_mismatch_reject() {
     assert_eq!(w1.host_player_name, "Tide");
     assert_eq!(w1.max_players, 2);
     // NPC_SYNC is granted only when the host turns npc_sync on (default off).
-    assert_eq!(w1.caps, caps::ALL_V3 & !caps::NPC_SYNC);
+    assert_eq!(w1.caps, caps::ALL_V3);
     assert_ne!(w1.player_id, 0);
     assert_ne!(w1.session_token, 0);
 

@@ -290,7 +290,7 @@ impl Default for Config {
             accounts_url: String::new(),
             teleport: TeleportMode::Ask,
             voice_range_m: 60.0,
-            npc_sync: false,
+            npc_sync: true,
             duel: true,
             duel_first_to: 10,
             duel_arena_m: 60.0,
@@ -354,8 +354,8 @@ nearby_chat_m = 40
 voice_range_m = 60
 
 ; Shared NPCs (test feature): players near each other see the same people in the street, the
-; ones around the nearest player who got there first. Off until it is proven in game.
-npc_sync = false
+; ones around the nearest player who got there first. On by default; false turns it off.
+npc_sync = true
 
 ; 1v1 duels: a player challenges another (/duel or the Players menu). Only the two can hurt each
 ; other until one has duel_first_to kills. They stay within duel_arena_m metres of where it began.

@@ -134,6 +134,7 @@ pub fn ret_vec3(r: [u64; 2]) -> [f32; 3] {
 pub mod rva {
     pub const CHANGE_PLAYER_TO_PED: u64 = 0x044F_CEA0;
     pub const PLAYER_PED_ID: u64 = 0x0450_4480;
+    /// Do not call from the main tick: it allocates from the script thread's pool and crashes there.
     pub const PLAYER_ID: u64 = 0x022D_3120;
     pub const SET_ENTITY_VISIBLE: u64 = 0x03C1_4F80;
     pub const IS_ENTITY_VISIBLE: u64 = 0x03C0_E7D0;
