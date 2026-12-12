@@ -750,6 +750,26 @@ fn layout_menu_tiles_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPag
     full
 }
 
+/// A section title inside a page: accent icon and caps text, then a thin line to the right edge.
+fn draw_section_header(b: &mut QuadBuilder<'_>, x: f32, right_edge: f32, y: f32, row_h: f32, label: &str, scale: f32) {
+    let px = (12.0 * scale).round();
+    let (icon, text) = split_leading_icon(label);
+    let icon_h = (px * 1.35).round();
+    let base = y + row_h - (9.0 * scale).round();
+    let mut tx = x;
+    if let Some(key) = icon {
+        tx += b.push_icon_tinted(x, base - icon_h + (2.0 * scale).round(), icon_h, key, REV_TOP_ACCENT) + (7.0 * scale).round();
+    }
+    let title = text.to_uppercase();
+    let ext = b.atlas.measure_text(px, &title);
+    b.push_text(tx, base - ext.height, px, &title, REV_TOP_ACCENT, false);
+    let line_x = tx + ext.width + (10.0 * scale).round();
+    let line_y = base - (ext.height * 0.5).round();
+    if right_edge > line_x {
+        b.push_rect(line_x, line_y, right_edge - line_x, (1.0 * scale).round().max(1.0), REV_DIVIDER);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn layout_standard_row_revamp(
     b: &mut QuadBuilder<'_>,
@@ -763,6 +783,10 @@ fn layout_standard_row_revamp(
     item_px: f32,
     scale: f32,
 ) {
+    if item.id.starts_with("sec_") {
+        draw_section_header(b, x, right_edge, y, row_h, &item.label, scale);
+        return;
+    }
     let label_col = if !item.enabled && !matches!(item.kind, MenuItemKind::Label { .. }) {
         REV_TEXT_DISABLED
     } else if is_selected {

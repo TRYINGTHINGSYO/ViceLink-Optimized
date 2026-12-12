@@ -1600,12 +1600,25 @@ impl MpMenuController {
         let (pvp, duels) = crate::stats::lines(&crate::stats::current());
         items.push(MenuItem::label("account_stats_pvp", "Your PvP", pvp));
         items.push(MenuItem::label("account_stats_duel", "Your 1v1s", duels));
-        items.push(MenuItem::label("account_why", "Why Sign In", "Verified name on servers · stats kept online"));
+        items.push(MenuItem::label("account_why", "You Get", "Verified name on servers · stats kept online"));
         items.push(MenuItem::label(
             "account_note",
             "",
             "Optional · opens your browser · your password stays with Fluxer",
         ));
+        use gottwoapples_mp_ui::icons::ui;
+        let items = sectioned(
+            items,
+            &[
+                (
+                    ui::SHIELD,
+                    "Fluxer",
+                    &[("account_status", if st.name.is_some() { ui::CHECK } else { ui::PERSON }), ("account_line", ui::ARROW), ("account_sign_in", ui::ARROW), ("account_cancel", ui::CROSS), ("account_sign_out", ui::QUIT)],
+                ),
+                (ui::PROGRESS, "Your Stats", &[("account_stats_pvp", ui::HEALTH), ("account_stats_duel", ui::RACING)]),
+                (ui::HELP, "Why Sign In", &[("account_why", ui::STAR), ("account_note", ui::LOCK)]),
+            ],
+        );
         self.ui.with_menu_mut(|m| {
             if let Some(page) = m.page_mut("account") {
                 page.items = items;
@@ -2038,6 +2051,27 @@ const DUEL_MINUTE_CHOICES: [u16; 10] = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];
 const DUEL_ARENA_CHOICES: [u16; 6] = [40, 60, 80, 100, 150, 200];
 
 /// Index of `v` in `list`, or of the closest value (a hand-edited mp.ini may hold any number).
+/// Puts `items` into titled sections: a header row (icon + title) then each listed id, with its
+/// icon in front of its label. Ids not listed keep their order at the end; unknown ids are skipped.
+fn sectioned(mut items: Vec<MenuItem>, sections: &[(u8, &str, &[(&str, u8)])]) -> Vec<MenuItem> {
+    let mut out = Vec::with_capacity(items.len() + sections.len());
+    for (icon, title, rows) in sections {
+        let start = out.len();
+        for (id, row_icon) in *rows {
+            if let Some(pos) = items.iter().position(|i| i.id == *id) {
+                let mut item = items.remove(pos);
+                item.label = format!("{}{}", ic(*row_icon), item.label.trim_start());
+                out.push(item);
+            }
+        }
+        if out.len() > start {
+            out.insert(start, MenuItem::label(format!("sec_{}", title.to_lowercase().replace(' ', "_")), format!("{}{title}", ic(*icon)), ""));
+        }
+    }
+    out.extend(items);
+    out
+}
+
 /// The text character that draws UI icon `key` (see `gottwoapples_mp_ui::icons::ui`).
 fn ic(key: u8) -> String {
     gottwoapples_mp_ui::icons::icon_char(key).to_string()
@@ -2302,7 +2336,44 @@ fn build_mp_menu(
             ),
         ],
     )
-    .with_wide(true);
+    .with_wide(true)
+    .with_max_visible_rows(14);
+    let settings = MenuPage::new(
+        settings.id.clone(),
+        settings.title.clone(),
+        sectioned(
+            settings.items,
+            &[
+                (ui::PERSON, "You", &[("settings_name", ui::PERSON), ("settings_nameplates", ui::BRIEF), ("settings_player_blips", ui::MAP)]),
+                (
+                    ui::GAMEPAD,
+                    "Keys",
+                    &[
+                        ("settings_menu_key", ui::GAMEPAD),
+                        ("settings_chat_key", ui::BRIEF),
+                        ("settings_interact_key", ui::PERSON),
+                        ("settings_duel_accept_key", ui::CHECK),
+                        ("settings_duel_decline_key", ui::CROSS),
+                        ("settings_pad_combo", ui::GAMEPAD),
+                    ],
+                ),
+                (ui::HEADSET_ON, "Sound", &[("settings_invite_sound", ui::HEADSET_ON)]),
+                (
+                    ui::SETTINGS,
+                    "Screen",
+                    &[
+                        ("settings_ui_anchor", ui::LOCATION),
+                        ("settings_ui_offset_x", ui::ARROW),
+                        ("settings_ui_offset_y", ui::ARROW),
+                        ("settings_preview_hud", ui::STAR),
+                        ("settings_profiler", ui::PROGRESS),
+                    ],
+                ),
+            ],
+        ),
+    )
+    .with_wide(true)
+    .with_max_visible_rows(14);
 
     // Everything only the host decides, one step from the main menu.
     let host_settings = MenuPage::new(
@@ -2363,8 +2434,43 @@ fn build_mp_menu(
                 TextInputField::new("27460", 5).with_value(config.server_port.to_string()),
             ),
         ],
+    );
+    let host_settings = MenuPage::new(
+        host_settings.id.clone(),
+        "Host Rules",
+        sectioned(
+            host_settings.items,
+            &[
+                (ui::RACING, "Fights", &[("settings_pvp", ui::HEALTH), ("duel_settings", ui::RACING)]),
+                (
+                    ui::MAP,
+                    "World",
+                    &[
+                        ("settings_npc_sync", ui::GANGS),
+                        ("settings_empty_world", ui::MAP),
+                        ("settings_light_world", ui::FLAG),
+                        ("host_time", ui::STAR),
+                        ("host_next_weather", ui::ARROW),
+                        ("host_freeze_time", ui::LOCK),
+                    ],
+                ),
+                (ui::HEADSET_ON, "Voice", &[("settings_voice", ui::HEADSET_ON), ("settings_voice_toggle", ui::HEADSET_OFF)]),
+                (
+                    ui::SHIELD,
+                    "Your Server",
+                    &[
+                        ("settings_public", ui::MAP),
+                        ("settings_password", ui::LOCK),
+                        ("settings_tunnel", ui::SHIELD),
+                        ("settings_max_players", ui::GANGS),
+                        ("settings_port", ui::SETTINGS),
+                    ],
+                ),
+            ],
+        ),
     )
-    .with_wide(true);
+    .with_wide(true)
+    .with_max_visible_rows(14);
 
     let menu_str = if about.our_menu_detected {
         "Detected (bin\\dxgi.dll)"
@@ -2458,6 +2564,23 @@ fn build_mp_menu(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sections_put_a_header_then_their_rows_and_keep_the_rest_in_order() {
+        let items = vec![MenuItem::action("a", "A"), MenuItem::action("b", "  B"), MenuItem::action("c", "C")];
+        let out = sectioned(items, &[(1, "First Part", &[("b", 2), ("missing", 3)]), (4, "Empty", &[("nope", 5)])]);
+        let ids: Vec<&str> = out.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["sec_first_part", "b", "a", "c"], "no header for a section with no rows");
+        assert_eq!(out[1].label, format!("{}B", ic(2)), "icon in front, old indent dropped");
+        assert!(!out[0].is_selectable());
+    }
+
+    /// Puts the cursor on row `id` of the open page (pages are grouped now, so no Down counting).
+    fn select_row(ctrl: &mut MpMenuController, id: &str) {
+        let page = ctrl.ui.menu.current_page_mut().expect("a page is open");
+        page.selected = page.items.iter().position(|i| i.id == id).expect("row on this page");
+    }
+
     use super::*;
     use crate::host::DIRECT_HOST_NOTE;
     use gottwoapples_mp_ui::{FontAtlas, build_layout};
@@ -2616,7 +2739,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert_eq!(ctrl.ui.menu.current_page_id(), "settings");
 
-        ctrl.handle_event(InputEvent::Down); // Preview HUD
+        select_row(&mut ctrl, "settings_preview_hud");
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
@@ -2775,10 +2898,7 @@ mod tests {
         assert!(ctrl.ui.menu.push_page("host_settings"));
 
         // Move to "Public" row and turn it on while Tunnel is off.
-        let idx = ctrl.ui.menu.page("host_settings").unwrap().items.iter().position(|i| i.id == "settings_public").unwrap();
-        for _ in 0..idx {
-            ctrl.handle_event(InputEvent::Down);
-        }
+        select_row(&mut ctrl, "settings_public");
         assert_eq!(
             ctrl.ui
                 .menu
@@ -2831,10 +2951,10 @@ mod tests {
         // Turn Public off, enable Cloudflare Tunnel, then turn Public on -> NO dialog shown.
         ctrl.handle_event(InputEvent::Select); // Public -> Off
         assert!(!ctrl.config.public);
-        ctrl.handle_event(InputEvent::Down); // Cloudflare Tunnel
+        select_row(&mut ctrl, "settings_tunnel");
         ctrl.handle_event(InputEvent::Select); // Tunnel -> On
         assert!(ctrl.config.use_tunnel);
-        ctrl.handle_event(InputEvent::Up); // Public
+        select_row(&mut ctrl, "settings_public");
         let fx_direct = ctrl.handle_event(InputEvent::Select);
         assert!(fx_direct.save_config);
         assert!(ctrl.config.public);
@@ -2868,8 +2988,7 @@ mod tests {
         // Toggle Profiler in Settings -> emits profiler_changed = Some(true) + save_config.
         ctrl.handle_event(InputEvent::Back); // back to root
         assert!(ctrl.ui.menu.push_page("settings"));
-        ctrl.handle_event(InputEvent::Down); // Preview HUD
-        ctrl.handle_event(InputEvent::Down); // Profiler
+        select_row(&mut ctrl, "settings_profiler");
         let fx_prof = ctrl.handle_event(InputEvent::Select);
         assert!(fx_prof.save_config);
         assert_eq!(fx_prof.profiler_changed, Some(true));
@@ -2989,12 +3108,9 @@ mod tests {
             .iter()
             .position(|i| i.id == "settings_empty_world")
             .expect("settings_empty_world item");
-        assert_eq!(page.items[idx].label, "Empty World (no traffic / NPCs)");
+        assert!(page.items[idx].label.ends_with("Empty World (no traffic / NPCs)"), "icon in front, same words");
         assert_eq!(page.items[idx].right_text().as_deref(), Some("On"));
-
-        for _ in 0..idx {
-            ctrl.handle_event(InputEvent::Down);
-        }
+        select_row(&mut ctrl, "settings_empty_world");
 
         // Toggle Off -> updates config, requests save, and flips live flag immediately.
         let fx_off = ctrl.handle_event(InputEvent::Select);
