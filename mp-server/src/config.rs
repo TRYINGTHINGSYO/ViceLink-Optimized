@@ -1,0 +1,632 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Configuration, optional INI loading, and relay distance-culling seam for `mp-server`.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use gottwoapples_mp_proto::math::vec3_dist;
+use gottwoapples_mp_proto::{
+    DEFAULT_PLAYER_TICK_HZ, DEFAULT_TRAFFIC_TICK_HZ, DEFAULT_VEHICLE_TICK_HZ, MAX_NAME_BYTES,
+    MAX_SERVER_NAME_BYTES, caps,
+};
+
+use crate::logging::Logger;
+
+/// Default UDP port for GotTwoApples MP v3 sessions.
+pub const DEFAULT_PORT: u16 = 27460;
+/// Default maximum simultaneous players.
+pub const DEFAULT_MAX_PLAYERS: u8 = 8;
+/// Hard upper bound for `max_players` in configuration.
+pub const MAX_PLAYERS_LIMIT: u8 = 64;
+/// Default client inactivity timeout (seconds).
+pub const DEFAULT_TIMEOUT_SECS: u64 = 10;
+/// Default server settings file name beside the standalone executable.
+pub const CONFIG_FILE_NAME: &str = "gottwoapples-mp-server.ini";
+
+/// Distance tier assigned to a `(sender, recipient)` pair for [`gottwoapples_mp_proto::PacketType::PlayerPose`] relay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoseRelayTier {
+    /// `0 ..= close_m` (default `<= 25 m`): full rate (`30 Hz`) including optional clothing rotations.
+    Close,
+    /// `close_m < d <= mid_m` (default `25..=60 m`): half rate (`15 Hz`), clothing stripped.
+    Mid,
+    /// `mid_m < d <= far_m` (default `60..=120 m`): third rate (`10 Hz`), clothing stripped.
+    Far,
+    /// `d > far_m` (default `> 120 m`): culled (`0 Hz`; receiver uses `PlayerState` task fallback).
+    Culled,
+}
+
+/// Distance-tiered relay schedule for immediate unreliable `PlayerPose` forwarding.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PoseRelayTiers {
+    /// Close-range upper distance bound in metres (default `25.0 m`).
+    pub close_m: f32,
+    /// Mid-range upper distance bound in metres (default `60.0 m`).
+    pub mid_m: f32,
+    /// Far-range upper distance bound in metres (default `120.0 m`).
+    pub far_m: f32,
+    /// Minimum relay interval at close range (default `0 ms` = pass every packet up to sender rate).
+    pub close_interval: Duration,
+    /// Minimum relay interval at mid range (default `60 ms` -> `15 Hz` at `30 Hz` input with jitter margin).
+    pub mid_interval: Duration,
+    /// Minimum relay interval at far range (default `90 ms` -> `10 Hz` at `30 Hz` input with jitter margin).
+    pub far_interval: Duration,
+    /// Minimum interval between keyframe-bypass forwards on mid/far tiers (default `400 ms`).
+    pub keyframe_bypass_cooldown: Duration,
+}
+
+impl Default for PoseRelayTiers {
+    fn default() -> Self {
+        Self {
+            close_m: 25.0,
+            mid_m: 60.0,
+            far_m: 120.0,
+            close_interval: Duration::ZERO,
+            mid_interval: Duration::from_millis(60),
+            far_interval: Duration::from_millis(90),
+            keyframe_bypass_cooldown: Duration::from_millis(400),
+        }
+    }
+}
+
+impl PoseRelayTiers {
+    /// Classifies a Euclidean distance in metres into a [`PoseRelayTier`].
+    #[inline]
+    pub fn classify(&self, distance_m: f32) -> PoseRelayTier {
+        if !distance_m.is_finite() || distance_m <= self.close_m {
+            PoseRelayTier::Close
+        } else if distance_m <= self.mid_m {
+            PoseRelayTier::Mid
+        } else if distance_m <= self.far_m {
+            PoseRelayTier::Far
+        } else {
+            PoseRelayTier::Culled
+        }
+    }
+
+    /// Returns the minimum inter-packet relay interval for `tier`, or `None` when culled (`0 Hz`).
+    #[inline]
+    pub fn min_interval(&self, tier: PoseRelayTier) -> Option<Duration> {
+        match tier {
+            PoseRelayTier::Close => Some(self.close_interval),
+            PoseRelayTier::Mid => Some(self.mid_interval),
+            PoseRelayTier::Far => Some(self.far_interval),
+            PoseRelayTier::Culled => None,
+        }
+    }
+}
+
+/// Optional culling hook deciding whether a state update at `subject_pos` from `sender_id`
+/// should be relayed to `recipient_id` (whose last known position is `recipient_pos`).
+///
+/// By default no culling is active: every update is forwarded immediately to every other client.
+pub trait RelayFilter: Send + Sync {
+    fn should_relay(
+        &self,
+        sender_id: u16,
+        recipient_id: u16,
+        subject_pos: [f32; 3],
+        recipient_pos: Option<[f32; 3]>,
+    ) -> bool;
+}
+
+/// Built-in spherical distance culler implementing [`RelayFilter`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DistanceCuller {
+    /// Maximum distance in metres for relaying a state update.
+    pub max_distance_m: f32,
+}
+
+impl RelayFilter for DistanceCuller {
+    fn should_relay(
+        &self,
+        _sender_id: u16,
+        _recipient_id: u16,
+        subject_pos: [f32; 3],
+        recipient_pos: Option<[f32; 3]>,
+    ) -> bool {
+        if !self.max_distance_m.is_finite() || self.max_distance_m <= 0.0 {
+            return true;
+        }
+        match recipient_pos {
+            Some(rpos) => vec3_dist(subject_pos, rpos) <= self.max_distance_m,
+            // Recipients that have not reported a position yet still receive updates.
+            None => true,
+        }
+    }
+}
+
+/// Cloneable optional [`RelayFilter`] slot stored in [`Config`].
+#[derive(Clone, Default)]
+pub struct RelayFilterSlot(pub Option<Arc<dyn RelayFilter>>);
+
+impl RelayFilterSlot {
+    pub fn new(filter: impl RelayFilter + 'static) -> Self {
+        Self(Some(Arc::new(filter)))
+    }
+
+    pub fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl fmt::Debug for RelayFilterSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RelayFilterSlot").field(&self.0.is_some()).finish()
+    }
+}
+
+/// Default duel weapons, all from the game's own weapon list (`weapons_table.rs`): Girardi ES9,
+/// Wortham W-10, Duke 556, Girardi AZ1200.
+pub const DEFAULT_DUEL_LOADOUT: [u32; 4] = [0x362c_337e, 0x241c_85a2, 0x298d_4e30, 0x2e40_179c];
+
+/// Who may teleport to whom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TeleportMode {
+    Off,
+    Ask,
+    On,
+}
+
+/// Full configuration for starting a GotTwoApples MP v3 server (in-process or standalone).
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Public server display name (clamped to [`MAX_SERVER_NAME_BYTES`]).
+    pub name: String,
+    /// Optional configured host display name. When `None`, the first connected player's name is used.
+    pub host_name: Option<String>,
+    /// UDP port to bind (`0` lets the OS pick an ephemeral port).
+    pub port: u16,
+    /// Maximum simultaneous connected players (default 8).
+    pub max_players: u8,
+    /// Whether the server advertises itself as public in `INFO_RESPONSE`.
+    pub public: bool,
+    /// Player state update rate advertised in `WELCOME` (default 30 Hz).
+    pub player_tick_hz: u8,
+    /// Vehicle state update rate advertised in `WELCOME` (default 30 Hz).
+    pub vehicle_tick_hz: u8,
+    /// Traffic entity state update rate advertised in `WELCOME` (default 20 Hz).
+    pub traffic_tick_hz: u8,
+    /// Inactivity timeout before disconnecting a silent client (default 10 s).
+    pub timeout: Duration,
+    /// Interval between server-initiated `PING` probes for RTT measurement (default 1 s).
+    pub ping_interval: Duration,
+    /// Interval between compact roster broadcasts (default 1 s).
+    pub roster_interval: Duration,
+    /// Capabilities supported by this server (negotiated via `client_caps & server_caps`).
+    pub server_caps: u32,
+    /// Capability bits that every connecting client MUST advertise (default `0` = none mandatory).
+    pub required_caps: u32,
+    /// beta.5: kick players still in a story character (Jason/Lucia) after
+    /// [`crate::server::STORY_CHARACTER_GRACE`] (they get the picker on connect). Default off.
+    pub require_character: bool,
+    /// beta.5: where players come back after a death (nearest to where they died); empty = in place.
+    pub spawn_points: Vec<([f32; 3], f32)>,
+    /// beta.5: `/l` nearby chat reach in metres.
+    pub nearby_chat_m: f32,
+    /// beta.5: `/login <password>` makes a player admin for the session (`/kick`, `/ban`,
+    /// `/unban`, `/announce`). Empty = no admins.
+    pub admin_password: String,
+    /// Proximity voice reach in metres; 0 = voice off (beta.5).
+    pub voice_range_m: f32,
+    /// 1v1 duels (`/duel`, beta.7).
+    pub duel: bool,
+    /// Kills that win a duel (1..=50).
+    pub duel_first_to: u8,
+    /// Arena radius in metres around the duel's centre (20..=300).
+    pub duel_arena_m: f32,
+    /// Weapons both duelists get (hashes from the game's weapon list, at most 8).
+    pub duel_loadout: Vec<u32>,
+    /// `/tp`: `off`, `ask` (the other player accepts) or `on` (beta.5).
+    pub teleport: TeleportMode,
+    /// List service that checks `/auth` tickets (beta.5, https). Empty = no account checks.
+    pub accounts_url: String,
+    /// beta.5: where `/ban` keeps its list (one `name` or `ip:<addr>` per line); `None` = memory only.
+    pub bans_file: Option<PathBuf>,
+    /// When `true`, `HELLO::mp_version` must exactly match [`gottwoapples_mp_proto::MP_VERSION`].
+    /// When `false` (default), non-empty versions only need to match the major version number.
+    pub strict_mp_version: bool,
+    /// Password every joining client must send in `HELLO` (empty = open server).
+    pub password: String,
+    /// Enable Cloudflare Tunnel hosting (`cloudflared` + loopback WebSocket bridge).
+    pub tunnel: bool,
+    /// Start the loopback WebSocket bridge even when `tunnel == false` (useful for tests or
+    /// external reverse proxies). Automatically active whenever `tunnel == true`.
+    pub ws_bridge: bool,
+    /// Loopback TCP port for the WebSocket bridge (`0` = OS-chosen ephemeral port on `127.0.0.1`).
+    pub ws_port: u16,
+    /// Optional Named Cloudflare Tunnel token (`cloudflared tunnel run --token ...`).
+    /// Empty uses a zero-account Quick Tunnel (`trycloudflare.com`).
+    pub tunnel_token: String,
+    /// Optional display URL when using a Named Cloudflare Tunnel token.
+    pub tunnel_url: String,
+    /// Explicit path to the `cloudflared` binary.
+    pub cloudflared_path: Option<PathBuf>,
+    /// Optional DLL/app data folder searched for `cloudflared` alongside the executable directory.
+    pub data_dir: Option<PathBuf>,
+    /// Optional path where the active tunnel URL is written while running (removed on stop).
+    pub tunnel_url_file: Option<PathBuf>,
+    /// Enable optional UPnP IGD port mapping when `tunnel == false`.
+    pub upnp: bool,
+    /// Optional distance culling radius in metres (`None` = no culling, relay to everyone).
+    pub max_relay_distance_m: Option<f32>,
+    /// Optional custom relay filter hook (`None` = no custom culling).
+    pub relay_filter: RelayFilterSlot,
+    /// Distance-tiered relay schedule for `PlayerPose` (`30/15/10/0 Hz` at `25/60/120 m`).
+    pub pose_tiers: PoseRelayTiers,
+    /// Logger sink (always emits via [`log`]; optional in-process callback).
+    pub logger: Logger,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            name: "Vice Link Server".to_owned(),
+            host_name: None,
+            port: DEFAULT_PORT,
+            max_players: DEFAULT_MAX_PLAYERS,
+            public: false,
+            player_tick_hz: DEFAULT_PLAYER_TICK_HZ,
+            vehicle_tick_hz: DEFAULT_VEHICLE_TICK_HZ,
+            traffic_tick_hz: DEFAULT_TRAFFIC_TICK_HZ,
+            timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+            ping_interval: Duration::from_secs(1),
+            roster_interval: Duration::from_secs(1),
+            server_caps: caps::ALL_V3,
+            required_caps: 0,
+            require_character: false,
+            spawn_points: Vec::new(),
+            nearby_chat_m: 40.0,
+            admin_password: String::new(),
+            accounts_url: String::new(),
+            teleport: TeleportMode::Ask,
+            voice_range_m: 60.0,
+            duel: true,
+            duel_first_to: 10,
+            duel_arena_m: 60.0,
+            duel_loadout: DEFAULT_DUEL_LOADOUT.to_vec(),
+            bans_file: None,
+            strict_mp_version: false,
+            password: String::new(),
+            tunnel: false,
+            ws_bridge: false,
+            ws_port: 0,
+            tunnel_token: String::new(),
+            tunnel_url: String::new(),
+            cloudflared_path: None,
+            data_dir: None,
+            tunnel_url_file: None,
+            upnp: false,
+            max_relay_distance_m: None,
+            relay_filter: RelayFilterSlot::default(),
+            pose_tiers: PoseRelayTiers::default(),
+            logger: Logger::new(),
+        }
+    }
+}
+
+pub const DEFAULT_INI: &str = "\
+; Vice Link dedicated server settings. Read each time the server starts.
+
+; Server display name shown in the server browser and Welcome packet (up to 64 bytes).
+name = Vice Link Server
+
+; Optional fixed host name (leave blank to use the first connected player's name).
+; host_name =
+
+; UDP port to listen on (default 27460).
+port = 27460
+
+; Maximum simultaneous players (1 to 64, default 8).
+max_players = 8
+
+; Advertise this server as public in INFO responses (true or false).
+public = false
+
+; Players must play an MP character, not Jason or Lucia: anyone still a story character
+; 2 minutes after joining is kicked with a note (true or false, default false).
+require_character = false
+
+; Where players come back after a death: up to 7 points as x,y,z,heading separated by ;
+; (the nearest one to where they died is used). Stand on a spot and read Pos on the About page.
+; spawn_points = 100.5,-200.0,30.0,90; -50,25,12,180
+
+; Reach of nearby chat (/l message) in metres.
+nearby_chat_m = 40
+
+; Password for /login in chat. An admin can /kick, /ban, /unban and /announce. Leave blank to
+; have no admins. Bans are kept in bans.txt next to this file.
+; admin_password =
+
+; Proximity voice: how far players hear each other, in metres (0 turns voice off).
+voice_range_m = 60
+
+; 1v1 duels: a player challenges another (/duel or the Players menu). Only the two can hurt each
+; other until one has duel_first_to kills. They stay within duel_arena_m metres of where it began.
+duel = true
+duel_first_to = 10
+duel_arena_m = 60
+; Weapons both get, as hashes from the game's weapon list (comma separated, at most 8).
+; Default: Girardi ES9 pistol, Wortham W-10 SMG, Duke 556 rifle, Girardi AZ1200 shotgun.
+duel_loadout = 362c337e,241c85a2,298d4e30,2e40179c
+
+; Teleport to a player (/tp or the Players menu): off, ask (they must /accept) or on.
+; Admins never need to ask.
+teleport = ask
+
+; Players signed in with Fluxer show as verified. The dedicated server uses its https master URL;
+; set this to use another list service, e.g. https://gottwoapples.example.workers.dev
+; accounts_url =
+
+[network]
+; Host through a bundled Cloudflare Tunnel (cloudflared) so friends join a trycloudflare.com URL
+; without exposing your public IP or forwarding router ports.
+tunnel = false
+; Optional: Named Cloudflare Tunnel token (leave blank for a free Quick Tunnel).
+; tunnel_token =
+; tunnel_url = https://mp.example.com
+; Optional: path to cloudflared executable.
+; cloudflared =
+; Optional: automatically ask the router to forward the UDP port via UPnP (ignored when tunnel = true).
+upnp = false
+";
+
+pub fn parse_bool(s: &str) -> Option<bool> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Some(true),
+        "false" | "no" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes without splitting a codepoint.
+pub fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    let mut end = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    s[..end].to_owned()
+}
+
+/// Sanitizes a server display name to printable single-line UTF-8 within [`MAX_SERVER_NAME_BYTES`].
+pub fn sanitize_server_name(raw: &str) -> String {
+    let cleaned: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+    if cleaned.is_empty() {
+        "Vice Link Server".to_owned()
+    } else {
+        truncate_utf8(&cleaned, MAX_SERVER_NAME_BYTES)
+    }
+}
+
+/// Sanitizes a player/host display name to printable single-line UTF-8 within [`MAX_NAME_BYTES`].
+pub fn sanitize_player_name(raw: &str) -> String {
+    let cleaned: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+    if cleaned.is_empty() {
+        "Player".to_owned()
+    } else {
+        truncate_utf8(&cleaned, MAX_NAME_BYTES)
+    }
+}
+
+impl Config {
+    /// Applies `key = value` lines from INI text; returns diagnostic messages for invalid lines.
+    pub fn apply_ini(&mut self, text: &str) -> Vec<String> {
+        let mut problems = Vec::new();
+        for (n, raw) in text.lines().enumerate() {
+            let line = raw.split(';').next().unwrap_or("").trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                problems.push(format!("line {}: expected key = value", n + 1));
+                continue;
+            };
+            if let Err(e) = self.set(k.trim(), v.trim()) {
+                problems.push(format!("line {}: {e}", n + 1));
+            }
+        }
+        problems
+    }
+
+    pub fn set(&mut self, key: &str, v: &str) -> Result<(), String> {
+        match key.to_ascii_lowercase().as_str() {
+            "name" => {
+                let cleaned: String = v.trim().chars().filter(|c| !c.is_control()).collect();
+                if cleaned.is_empty() {
+                    return Err("name is empty".into());
+                }
+                self.name = truncate_utf8(&cleaned, MAX_SERVER_NAME_BYTES);
+            }
+            "host_name" | "host" => {
+                let cleaned: String = v.trim().chars().filter(|c| !c.is_control()).collect();
+                if cleaned.is_empty() {
+                    self.host_name = None;
+                } else {
+                    self.host_name = Some(truncate_utf8(&cleaned, MAX_NAME_BYTES));
+                }
+            }
+            "port" => {
+                self.port = v.parse().map_err(|_| format!("port: not a valid u16: {v}"))?;
+            }
+            "max_players" => {
+                let n: u8 = v.parse().map_err(|_| format!("max_players: not a number: {v}"))?;
+                if n == 0 {
+                    return Err("max_players: must be at least 1".into());
+                }
+                self.max_players = n.clamp(1, MAX_PLAYERS_LIMIT);
+            }
+            "spawn_points" => {
+                self.spawn_points = crate::session_events::parse_spawn_points(v);
+                if self.spawn_points.is_empty() && !v.trim().is_empty() {
+                    return Err(format!("spawn_points: expected x,y,z,heading; ... not {v}"));
+                }
+            }
+            "nearby_chat_m" => {
+                let m: f32 = v.parse().map_err(|_| format!("nearby_chat_m: not a number: {v}"))?;
+                self.nearby_chat_m = if m.is_finite() { m.clamp(5.0, 500.0) } else { 40.0 };
+            }
+            "admin_password" => {
+                self.admin_password = v.trim().to_owned();
+            }
+            "duel" => {
+                self.duel = parse_bool(v).ok_or_else(|| format!("duel: expected true/false, got {v}"))?;
+            }
+            "duel_first_to" => {
+                let n: u8 = v.parse().map_err(|_| format!("duel_first_to: not a number 1-50: {v}"))?;
+                self.duel_first_to = n.clamp(1, 50);
+            }
+            "duel_arena_m" => {
+                let m: f32 = v.parse().map_err(|_| format!("duel_arena_m: not a number: {v}"))?;
+                self.duel_arena_m = if m.is_finite() { m.clamp(20.0, 300.0) } else { 60.0 };
+            }
+            "duel_loadout" => {
+                let list: Vec<u32> = v
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16))
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| format!("duel_loadout: expected hex weapon hashes, got {v}"))?;
+                self.duel_loadout = list.into_iter().take(8).collect();
+            }
+            "voice_range_m" => {
+                let m: f32 = v.parse().map_err(|_| format!("voice_range_m: not a number: {v}"))?;
+                self.voice_range_m = if m.is_finite() { m.clamp(0.0, 500.0) } else { 60.0 };
+            }
+            "teleport" => {
+                self.teleport = match v.trim().to_ascii_lowercase().as_str() {
+                    "off" | "false" | "no" => TeleportMode::Off,
+                    "ask" => TeleportMode::Ask,
+                    "on" | "true" | "yes" => TeleportMode::On,
+                    other => return Err(format!("teleport: off, ask or on, not {other}")),
+                };
+            }
+            "accounts_url" => {
+                let u = v.trim().trim_end_matches('/');
+                if !u.is_empty() && !u.starts_with("https://") {
+                    return Err(format!("accounts_url must start with https://, not {u}"));
+                }
+                self.accounts_url = u.to_owned();
+            }
+            "require_character" => {
+                self.require_character =
+                    parse_bool(v).ok_or_else(|| format!("require_character: true or false, not {v}"))?;
+            }
+            "public" => {
+                self.public = parse_bool(v).ok_or_else(|| format!("public: true or false, not {v}"))?;
+            }
+            "tunnel" => {
+                self.tunnel = parse_bool(v).ok_or_else(|| format!("tunnel: true or false, not {v}"))?;
+            }
+            "tunnel_token" => self.tunnel_token = v.trim().to_owned(),
+            "tunnel_url" => self.tunnel_url = v.trim().to_owned(),
+            "cloudflared" | "cloudflared_path" => {
+                let trimmed = v.trim();
+                self.cloudflared_path = if trimmed.is_empty() { None } else { Some(PathBuf::from(trimmed)) };
+            }
+            "upnp" => {
+                self.upnp = parse_bool(v).ok_or_else(|| format!("upnp: true or false, not {v}"))?;
+            }
+            "max_relay_distance_m" | "stream_radius" => {
+                let trimmed = v.trim();
+                if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("none") || trimmed == "0" {
+                    self.max_relay_distance_m = None;
+                } else {
+                    let dist: f32 = trimmed
+                        .parse()
+                        .map_err(|_| format!("{key}: not a number: {v}"))?;
+                    if !dist.is_finite() || dist < 10.0 || dist > 100_000.0 {
+                        return Err(format!("{key}: must be 10..=100000 or off"));
+                    }
+                    self.max_relay_distance_m = Some(dist);
+                }
+            }
+            other => return Err(format!("unknown setting: {other}")),
+        }
+        Ok(())
+    }
+
+    /// Reads `path`, or writes [`DEFAULT_INI`] if missing.
+    pub fn load_or_create(path: &Path) -> (Self, Vec<String>) {
+        let mut cfg = Self { bans_file: Some(path.with_file_name("bans.txt")), ..Self::default() };
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let problems = cfg.apply_ini(&text);
+            return (cfg, problems);
+        }
+        let _ = std::fs::write(path, DEFAULT_INI);
+        let problems = cfg.apply_ini(DEFAULT_INI);
+        (cfg, problems)
+    }
+
+    /// Evaluates whether a state update at `subject_pos` from `sender_id` should be relayed
+    /// to `recipient_id` at `recipient_pos`. Returns `true` by default when no culling is configured.
+    pub fn should_relay(
+        &self,
+        sender_id: u16,
+        recipient_id: u16,
+        subject_pos: [f32; 3],
+        recipient_pos: Option<[f32; 3]>,
+    ) -> bool {
+        if let Some(max_d) = self.max_relay_distance_m {
+            let culler = DistanceCuller { max_distance_m: max_d };
+            if !culler.should_relay(sender_id, recipient_id, subject_pos, recipient_pos) {
+                return false;
+            }
+        }
+        if let Some(filter) = &self.relay_filter.0
+            && !filter.should_relay(sender_id, recipient_id, subject_pos, recipient_pos)
+        {
+            return false;
+        }
+        true
+    }
+}
+
+/// Default INI path (`gottwoapples-mp-server.ini` beside the executable).
+pub fn default_ini_path() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default()
+        .join(CONFIG_FILE_NAME)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_ini_parses_cleanly() {
+        let mut cfg = Config::default();
+        let problems = cfg.apply_ini(DEFAULT_INI);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(cfg.port, DEFAULT_PORT);
+        assert_eq!(cfg.max_players, DEFAULT_MAX_PLAYERS);
+        assert!(!cfg.tunnel);
+        assert!(!cfg.upnp);
+        assert!(!cfg.public);
+        assert!(cfg.max_relay_distance_m.is_none());
+    }
+
+    #[test]
+    fn relay_filter_defaults_to_allow_and_supports_distance_culling() {
+        let mut cfg = Config::default();
+        assert!(cfg.should_relay(1, 2, [0.0, 0.0, 0.0], Some([50_000.0, 0.0, 0.0])));
+        cfg.max_relay_distance_m = Some(500.0);
+        assert!(cfg.should_relay(1, 2, [0.0, 0.0, 0.0], Some([400.0, 0.0, 0.0])));
+        assert!(!cfg.should_relay(1, 2, [0.0, 0.0, 0.0], Some([600.0, 0.0, 0.0])));
+        assert!(cfg.should_relay(1, 2, [0.0, 0.0, 0.0], None));
+    }
+}

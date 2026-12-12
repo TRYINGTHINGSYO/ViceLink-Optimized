@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Optional color icon atlas (`icons.rgba` next to the DLL), drawn with quad flag
+//! [`crate::quad::FLAG_ICON`] from a second RGBA texture.
+//!
+//! The icons are not part of this source: they are built from the player's own game files
+//! (made by a local tool from your own game files; not shipped). Without the file the renderer
+//! binds a 1x1 transparent texture and text shows no icons.
+//!
+//! File: `b"G2AI"`, `u32 width`, `u32 cell_h`, `u32 count`, `count x u32 key`, then
+//! `width x (cell_h * count)` RGBA8 pixels (straight alpha), one icon per `cell_h` rows.
+//!
+//! In text, `icon_char(key)` (a private-use character) stands for the icon with that key.
+
+use std::sync::{Arc, Mutex};
+
+pub struct IconAtlas {
+    pub width: u32,
+    pub height: u32,
+    pub cell_h: u32,
+    pub keys: Vec<u32>,
+    pub rgba: Vec<u8>,
+    /// Pixel rect `(x, y, w, h)` of each key (icons are cells; the banner is wider).
+    rects: Vec<[u32; 4]>,
+}
+
+/// Key of the Vice Link banner (outside the `u8` icon-character range).
+pub const BANNER_KEY: u32 = 0x1_0000;
+const BANNER_W: u32 = 512;
+const BANNER_H: u32 = 128;
+static BANNER_RGBA: &[u8] = include_bytes!("../assets/banner.rgba");
+
+const MAGIC: &[u8; 4] = b"G2AI";
+const MAX_SIDE: u32 = 2048;
+/// First private-use code point; `ICON_CHAR_BASE + key` marks an icon inside text.
+pub const ICON_CHAR_BASE: u32 = 0xE000;
+
+impl IconAtlas {
+    /// Validates and reads an `icons.rgba` file (`None` for anything malformed).
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let u32_at = |o: usize| bytes.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        if bytes.get(..4)? != MAGIC {
+            return None;
+        }
+        let (width, cell_h, count) = (u32_at(4)?, u32_at(8)?, u32_at(12)?);
+        let height = cell_h.checked_mul(count)?;
+        if width == 0 || cell_h == 0 || count == 0 || width > MAX_SIDE || height > MAX_SIDE {
+            return None;
+        }
+        let keys: Vec<u32> = (0..count as usize).map(|i| u32_at(16 + i * 4)).collect::<Option<_>>()?;
+        let start = 16 + count as usize * 4;
+        let len = width as usize * height as usize * 4;
+        if bytes.len() != start + len {
+            return None;
+        }
+        let rects = (0..count).map(|i| [0, i * cell_h, width, cell_h]).collect();
+        Some(Self { width, height, cell_h, keys, rgba: bytes[start..].to_vec(), rects })
+    }
+
+    /// `icons` (may be absent) with the built-in banner added below them.
+    pub fn with_banner(icons: Option<Self>) -> Self {
+        let mut a = icons.unwrap_or(Self { width: 1, height: 0, cell_h: 1, keys: Vec::new(), rgba: Vec::new(), rects: Vec::new() });
+        let w = a.width.max(BANNER_W);
+        let mut rgba = vec![0u8; (w * (a.height + BANNER_H) * 4) as usize];
+        let row = |dst: &mut [u8], y: u32, src: &[u8]| dst[(y * w * 4) as usize..][..src.len()].copy_from_slice(src);
+        for y in 0..a.height {
+            row(&mut rgba, y, &a.rgba[(y * a.width * 4) as usize..][..(a.width * 4) as usize]);
+        }
+        for y in 0..BANNER_H {
+            row(&mut rgba, a.height + y, &BANNER_RGBA[(y * BANNER_W * 4) as usize..][..(BANNER_W * 4) as usize]);
+        }
+        a.keys.push(BANNER_KEY);
+        a.rects.push([0, a.height, BANNER_W, BANNER_H]);
+        a.width = w;
+        a.height += BANNER_H;
+        a.rgba = rgba;
+        a
+    }
+
+    /// Normalized `(u0, v0, u1, v1)` of the image for `key`.
+    pub fn uv(&self, key: u32) -> Option<[f32; 4]> {
+        let [x, y, w, h] = self.rects[self.keys.iter().position(|&k| k == key)?];
+        let (aw, ah) = (self.width as f32, self.height as f32);
+        Some([x as f32 / aw, y as f32 / ah, (x + w) as f32 / aw, (y + h) as f32 / ah])
+    }
+
+    /// Width / height of the image for `key` (`1.0` if missing).
+    pub fn aspect(&self, key: u32) -> f32 {
+        self.keys.iter().position(|&k| k == key).map_or(1.0, |i| self.rects[i][2] as f32 / self.rects[i][3] as f32)
+    }
+}
+
+static ICONS: Mutex<Option<Arc<IconAtlas>>> = Mutex::new(None);
+
+/// Installs the icon atlas. Call before the overlay draws its first frame (the GPU texture is
+/// created then).
+pub fn set_icon_atlas(atlas: IconAtlas) {
+    *ICONS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(atlas));
+}
+
+pub fn icon_atlas() -> Option<Arc<IconAtlas>> {
+    ICONS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Character that stands for icon `key` inside HUD text.
+pub fn icon_char(key: u8) -> char {
+    char::from_u32(ICON_CHAR_BASE + u32::from(key)).unwrap_or(' ')
+}
+
+/// Icon key of `c`, if it is an icon character.
+pub fn icon_key(c: char) -> Option<u32> {
+    let v = u32::from(c);
+    (ICON_CHAR_BASE..ICON_CHAR_BASE + 0x100).contains(&v).then(|| v - ICON_CHAR_BASE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(w: u32, h: u32, keys: &[u32]) -> Vec<u8> {
+        let mut b = MAGIC.to_vec();
+        for v in [w, h, keys.len() as u32].iter().chain(keys) {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.resize(b.len() + (w * h * keys.len() as u32 * 4) as usize, 0x7F);
+        b
+    }
+
+    #[test]
+    fn parses_valid_files_and_rejects_broken_ones() {
+        let a = IconAtlas::parse(&file(8, 2, &[1, 6])).expect("valid");
+        assert_eq!((a.width, a.height), (8, 4));
+        assert_eq!(a.uv(6), Some([0.0, 0.5, 1.0, 1.0]));
+        assert_eq!(a.uv(3), None);
+        assert_eq!(a.aspect(6), 4.0);
+        let mut short = file(8, 2, &[1]);
+        short.pop();
+        assert!(IconAtlas::parse(&short).is_none());
+        assert!(IconAtlas::parse(b"nope").is_none());
+        assert!(IconAtlas::parse(&file(4096, 2, &[1])).is_none());
+    }
+
+    #[test]
+    fn banner_goes_below_the_icons_and_keeps_their_pixels() {
+        assert_eq!(BANNER_RGBA.len(), (BANNER_W * BANNER_H * 4) as usize);
+        let a = IconAtlas::with_banner(IconAtlas::parse(&file(8, 2, &[1, 6])));
+        assert_eq!((a.width, a.height), (BANNER_W, 4 + BANNER_H));
+        assert_eq!(a.rgba[0], 0x7F, "icon pixel kept");
+        assert_eq!(a.rgba[8 * 4], 0, "padding right of the icon is clear");
+        assert_eq!(a.uv(1), Some([0.0, 0.0, 8.0 / 512.0, 2.0 / 132.0]));
+        assert_eq!(a.aspect(1), 4.0);
+        assert_eq!(a.aspect(BANNER_KEY), 4.0);
+        assert_eq!(a.uv(BANNER_KEY).unwrap()[1], 4.0 / 132.0);
+        let only = IconAtlas::with_banner(None);
+        assert_eq!((only.width, only.height, only.keys.len()), (BANNER_W, BANNER_H, 1));
+    }
+
+    #[test]
+    fn icon_chars_round_trip() {
+        assert_eq!(icon_key(icon_char(9)), Some(9));
+        assert_eq!(icon_key('A'), None);
+    }
+}

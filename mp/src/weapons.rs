@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Weapon facts read from the game files once (see `weapons_table.rs`): the class of every weapon
+//! hash the game sends, its display name, and whether it fires bullets.
+
+#[path = "weapons_table.rs"]
+mod table;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponClass {
+    Unarmed,
+    Pistol,
+    Revolver,
+    Smg,
+    Rifle,
+    Shotgun,
+    Sniper,
+    Heavy,
+    Launcher,
+    Thrown,
+    Melee,
+    Sports,
+    Tool,
+    Special,
+    /// A death cause that is not a held weapon (fall, fire, run over ...).
+    Cause,
+    Animal,
+}
+
+impl WeaponClass {
+    /// Weapons whose attack is a gunshot (mirrored as bullets + sound on the other side).
+    pub fn fires_bullets(self) -> bool {
+        matches!(
+            self,
+            Self::Pistol | Self::Revolver | Self::Smg | Self::Rifle | Self::Shotgun | Self::Sniper | Self::Heavy
+        )
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unarmed => "Fists",
+            Self::Pistol => "Pistol",
+            Self::Revolver => "Revolver",
+            Self::Smg => "SMG",
+            Self::Rifle => "Rifle",
+            Self::Shotgun => "Shotgun",
+            Self::Sniper => "Sniper",
+            Self::Heavy => "Machine gun",
+            Self::Launcher => "Launcher",
+            Self::Thrown => "Thrown",
+            Self::Melee => "Melee",
+            Self::Sports => "Sports",
+            Self::Tool => "Tool",
+            Self::Special => "Special",
+            Self::Cause => "",
+            Self::Animal => "Animal",
+        }
+    }
+}
+
+fn entry(hash: u32) -> Option<&'static (u32, WeaponClass, &'static str)> {
+    table::WEAPONS
+        .binary_search_by_key(&hash, |e| e.0)
+        .ok()
+        .map(|i| &table::WEAPONS[i])
+}
+
+/// Class of `hash`, `None` for a hash the game files do not list.
+/// Every named weapon a ped can carry (for carrying a loadout into a new body).
+pub fn carriable_hashes() -> impl Iterator<Item = u32> {
+    table::WEAPONS.iter().filter(|(_, c, n)| !n.is_empty() && !matches!(c, WeaponClass::Unarmed | WeaponClass::Cause | WeaponClass::Animal | WeaponClass::Special)).map(|(h, _, _)| *h)
+}
+
+pub fn class_of(hash: u32) -> Option<WeaponClass> {
+    if hash == 0 {
+        return Some(WeaponClass::Unarmed);
+    }
+    entry(hash).map(|e| e.1)
+}
+
+/// Display name for a kill feed: the weapon's own name, else its class, else its hash.
+pub fn display_name(hash: u32) -> String {
+    match entry(hash) {
+        Some((_, _, name)) if !name.is_empty() => (*name).to_string(),
+        Some((_, class, _)) => class.label().to_string(),
+        None if hash == 0 => WeaponClass::Unarmed.label().to_string(),
+        None => format!("{hash:#010x}"),
+    }
+}
+
+/// Icon character for the kill feed (`""` when the class has no icon; the renderer also draws
+/// nothing for keys missing from `icons.rgba`).
+pub fn icon_text(hash: u32) -> String {
+    match class_of(hash) {
+        None | Some(WeaponClass::Unarmed | WeaponClass::Cause | WeaponClass::Animal | WeaponClass::Special) => String::new(),
+        Some(c) => format!("{} ", gottwoapples_mp_ui::icons::icon_char(c as u8)),
+    }
+}
+
+/// `true` when holding `hash` and pressing attack fires a gun.
+pub fn fires_bullets(hash: u32) -> bool {
+    class_of(hash).is_some_and(WeaponClass::fires_bullets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_is_sorted_for_binary_search() {
+        assert!(table::WEAPONS.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn weapons_seen_in_test_logs() {
+        assert_eq!(class_of(0x362c337e), Some(WeaponClass::Pistol));
+        assert_eq!(display_name(0x362c337e), "Girardi ES9");
+        assert!(fires_bullets(0x9b877501)); // Vom Feuer VF5 (SMG)
+        assert!(fires_bullets(0x2e40179c)); // Girardi AZ1200 (shotgun)
+        assert!(!fires_bullets(0xed6e6008)); // Machete
+        assert!(!fires_bullets(0));
+        assert_eq!(display_name(0xdead_beef), "0xdeadbeef");
+    }
+
+    #[test]
+    fn kill_feed_icons_use_the_class_key() {
+        // Key = WeaponClass as u8, the same keys make_icons.py writes (Pistol = 1).
+        assert_eq!(icon_text(0x362c_337e), format!("{} ", gottwoapples_mp_ui::icons::icon_char(1)));
+        assert_eq!(icon_text(0), "", "fists have no icon");
+    }
+}

@@ -1,0 +1,903 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The player's MP character (`sync_character`, beta.5).
+//!
+//! The game can't change the player's model in place (`SET_PLAYER_MODEL` only queues into a ring
+//! nothing in free roam reads; checked in the exe, and Kerosene/sixm say the same). So, as those
+//! mods do (studied: Kerosene `src/game.cpp`, MIT; sixm `mods/sixm/src/skin.rs`, GPL-3.0):
+//!
+//! 1. A ped of the profile's model is made where the player stands (our own direct create, the
+//!    one copies use), in the chosen look, and shown.
+//! 2. Control moves into it with `_CHANGE_PLAYER_TO_PED(player, ped, fresh=1, 0, 0)`.
+//! 3. The story character (Jason/Lucia) is never deleted: it is kept invisible, without collision,
+//!    frozen and invincible, 25 m under the body, so the story system never parks it away.
+//! 4. What makes the player a fighter goes with control: side (relationship groups), brawling
+//!    style, the player health config, health, weapons; four blocking ped flags are cleared.
+//! 5. When the body dies, control goes back to the hidden story ped after [`DEATH_RETURN`] (the
+//!    story's death flow expects a story ped: Kerosene does the same), the dead body is deleted,
+//!    and a fresh body is made at once: an in-place respawn with no hospital. A spawn point, when
+//!    one is set, is where the story ped is put first.
+//! 6. When the session ends, the story character comes back where the body stands.
+//!
+//! Nothing here touches a body it didn't make: if another mod moves control elsewhere, this
+//! module logs it and waits. Every step is logged (`[character]`) before it is taken.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use gottwoapples_game::entity::{GameThread, ScriptHandle, get_script_handle};
+use gottwoapples_game::mem::{USER_MIN_ADDR, veh_read};
+use gottwoapples_game::natives::{self, Arg, rva};
+use gottwoapples_game::ped::{
+    AiLockOptions, CopyHandle, CopySpawnOptions, InvincibilityMode, ModelRequestBook, PedContext, PedOrderTier,
+    SpawnError, arm_ped_with_weapon, despawn_player_copy, read_ped_model_hash64, reap_model_requests, spawn_player_copy,
+};
+use gottwoapples_game::pools::WorldPools;
+
+use crate::logger::LogHandle;
+use crate::profile;
+use crate::sync::{SessionStartInfo, SyncModule, TickCtx};
+
+/// Body dead this long before control goes back to the story ped (Kerosene: 2.5 s).
+pub const DEATH_RETURN: Duration = Duration::from_millis(2500);
+/// The game must be settled (no fade, no switch, alive, on foot) this long before a change.
+const SETTLE: Duration = Duration::from_millis(1200);
+/// Control must reach the new body within this.
+const SWITCH_TIMEOUT: Duration = Duration::from_millis(1500);
+/// A model that won't stream in this long is given up on (then retried after [`BACKOFF`]).
+const LOAD_TIMEOUT: Duration = Duration::from_secs(12);
+const BACKOFF: Duration = Duration::from_secs(20);
+const MODEL_CHECKS_PER_TICK: usize = 12;
+const FOLLOW_EVERY: Duration = Duration::from_secs(1);
+/// The hidden story ped stays this far under the body.
+const HIDE_DEPTH_M: f32 = 25.0;
+/// `joaat("health_sp_player")`, the protagonists' health config (Kerosene asplayer.cpp).
+const PLAYER_HEALTH_CONFIG: u32 = 0xBACA_8EF9;
+/// ePedScriptConfigFlags that stop a player fighting (1.0.2.1): DisableMelee,
+/// DisableGrappleByPlayer, BlockWeaponSwitching, DisablePlayerLockon.
+const BLOCKING_FLAGS: [i32; 4] = [25, 131, 197, 724];
+
+// ---- shared state for the menu --------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CharacterStatus {
+    /// Model of the body the player is in now (0: the story character).
+    pub body_model: u64,
+    /// Outfit the body was made in.
+    pub body_outfit: u32,
+    /// Looks the current body's model has (picker "next/previous look").
+    pub looks: Vec<u32>,
+    /// Short state for the menu ("Ready", "Loading model...", "Waiting: in a vehicle"...).
+    pub state: String,
+}
+
+static STATUS: Mutex<Option<CharacterStatus>> = Mutex::new(None);
+static SPAWN_POINTS: Mutex<Vec<([f32; 3], f32)>> = Mutex::new(Vec::new());
+
+pub fn status() -> CharacterStatus {
+    STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+}
+
+fn set_status(f: impl FnOnce(&mut CharacterStatus)) {
+    let mut g = STATUS.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(CharacterStatus::default));
+}
+
+/// The server's spawn points (`spawn_points` in server.ini); empty = respawn where you died.
+/// How long we stay frozen at a teleport target while the area streams in.
+pub const TELEPORT_HOLD: Duration = Duration::from_secs(2);
+
+enum Teleport {
+    Wanted { pos: [f32; 3], to: String },
+    /// `frozen`: what we hold still (our ped, or the vehicle we drive).
+    Holding { until: Instant, frozen: ScriptHandle },
+}
+
+static TELEPORT: Mutex<Option<Teleport>> = Mutex::new(None);
+
+/// Server granted a teleport next to `to`, last seen at `pos` (beta.5).
+pub fn request_teleport(pos: [f32; 3], to: String) {
+    *TELEPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Teleport::Wanted { pos, to });
+}
+
+/// Where we land: beside them, a little above so we never start inside the ground.
+pub fn teleport_landing(pos: [f32; 3]) -> [f32; 3] {
+    [pos[0] + 1.2, pos[1] + 0.8, pos[2] + 0.4]
+}
+
+/// Same for a vehicle we drive: far enough that the car never lands on them.
+pub fn teleport_landing_vehicle(pos: [f32; 3]) -> [f32; 3] {
+    [pos[0] + 4.0, pos[1] + 3.0, pos[2] + 0.8]
+}
+
+/// What a teleport moves, from `world.local_vehicle` (seat 0 = driver) and the vehicle pointer.
+#[derive(Debug, PartialEq, Eq)]
+enum TeleportMover {
+    OnFoot,
+    Vehicle(u64),
+    Passenger,
+}
+
+fn teleport_mover(in_vehicle: bool, seat: Option<u8>, vehicle: u64) -> TeleportMover {
+    match (in_vehicle, seat) {
+        (false, _) => TeleportMover::OnFoot,
+        (true, Some(0)) if vehicle != 0 => TeleportMover::Vehicle(vehicle),
+        _ => TeleportMover::Passenger,
+    }
+}
+
+pub fn set_spawn_points(points: Vec<([f32; 3], f32)>) {
+    *SPAWN_POINTS.lock().unwrap_or_else(|e| e.into_inner()) = points;
+}
+
+/// The spawn point nearest to `died_at` (position, heading in degrees).
+fn spawn_point_near(died_at: [f32; 3]) -> Option<([f32; 3], f32)> {
+    nearest_point(&SPAWN_POINTS.lock().unwrap_or_else(|e| e.into_inner()), died_at)
+}
+
+fn nearest_point(points: &[([f32; 3], f32)], at: [f32; 3]) -> Option<([f32; 3], f32)> {
+    let d2 = |p: [f32; 3]| (p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2) + (p[2] - at[2]).powi(2);
+    points.iter().copied().min_by(|a, b| d2(a.0).total_cmp(&d2(b.0)))
+}
+
+// ---- what goes with control -----------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+struct Carry {
+    group: u32,
+    home: u32,
+    brawl: u32,
+    max_health: i32,
+    health: i32,
+    weapons: Vec<u32>,
+}
+
+enum Phase {
+    /// Nothing worn (the player is the story character, or no character is wanted).
+    Idle,
+    /// Streaming the model in.
+    Loading { model: u64, outfit: u32, wish: u32, since: Instant },
+    /// Control was asked to move into `body`.
+    Switching { body: Box<CopyHandle>, handle: ScriptHandle, outfit: u32, wish: u32, since: Instant, carry: Carry, from: u64 },
+    /// The player is in `body`.
+    Active { body: Box<CopyHandle>, handle: ScriptHandle, outfit: u32, wish: u32, dead_since: Option<Instant> },
+}
+
+pub struct CharacterModule {
+    logger: Option<LogHandle>,
+    in_session: bool,
+    phase: Phase,
+    /// The story ped (CPed*, handle) kept hidden while a body is worn.
+    story: Option<(u64, ScriptHandle)>,
+    models: ModelRequestBook,
+    pools: WorldPools,
+    settled_since: Option<Instant>,
+    backoff_until: Option<Instant>,
+    last_follow: Option<Instant>,
+    last_wait_note: String,
+    /// A foreign body (another mod's) was noticed; logged once.
+    foreign_noted: u64,
+    models_calibrated: bool,
+    /// 1v1 (beta.7): the body the duel weapons went to, whether we hold it still for the
+    /// countdown, endless ammo on, and when the weapon in hand was last checked.
+    duel: DuelBody,
+}
+
+#[derive(Default)]
+struct DuelBody {
+    armed_body: u64,
+    frozen: bool,
+    infinite: bool,
+    last_check: Option<Instant>,
+}
+
+impl CharacterModule {
+    pub fn new(logger: Option<LogHandle>) -> Self {
+        Self {
+            logger,
+            in_session: false,
+            phase: Phase::Idle,
+            story: None,
+            models: ModelRequestBook::default(),
+            pools: WorldPools::new(),
+            settled_since: None,
+            backoff_until: None,
+            last_follow: None,
+            last_wait_note: String::new(),
+            foreign_noted: 0,
+            models_calibrated: false,
+            duel: DuelBody::default(),
+        }
+    }
+
+    fn log(&self, ctx: &TickCtx<'_>, msg: String) {
+        if let Some(l) = ctx.logger.or(self.logger.as_ref()) {
+            l.info(msg);
+        }
+    }
+
+    fn wait_note(&mut self, ctx: &TickCtx<'_>, note: &str) {
+        if self.last_wait_note != note {
+            self.last_wait_note = note.to_string();
+            self.log(ctx, format!("[character] waiting: {note}"));
+            set_status(|s| s.state = format!("Waiting: {note}"));
+        }
+    }
+
+    fn local_ptr(ctx: &TickCtx<'_>) -> Option<u64> {
+        if ctx.rvas.local_player_ped == 0 {
+            return None;
+        }
+        let p = veh_read::<u64>((ctx.title_base + ctx.rvas.local_player_ped) as usize)?;
+        ((p as usize) >= USER_MIN_ADDR).then_some(p)
+    }
+
+    fn n(ctx: &TickCtx<'_>, gt: &GameThread, key: &str, fallback: u64, args: &[Arg]) -> Option<[u64; 2]> {
+        let r = ctx.rvas.get(key).unwrap_or(fallback);
+        natives::call(gt, ctx.title_base, r, args)
+    }
+
+    fn flag(ctx: &TickCtx<'_>, gt: &GameThread, key: &str, fallback: u64, args: &[Arg]) -> bool {
+        Self::n(ctx, gt, key, fallback, args).is_some_and(natives::ret_bool)
+    }
+
+    fn coords(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle) -> Option<([f32; 3], f32)> {
+        let p = natives::ret_vec3(Self::n(ctx, gt, "native.get_entity_coords", rva::GET_ENTITY_COORDS, &[Arg::Handle(h), Arg::Bool(false)])?);
+        let r = Self::n(ctx, gt, "native.get_entity_heading", rva::GET_ENTITY_HEADING, &[Arg::Handle(h)])?;
+        let heading = f32::from_bits(r[0] as u32);
+        (p.iter().all(|v| v.is_finite()) && heading.is_finite()).then_some((p, heading))
+    }
+
+    fn exists(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle) -> bool {
+        Self::flag(ctx, gt, "native.does_entity_exist", rva::DOES_ENTITY_EXIST, &[Arg::Handle(h)])
+    }
+
+    fn is_dead(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle) -> bool {
+        Self::flag(ctx, gt, "native.is_entity_dead", rva::IS_ENTITY_DEAD, &[Arg::Handle(h), Arg::Bool(false)])
+    }
+
+    /// Kerosene's `hide(p, h)`: invisible, no collision, frozen, invincible (and the reverse).
+    fn hide(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle, hidden: bool) {
+        let _ = Self::n(ctx, gt, "native.set_entity_visible", rva::SET_ENTITY_VISIBLE, &[Arg::Handle(h), Arg::Bool(!hidden), Arg::Bool(false)]);
+        let _ = Self::n(ctx, gt, "native.set_entity_collision", rva::SET_ENTITY_COLLISION, &[Arg::Handle(h), Arg::Bool(!hidden), Arg::Bool(!hidden), Arg::Bool(false)]);
+        let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(h), Arg::Bool(hidden)]);
+        let _ = Self::n(ctx, gt, "native.set_entity_invincible", rva::SET_ENTITY_INVINCIBLE, &[Arg::Handle(h), Arg::Bool(hidden)]);
+    }
+
+    fn place(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle, pos: [f32; 3], heading: f32) {
+        let _ = Self::n(
+            ctx,
+            gt,
+            "native.set_entity_coords_no_offset",
+            rva::SET_ENTITY_COORDS_NO_OFFSET,
+            &[Arg::Handle(h), Arg::Vec3(pos), Arg::Bool(true), Arg::Bool(true), Arg::Bool(false), Arg::F32(-1.0)],
+        );
+        let _ = Self::n(ctx, gt, "native.set_entity_heading", rva::SET_ENTITY_HEADING, &[Arg::Handle(h), Arg::F32(heading)]);
+    }
+
+    fn take_control(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle) -> bool {
+        let player = Self::n(ctx, gt, "native.player_id", rva::PLAYER_ID, &[]).map_or(0, natives::ret_i32);
+        let player = u32::try_from(player).unwrap_or(0) & 0xFF;
+        Self::flag(
+            ctx,
+            gt,
+            "native.change_player_to_ped",
+            rva::CHANGE_PLAYER_TO_PED,
+            &[Arg::U32(player), Arg::Handle(h), Arg::Bool(true), Arg::Bool(false), Arg::Bool(false)],
+        )
+    }
+
+    fn i32_of(ctx: &TickCtx<'_>, gt: &GameThread, key: &str, fallback: u64, h: ScriptHandle) -> i32 {
+        Self::n(ctx, gt, key, fallback, &[Arg::Handle(h), Arg::Bool(false)]).map_or(0, natives::ret_i32)
+    }
+
+    fn u32_of(ctx: &TickCtx<'_>, gt: &GameThread, key: &str, fallback: u64, h: ScriptHandle) -> u32 {
+        Self::n(ctx, gt, key, fallback, &[Arg::Handle(h)]).map_or(0, natives::ret_u32)
+    }
+
+    fn capture(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle) -> Carry {
+        let mut c = Carry {
+            group: Self::u32_of(ctx, gt, "native.get_ped_relationship_group_hash", rva::GET_PED_RELATIONSHIP_GROUP_HASH, h),
+            home: Self::u32_of(ctx, gt, "native.get_ped_relationship_group_default_hash", rva::GET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH, h),
+            brawl: Self::u32_of(ctx, gt, "native.get_ped_brawling_style", rva::GET_PED_BRAWLING_STYLE, h),
+            max_health: Self::i32_of(ctx, gt, "native.get_entity_max_health", rva::GET_ENTITY_MAX_HEALTH, h),
+            health: Self::i32_of(ctx, gt, "native.get_entity_health", rva::GET_ENTITY_HEALTH, h),
+            weapons: Vec::new(),
+        };
+        for w in crate::weapons::carriable_hashes() {
+            if Self::flag(ctx, gt, "native.has_ped_got_weapon", rva::HAS_PED_GOT_WEAPON, &[Arg::Handle(h), Arg::U32(w), Arg::I32(0), Arg::Bool(false)]) {
+                c.weapons.push(w);
+            }
+        }
+        c
+    }
+
+    fn apply_carry(&self, ctx: &TickCtx<'_>, gt: &GameThread, ped_ctx: &PedContext<'_>, body: &CopyHandle, h: ScriptHandle, c: &Carry) {
+        if c.group != 0 {
+            let _ = Self::n(ctx, gt, "native.set_ped_relationship_group_hash", rva::SET_PED_RELATIONSHIP_GROUP_HASH, &[Arg::Handle(h), Arg::U32(c.group)]);
+        }
+        if c.home != 0 {
+            let _ = Self::n(ctx, gt, "native.set_ped_relationship_group_default_hash", rva::SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH, &[Arg::Handle(h), Arg::U32(c.home)]);
+        }
+        if c.brawl != 0 {
+            let _ = Self::n(ctx, gt, "native.set_ped_brawling_style", rva::SET_PED_BRAWLING_STYLE, &[Arg::Handle(h), Arg::U32(c.brawl)]);
+        }
+        let _ = Self::n(ctx, gt, "native.set_ped_health_config", rva::SET_PED_HEALTH_CONFIG, &[Arg::Handle(h), Arg::U32(PLAYER_HEALTH_CONFIG)]);
+        let mut cleared = Vec::new();
+        for f in BLOCKING_FLAGS {
+            if Self::flag(ctx, gt, "native.get_ped_config_flag", rva::GET_PED_CONFIG_FLAG, &[Arg::Handle(h), Arg::I32(f), Arg::Bool(false)]) {
+                let _ = Self::n(ctx, gt, "native.set_ped_config_flag", rva::SET_PED_CONFIG_FLAG, &[Arg::Handle(h), Arg::I32(f), Arg::Bool(false)]);
+                cleared.push(f);
+            }
+        }
+        let body_max = Self::i32_of(ctx, gt, "native.get_entity_max_health", rva::GET_ENTITY_MAX_HEALTH, h);
+        let max = c.max_health.max(body_max);
+        if c.max_health > body_max {
+            let _ = Self::n(ctx, gt, "native.set_entity_max_health", rva::SET_ENTITY_MAX_HEALTH, &[Arg::Handle(h), Arg::I32(c.max_health)]);
+        }
+        // A fresh body is a fresh life: full health (a respawn), never less than the story ped had.
+        let hp = max.max(c.health);
+        if hp > 0 {
+            let _ = Self::n(
+                ctx,
+                gt,
+                "native.set_entity_health",
+                rva::SET_ENTITY_HEALTH,
+                &[Arg::Handle(h), Arg::I32(hp), Arg::NoEntity, Arg::Bool(false), Arg::Bool(false)],
+            );
+        }
+        let mut given = 0;
+        for &w in &c.weapons {
+            if !matches!(arm_ped_with_weapon(gt, ped_ctx, body.entity, body.entity_id, w), gottwoapples_game::ped::ArmResult::Failed) {
+                given += 1;
+            }
+        }
+        let fists = Self::u32_of(ctx, gt, "native.get_default_unarmed_weapon_hash", rva::GET_DEFAULT_UNARMED_WEAPON_HASH, h);
+        if fists != 0 {
+            let _ = Self::n(
+                ctx,
+                gt,
+                "native.set_current_ped_weapon",
+                rva::SET_CURRENT_PED_WEAPON,
+                &[Arg::Handle(h), Arg::U32(fists), Arg::Bool(true), Arg::I32(0), Arg::Bool(false), Arg::Bool(false), Arg::I32(0)],
+            );
+        }
+        self.log(
+            ctx,
+            format!(
+                "[character] carried over: side {:#010x}/{:#010x}, brawling {:#010x}, health {hp}/{max} (body max was {body_max}), blocking flags cleared {cleared:?}, {given}/{} weapons",
+                c.group,
+                c.home,
+                c.brawl,
+                c.weapons.len()
+            ),
+        );
+    }
+
+    /// Teleport: jump, stay frozen behind the loading card for [`TELEPORT_HOLD`], let go.
+    fn teleport_step(&self, ctx: &TickCtx<'_>, gt: &GameThread, local: ScriptHandle) {
+        let mut slot = TELEPORT.lock().unwrap_or_else(|e| e.into_inner());
+        match slot.take() {
+            None => {}
+            Some(Teleport::Wanted { pos, to }) => {
+                let in_vehicle = Self::flag(ctx, gt, "native.is_ped_in_any_vehicle", rva::IS_PED_IN_ANY_VEHICLE, &[Arg::Handle(local), Arg::Bool(false)]);
+                let (seat, vehicle) = crate::sync::world::with_world(|w| (w.local_vehicle.map(|(_, s)| s), w.local_vehicle_entity));
+                let mover = teleport_mover(in_vehicle, seat, vehicle);
+                // The vehicle module reports seat and pointer; without a script handle we can't move it.
+                let vehicle_h = match mover {
+                    TeleportMover::Vehicle(v) => get_script_handle(gt, ctx.title_base, ctx.rvas, v),
+                    _ => None,
+                };
+                let refuse = if Self::is_dead(ctx, gt, local) {
+                    Some("You can't teleport while down")
+                } else if mover == TeleportMover::Passenger {
+                    Some("You're a passenger: the driver can teleport the vehicle")
+                } else if matches!(mover, TeleportMover::Vehicle(_)) && vehicle_h.is_none() {
+                    Some("This vehicle can't be moved right now")
+                } else {
+                    None
+                };
+                if let Some(why) = refuse {
+                    self.log(ctx, format!("[teleport] to {to} not done: {why} (seat {seat:?})"));
+                    crate::toasts::push(crate::toasts::ToastKind::Warn, why, ctx.now);
+                    return;
+                }
+                let (target, at) = match vehicle_h {
+                    Some(vh) => (vh, teleport_landing_vehicle(pos)),
+                    None => (local, teleport_landing(pos)),
+                };
+                let heading = Self::coords(ctx, gt, target).map_or(0.0, |(_, h)| h);
+                let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(target), Arg::Bool(true)]);
+                Self::place(ctx, gt, target, at, heading);
+                let what = if vehicle_h.is_some() { "with the vehicle" } else { "on foot" };
+                self.log(ctx, format!("[teleport] to {to} {what} at ({:.1}, {:.1}, {:.1}); holding {TELEPORT_HOLD:?}", at[0], at[1], at[2]));
+                crate::toasts::on_teleport(&to, TELEPORT_HOLD, ctx.now);
+                *slot = Some(Teleport::Holding { until: ctx.now + TELEPORT_HOLD, frozen: target });
+            }
+            Some(Teleport::Holding { until, frozen }) if ctx.now < until => *slot = Some(Teleport::Holding { until, frozen }),
+            Some(Teleport::Holding { frozen, .. }) => {
+                let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(frozen), Arg::Bool(false)]);
+                self.log(ctx, "[teleport] released".into());
+            }
+        }
+    }
+
+    fn settled(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, local: ScriptHandle) -> bool {
+        let note = if Self::flag(ctx, gt, "native.is_screen_faded_out", rva::IS_SCREEN_FADED_OUT, &[]) {
+            Some("screen faded out")
+        } else if Self::flag(ctx, gt, "native.is_player_switch_in_progress", rva::IS_PLAYER_SWITCH_IN_PROGRESS, &[]) {
+            Some("player switch in progress")
+        } else if Self::is_dead(ctx, gt, local) {
+            Some("the player is down")
+        } else if Self::flag(ctx, gt, "native.is_ped_in_any_vehicle", rva::IS_PED_IN_ANY_VEHICLE, &[Arg::Handle(local), Arg::Bool(false)]) {
+            Some("in a vehicle (get out to change character)")
+        } else {
+            None
+        };
+        if let Some(n) = note {
+            self.settled_since = None;
+            self.wait_note(ctx, n);
+            return false;
+        }
+        let since = *self.settled_since.get_or_insert(ctx.now);
+        ctx.now.saturating_duration_since(since) >= SETTLE
+    }
+
+    fn delete_body(&self, ctx: &TickCtx<'_>, gt: &GameThread, ped_ctx: &PedContext<'_>, body: &mut CopyHandle, why: &str) {
+        self.log(ctx, format!("[character] deleting body {:#x} (model {:#018x}): {why}", body.entity, body.model_hash));
+        let _ = despawn_player_copy(gt, ped_ctx, body);
+    }
+
+    /// Story ped back in control at `at` (or where it is), visible. True when control moved.
+    fn return_to_story(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, at: Option<([f32; 3], f32)>, why: &str) -> bool {
+        let Some((_, sh)) = self.story else {
+            self.log(ctx, format!("[character] {why}: no story ped remembered, nothing to return to"));
+            return false;
+        };
+        if !Self::exists(ctx, gt, sh) {
+            self.log(ctx, format!("[character] {why}: the hidden story ped is gone (the game rebuilt it); leaving control where it is"));
+            self.story = None;
+            return false;
+        }
+        self.log(ctx, format!("[character] {why}: control back to the story ped at {at:?}"));
+        Self::hide(ctx, gt, sh, false);
+        if let Some((pos, h)) = at {
+            Self::place(ctx, gt, sh, pos, h);
+        }
+        let ok = Self::take_control(ctx, gt, sh);
+        self.log(ctx, format!("[character] change player to story ped -> {ok}"));
+        ok
+    }
+
+    /// Asks the game about a few picker models per frame (`IS_MODEL_A_PED`, full key), once the
+    /// known-good protagonist key passes (a check made while loading can't reject everything).
+    fn check_models(&mut self, ctx: &TickCtx<'_>, gt: &GameThread) {
+        let is_ped = |k: u64| Self::flag(ctx, gt, "native.is_model_a_ped", rva::IS_MODEL_A_PED, &[Arg::U64(k)]);
+        if !self.models_calibrated {
+            if !is_ped(profile::LUCIA_MODEL) {
+                return;
+            }
+            self.models_calibrated = true;
+            self.log(ctx, format!("[character] checking {} picker models with the game", crate::characters::all().len()));
+        }
+        let batch = crate::characters::unchecked(MODEL_CHECKS_PER_TICK);
+        if batch.is_empty() {
+            return;
+        }
+        for k in batch {
+            crate::characters::set_checked(k, is_ped(k));
+        }
+        let (asked, ok) = crate::characters::check_progress();
+        if asked == crate::characters::all().len() {
+            self.log(ctx, format!("[character] picker models checked: {ok} of {asked} exist in this game"));
+        }
+    }
+
+    fn tick_game(&mut self, ctx: &mut TickCtx<'_>, gt: &GameThread) {
+        let mut pools = std::mem::replace(&mut self.pools, WorldPools::new());
+        pools.refresh_frame(ctx.title_base, ctx.rvas);
+        {
+            let ped_slab = pools.peds.as_ref().map(|p| &p.slab);
+            let veh_slab = pools.vehicles.as_ref().map(|v| &v.slab);
+            let ped_ctx = PedContext::new(ctx.title_base, ctx.rvas, ped_slab, veh_slab);
+            self.tick_with(ctx, gt, &ped_ctx);
+        }
+        self.pools = pools;
+    }
+
+    fn tick_with(&mut self, ctx: &mut TickCtx<'_>, gt: &GameThread, ped_ctx: &PedContext<'_>) {
+        let now_ms = mono_ms();
+        let _ = reap_model_requests(gt, ped_ctx, &mut self.models, now_ms);
+
+        if self.in_session {
+            self.check_models(ctx, gt);
+        }
+        let Some(local) = Self::local_ptr(ctx) else { return };
+        let Some(local_h) = get_script_handle(gt, ctx.title_base, ctx.rvas, local) else { return };
+        self.teleport_step(ctx, gt, local_h);
+        let (want_model, want_outfit, want_gen) = if self.in_session { profile::desired() } else { (0, 0, 0) };
+        let local_model = read_ped_model_hash64(ped_ctx, local);
+
+        match std::mem::replace(&mut self.phase, Phase::Idle) {
+            Phase::Idle => {
+                world_exclude(None, self.story.map(|s| s.0));
+                set_status(|s| {
+                    s.body_model = 0;
+                    s.looks.clear();
+                });
+                if want_model == 0 {
+                    if self.story.is_some() && !self.in_session {
+                        self.story = None;
+                    }
+                    set_status(|s| s.state = if self.in_session { "No character chosen".into() } else { "Not in a session".into() });
+                    return;
+                }
+                if self.backoff_until.is_some_and(|t| ctx.now < t) {
+                    return;
+                }
+                if !profile::is_story_lead(local_model) {
+                    if local_model == want_model {
+                        set_status(|s| s.state = "Ready (another mod made this body)".into());
+                    }
+                    if self.foreign_noted != local_model {
+                        self.foreign_noted = local_model;
+                        self.log(
+                            ctx,
+                            format!("[character] the player is model {local_model:#018x}, not a story character and not our body: another mod made it; not touching it"),
+                        );
+                    }
+                    self.settled_since = None;
+                    return;
+                }
+                if !self.settled(ctx, gt, local_h) {
+                    return;
+                }
+                self.log(ctx, format!("[character] wearing {want_model:#018x} look {want_outfit:#010x} (story ped {local:#x}, model {local_model:#018x})"));
+                set_status(|s| s.state = "Loading model...".into());
+                self.story = Some((local, local_h));
+                self.phase = Phase::Loading { model: want_model, outfit: want_outfit, wish: want_gen, since: ctx.now };
+            }
+            Phase::Loading { model, outfit, wish, since } => {
+                if want_gen != wish {
+                    self.log(ctx, "[character] the wish changed while loading; starting again".into());
+                    return;
+                }
+                let Some((_, story_h)) = self.story else { return };
+                if local != self.story.map_or(0, |s| s.0) {
+                    self.log(ctx, "[character] control moved while loading; starting again".into());
+                    return;
+                }
+                if ctx.now.saturating_duration_since(since) > LOAD_TIMEOUT {
+                    self.log(ctx, format!("[character] model {model:#018x} did not stream in {LOAD_TIMEOUT:?}; trying again in {BACKOFF:?}"));
+                    set_status(|s| s.state = "Model did not load".into());
+                    self.backoff_until = Some(ctx.now + BACKOFF);
+                    return;
+                }
+                let Some((pos, heading)) = Self::coords(ctx, gt, story_h) else {
+                    self.phase = Phase::Loading { model, outfit, wish, since };
+                    return;
+                };
+                let opts = CopySpawnOptions {
+                    tier: PedOrderTier::Friend,
+                    ai_lock: AiLockOptions { mission_entity: true, block_non_temporary_events: false, keep_task: false, disable_ambient_anims_and_flee: false },
+                    invincibility: InvincibilityMode::None,
+                    fallback_model_hash: 0,
+                    allow_fallback_while_loading: false,
+                    initial_outfit_hash: outfit,
+                };
+                let spawn_at = [pos[0], pos[1], pos[2] + 0.5];
+                match spawn_player_copy(gt, ped_ctx, &mut self.models, model, spawn_at, heading.to_degrees(), opts, now_ms) {
+                    Ok(body) => {
+                        let Some(h) = body.script_handle.or_else(|| get_script_handle(gt, ctx.title_base, ctx.rvas, body.entity)) else {
+                            let mut body = body;
+                            self.delete_body(ctx, gt, ped_ctx, &mut body, "no script handle");
+                            self.backoff_until = Some(ctx.now + BACKOFF);
+                            return;
+                        };
+                        let carry = Self::capture(ctx, gt, story_h);
+                        let _ = Self::n(ctx, gt, "native.set_entity_visible", rva::SET_ENTITY_VISIBLE, &[Arg::Handle(h), Arg::Bool(true), Arg::Bool(false)]);
+                        let asked = Self::take_control(ctx, gt, h);
+                        self.log(
+                            ctx,
+                            format!(
+                                "[character] made body {:#x} ({model:#018x}); change player to it -> {asked}; carrying {} weapons",
+                                body.entity,
+                                carry.weapons.len()
+                            ),
+                        );
+                        set_status(|s| s.state = "Switching...".into());
+                        self.phase = Phase::Switching { body: Box::new(body), handle: h, outfit, wish, since: ctx.now, carry, from: local };
+                    }
+                    Err(SpawnError::ModelLoading(_) | SpawnError::ModelQueueFull(_)) => {
+                        self.phase = Phase::Loading { model, outfit, wish, since };
+                    }
+                    Err(e) => {
+                        self.log(ctx, format!("[character] can't make {model:#018x}: {e:?}; trying again in {BACKOFF:?}"));
+                        set_status(|s| s.state = "This model can't be made".into());
+                        self.backoff_until = Some(ctx.now + BACKOFF);
+                    }
+                }
+            }
+            Phase::Switching { mut body, handle, outfit, wish, since, carry, from } => {
+                if local == body.entity {
+                    // Control is in the body: hide the ped we came from, put the body where it was.
+                    let at = Self::coords(ctx, gt, self.story.map_or(handle, |s| s.1));
+                    let from_is_story = self.story.is_some_and(|s| s.0 == from);
+                    if from_is_story && let Some((_, sh)) = self.story {
+                        Self::hide(ctx, gt, sh, true);
+                    }
+                    if let Some((pos, h)) = at.filter(|_| from_is_story) {
+                        Self::place(ctx, gt, handle, pos, h);
+                    }
+                    self.apply_carry(ctx, gt, ped_ctx, &body, handle, &carry);
+                    let looks = gottwoapples_game::ped::looks::ped_metaped_key(ped_ctx, body.entity)
+                        .map(|k| gottwoapples_game::ped::looks::list_metaped_outfits_for_key(ped_ctx, k))
+                        .unwrap_or_default();
+                    self.log(
+                        ctx,
+                        format!("[character] now in body {:#x} model {:#018x}, {} looks for this model; story ped kept hidden", body.entity, body.model_hash, looks.len()),
+                    );
+                    set_status(|s| {
+                        s.body_model = body.model_hash;
+                        s.body_outfit = outfit;
+                        s.looks = looks;
+                        s.state = "Ready".into();
+                    });
+                    world_exclude(Some(body.entity), self.story.map(|s| s.0));
+                    self.last_follow = None;
+                    self.phase = Phase::Active { body, handle, outfit, wish, dead_since: None };
+                } else if ctx.now.saturating_duration_since(since) > SWITCH_TIMEOUT {
+                    self.log(ctx, format!("[character] control did not move into body {:#x} in {SWITCH_TIMEOUT:?}; giving up for {BACKOFF:?}", body.entity));
+                    self.delete_body(ctx, gt, ped_ctx, &mut body, "control never moved");
+                    set_status(|s| s.state = "The game refused the switch".into());
+                    self.backoff_until = Some(ctx.now + BACKOFF);
+                } else {
+                    self.phase = Phase::Switching { body, handle, outfit, wish, since, carry, from };
+                }
+            }
+            Phase::Active { mut body, handle, outfit, wish, dead_since } => {
+                // Session over or no character wanted: back to the story character.
+                if want_model == 0 {
+                    let at = Self::coords(ctx, gt, handle);
+                    if local == body.entity {
+                        let _ = self.return_to_story(ctx, gt, at, if self.in_session { "character cleared" } else { "session over" });
+                    }
+                    self.delete_body(ctx, gt, ped_ctx, &mut body, "back to the story character");
+                    self.story = None;
+                    world_exclude(None, None);
+                    return;
+                }
+                if local != body.entity {
+                    let story_ptr = self.story.map_or(0, |s| s.0);
+                    if local == story_ptr {
+                        self.log(ctx, "[character] the game moved control back to the story ped (a cutscene or its own switch); showing it, the body goes".into());
+                        if let Some((_, sh)) = self.story {
+                            Self::hide(ctx, gt, sh, false);
+                        }
+                    } else {
+                        self.log(ctx, format!("[character] control moved to ped {local:#x} (not ours, model {local_model:#018x}): another mod or the game; our body goes"));
+                    }
+                    self.delete_body(ctx, gt, ped_ctx, &mut body, "control left it");
+                    // Don't fight whatever took control (a cutscene, another mod): wait a while.
+                    self.backoff_until = Some(ctx.now + BACKOFF);
+                    world_exclude(None, self.story.map(|s| s.0));
+                    return;
+                }
+                // Death: back to the story ped, then a fresh body (respawn in place or at the spawn point).
+                if Self::is_dead(ctx, gt, handle) {
+                    let since = dead_since.unwrap_or(ctx.now);
+                    if dead_since.is_none() {
+                        self.log(ctx, format!("[character] body died; respawning in {DEATH_RETURN:?}"));
+                        set_status(|s| s.state = "Down".into());
+                    }
+                    if ctx.now.saturating_duration_since(since) < DEATH_RETURN {
+                        self.phase = Phase::Active { body, handle, outfit, wish, dead_since: Some(since) };
+                        return;
+                    }
+                    let here = Self::coords(ctx, gt, handle);
+                    // In a 1v1: back inside the arena, away from the opponent (beta.7).
+                    let duel_at = crate::duel::opponent().and_then(|opp| {
+                        let opp_pos = crate::sync::world::with_world(|w| w.player_positions.get(&opp).map(|p| p.pos));
+                        crate::duel::respawn_point(opp_pos, (now_ms % 1000.0) as f32 / 1000.0)
+                    });
+                    if let Some(p) = duel_at {
+                        self.log(ctx, format!("[duel] respawn inside the arena at ({:.1}, {:.1}, {:.1})", p[0], p[1], p[2]));
+                    }
+                    let at = duel_at
+                        .map(|p| ([p[0], p[1], p[2] + 0.3], 0.0))
+                        .or_else(|| here.and_then(|(p, _)| spawn_point_near(p)))
+                        .map(|(p, h_deg)| (p, h_deg.to_radians()))
+                        .or_else(|| here.map(|(p, h)| ([p[0], p[1], p[2] + 0.3], h)));
+                    if self.return_to_story(ctx, gt, at, "respawn") {
+                        self.delete_body(ctx, gt, ped_ctx, &mut body, "died");
+                        self.settled_since = Some(ctx.now - SETTLE); // straight into a new body
+                        world_exclude(None, self.story.map(|s| s.0));
+                    } else {
+                        self.phase = Phase::Active { body, handle, outfit, wish, dead_since: Some(since) };
+                    }
+                    return;
+                }
+                // Another model or look wished (picker): back to the story ped, then the new body.
+                if wish != want_gen && (want_model != body.model_hash || want_outfit != outfit) {
+                    if !self.settled(ctx, gt, handle) {
+                        self.phase = Phase::Active { body, handle, outfit, wish, dead_since: None };
+                        return;
+                    }
+                    let at = Self::coords(ctx, gt, handle);
+                    self.log(ctx, format!("[character] changing to {want_model:#018x} look {want_outfit:#010x}"));
+                    if self.return_to_story(ctx, gt, at, "change of character") {
+                        self.delete_body(ctx, gt, ped_ctx, &mut body, "replaced");
+                        self.settled_since = Some(ctx.now - SETTLE);
+                    } else {
+                        self.phase = Phase::Active { body, handle, outfit, wish: want_gen, dead_since: None };
+                    }
+                    return;
+                }
+                // Keep the story ped hidden under the body.
+                if self.last_follow.is_none_or(|t| ctx.now.saturating_duration_since(t) >= FOLLOW_EVERY) {
+                    self.last_follow = Some(ctx.now);
+                    if let (Some((_, sh)), Some((p, h))) = (self.story, Self::coords(ctx, gt, handle)) {
+                        if Self::exists(ctx, gt, sh) {
+                            Self::place(ctx, gt, sh, [p[0], p[1], p[2] - HIDE_DEPTH_M], h);
+                            if Self::flag(ctx, gt, "native.is_entity_visible", rva::IS_ENTITY_VISIBLE, &[Arg::Handle(sh)]) {
+                                Self::hide(ctx, gt, sh, true);
+                            }
+                        } else {
+                            self.log(ctx, "[character] the hidden story ped is gone; a respawn will wait for the game's own".into());
+                            self.story = None;
+                        }
+                    }
+                }
+                self.duel_step(ctx, gt, ped_ctx, &body, handle);
+                self.phase = Phase::Active { body, handle, outfit, wish, dead_since: None };
+            }
+        }
+    }
+
+    /// 1v1 on the worn body (beta.7): held still for 3-2-1, the duel weapons (given once per
+    /// body, endless ammo, nothing else in hand), and the arena check. Undone when the duel ends.
+    fn duel_step(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, ped_ctx: &PedContext<'_>, body: &CopyHandle, h: ScriptHandle) {
+        let Some(loadout) = crate::duel::wants_loadout() else {
+            if self.duel.frozen {
+                let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(h), Arg::Bool(false)]);
+            }
+            if self.duel.infinite {
+                let _ = Self::n(ctx, gt, "native.set_ped_infinite_ammo_all", rva::SET_PED_INFINITE_AMMO_ALL, &[Arg::Handle(h), Arg::Bool(false)]);
+                self.log(ctx, "[duel] over: endless ammo off, body free".into());
+            }
+            self.duel = DuelBody::default();
+            return;
+        };
+        let freeze = crate::duel::frozen(ctx.now);
+        if freeze != self.duel.frozen {
+            self.duel.frozen = freeze;
+            let _ = Self::n(ctx, gt, "native.freeze_entity_position", rva::FREEZE_ENTITY_POSITION, &[Arg::Handle(h), Arg::Bool(freeze)]);
+        }
+        if self.duel.armed_body != body.entity {
+            self.duel.armed_body = body.entity;
+            let mut given = 0;
+            for &w in &loadout {
+                if !matches!(arm_ped_with_weapon(gt, ped_ctx, body.entity, body.entity_id, w), gottwoapples_game::ped::ArmResult::Failed) {
+                    given += 1;
+                }
+            }
+            self.duel.infinite = Self::n(ctx, gt, "native.set_ped_infinite_ammo_all", rva::SET_PED_INFINITE_AMMO_ALL, &[Arg::Handle(h), Arg::Bool(true)]).is_some();
+            self.duel.last_check = None;
+            self.log(ctx, format!("[duel] body {:#x} armed: {given}/{} duel weapons, endless ammo {}", body.entity, loadout.len(), self.duel.infinite));
+        }
+        // Only duel weapons in hand (fists count as not one): checked twice a second.
+        if !loadout.is_empty() && self.duel.last_check.is_none_or(|t| ctx.now.saturating_duration_since(t) >= Duration::from_millis(500)) {
+            self.duel.last_check = Some(ctx.now);
+            let held = Self::u32_of(ctx, gt, "native.get_selected_ped_weapon", rva::GET_SELECTED_PED_WEAPON, h);
+            if held != 0 && !loadout.contains(&held) {
+                let _ = Self::n(
+                    ctx,
+                    gt,
+                    "native.set_current_ped_weapon",
+                    rva::SET_CURRENT_PED_WEAPON,
+                    &[Arg::Handle(h), Arg::U32(loadout[0]), Arg::Bool(true), Arg::I32(0), Arg::Bool(false), Arg::Bool(false), Arg::I32(0)],
+                );
+            }
+        }
+        // Arena: outside it (or in a vehicle) for 10 s loses the duel.
+        let pos = Self::coords(ctx, gt, h).map(|(p, _)| p);
+        let in_vehicle = Self::flag(ctx, gt, "native.is_ped_in_any_vehicle", rva::IS_PED_IN_ANY_VEHICLE, &[Arg::Handle(h), Arg::Bool(false)]);
+        if let Some(p) = pos
+            && let Some(crate::duel::Arena::Lost(cmd)) = crate::duel::tick_local(p, true, in_vehicle, ctx.now)
+        {
+            self.log(ctx, "[duel] out of the arena too long: forfeiting".into());
+            let _ = ctx.outbound.send_reliable_event(gottwoapples_mp_proto::EventPayload::Chat { text: cmd.to_owned() });
+        }
+    }
+}
+
+/// Monotonic ms for the model book (same clock for every call).
+fn mono_ms() -> f64 {
+    use std::sync::OnceLock;
+    static T0: OnceLock<Instant> = OnceLock::new();
+    T0.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// Tells Empty World never to touch our body or the hidden story ped.
+fn world_exclude(body: Option<u64>, story: Option<u64>) {
+    crate::sync::world::with_world(|w| {
+        w.local_character_peds.clear();
+        w.local_character_peds.extend(body.into_iter().chain(story).filter(|&p| p != 0));
+    });
+}
+
+impl SyncModule for CharacterModule {
+    fn name(&self) -> &'static str {
+        "character"
+    }
+
+    fn attach_logger(&mut self, logger: LogHandle) {
+        self.logger = Some(logger);
+    }
+
+    fn on_session_start(&mut self, _info: &SessionStartInfo) {
+        self.in_session = true;
+        self.backoff_until = None;
+        self.settled_since = None;
+        self.last_wait_note.clear();
+        self.foreign_noted = 0;
+    }
+
+    fn on_session_end(&mut self, _reason: &str) {
+        self.in_session = false;
+        profile::cancel_preview();
+    }
+
+    fn on_tick(&mut self, ctx: &mut TickCtx<'_>) {
+        let Some(gt) = ctx.game else { return };
+        if ctx.title_base == 0 || !ctx.rvas.loaded {
+            return;
+        }
+        // After the session only an active body needs work (the way back).
+        if !self.in_session && matches!(self.phase, Phase::Idle) {
+            return;
+        }
+        // SAFETY: TickCtx.game is the main-thread proof token; copied out to end the borrow.
+        let gt: &GameThread = unsafe { &*(gt as *const GameThread) };
+        self.tick_game(ctx, gt);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teleport_moves_the_driver_with_the_car_and_never_a_passenger() {
+        assert_eq!(teleport_mover(false, None, 0), TeleportMover::OnFoot);
+        assert_eq!(teleport_mover(true, Some(0), 0x7000_0000), TeleportMover::Vehicle(0x7000_0000));
+        assert_eq!(teleport_mover(true, Some(2), 0x7000_0000), TeleportMover::Passenger);
+        // In a vehicle the vehicle module hasn't seen yet: don't guess.
+        assert_eq!(teleport_mover(true, None, 0), TeleportMover::Passenger);
+        assert_eq!(teleport_mover(true, Some(0), 0), TeleportMover::Passenger);
+        let (p, v) = (teleport_landing([0.0; 3]), teleport_landing_vehicle([0.0; 3]));
+        assert!(v[0].hypot(v[1]) > p[0].hypot(p[1]) + 2.0, "a car lands further out");
+    }
+
+    #[test]
+    fn idle_module_does_nothing_headless() {
+        let mut m = CharacterModule::new(None);
+        m.in_session = true;
+        m.on_session_end("test");
+        assert!(!m.in_session);
+        assert!(matches!(m.phase, Phase::Idle));
+    }
+
+    #[test]
+    fn nearest_spawn_point_wins() {
+        let pts = [([0.0, 0.0, 0.0], 0.0), ([100.0, 0.0, 0.0], 90.0), ([40.0, 40.0, 0.0], 180.0)];
+        assert_eq!(nearest_point(&pts, [90.0, 5.0, 0.0]).unwrap().1, 90.0);
+        assert_eq!(nearest_point(&pts, [35.0, 30.0, 2.0]).unwrap().1, 180.0);
+        assert_eq!(nearest_point(&[], [0.0; 3]), None);
+    }
+
+    #[test]
+    fn blocking_flags_and_config_are_the_studied_ones() {
+        assert_eq!(BLOCKING_FLAGS, [25, 131, 197, 724]);
+        assert_eq!(PLAYER_HEALTH_CONFIG, gottwoapples_game::ped::pose::joaat_lower_const(b"health_sp_player"));
+    }
+}

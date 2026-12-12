@@ -1,0 +1,22 @@
+[workspace]
+members = [
+    "crates/gottwoapples-game",
+    "crates/gottwoapples-hookhub",
+    "crates/gottwoapples-mp-proto",
+    "crates/gottwoapples-mp-ui",
+    "master",
+    "mp",
+    "mp-server",
+]
+default-members = [
+    "crates/gottwoapples-mp-proto",
+    "mp",
+    "mp-server",
+    "master",
+]
+resolver = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3

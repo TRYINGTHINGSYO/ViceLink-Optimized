@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Calls script native *handlers* the way the script VM does (beta.5, character bodies).
+//!
+//! Every 1.0.2.1 handler read so far (`SET_ENTITY_VISIBLE` 0x03C14F80, `PLAYER_PED_ID`
+//! 0x04504480, `GET_ENTITY_COORDS` 0x03C09D00, `NETWORK_RESURRECT_LOCAL_PLAYER` 0x04C15360,
+//! `_CHANGE_PLAYER_TO_PED` 0x044FCEA0, `SET_PLAYER_MODEL` 0x044FCDC0) has the same shape:
+//!
+//! ```text
+//! cmp dword [rcx+0x10], 0 ; js -> registration path (argc < 0 writes the native hash)
+//! lock  [namespace mutex] (0x4B40)
+//! rax = [rcx]             ; args: 8-byte slots, a handle or a vector takes two (16 bytes)
+//! ... inner call ...
+//! [[rcx+8]] = result      ; up to 16 bytes (a handle or a vector)
+//! unlock (0x4D9DAB0)
+//! ```
+//!
+//! So a handler is called with a small context `{ args, ret, argc }` and takes the same lock
+//! scripts take. Only call on the game thread (`&GameThread`), only with handles of live
+//! entities. Returns `None` when the table has no address for the handler.
+
+use crate::entity::{GameThread, ScriptHandle};
+
+/// One native argument. Handles and vectors fill two 8-byte slots, like the VM's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Arg {
+    Handle(ScriptHandle),
+    /// "No entity" (two zero slots), e.g. `SET_ENTITY_HEALTH`'s damage source.
+    NoEntity,
+    Vec3([f32; 3]),
+    I32(i32),
+    U32(u32),
+    F32(f32),
+    Bool(bool),
+    U64(u64),
+}
+
+/// Upper bound of argument slots any native used here needs.
+pub const MAX_SLOTS: usize = 16;
+
+/// Packs `args` into the VM's slot layout. `None` when they need more than [`MAX_SLOTS`].
+pub fn pack_args(args: &[Arg]) -> Option<([u64; MAX_SLOTS], usize)> {
+    let mut slots = [0u64; MAX_SLOTS];
+    let mut n = 0usize;
+    for a in args {
+        let need = match a {
+            Arg::Handle(_) | Arg::NoEntity | Arg::Vec3(_) => 2,
+            _ => 1,
+        };
+        if n + need > MAX_SLOTS {
+            return None;
+        }
+        match *a {
+            Arg::Handle(h) => {
+                slots[n] = h.0[0];
+                slots[n + 1] = h.0[1];
+            }
+            Arg::NoEntity => {}
+            Arg::Vec3([x, y, z]) => {
+                slots[n] = u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32);
+                slots[n + 1] = u64::from(z.to_bits());
+            }
+            Arg::I32(v) => slots[n] = v as i64 as u64,
+            Arg::U32(v) => slots[n] = u64::from(v),
+            Arg::F32(v) => slots[n] = u64::from(v.to_bits()),
+            Arg::Bool(v) => slots[n] = u64::from(v),
+            Arg::U64(v) => slots[n] = v,
+        }
+        n += need;
+    }
+    Some((slots, n))
+}
+
+#[repr(C, align(16))]
+struct Slots([u64; MAX_SLOTS]);
+
+#[repr(C, align(16))]
+struct Ret([u64; 2]);
+
+/// The VM's call context: args at +0, result at +8, argc at +0x10. Zero padding after it in
+/// case a handler reads further (none of the ones read does).
+#[repr(C)]
+struct CallCtx {
+    args: *mut u64,
+    ret: *mut u64,
+    argc: i32,
+    _pad: [u32; 31],
+}
+
+/// Calls the handler at `title_base + handler_rva` with `args`; returns the 16 result bytes.
+pub fn call(_gt: &GameThread, title_base: u64, handler_rva: u64, args: &[Arg]) -> Option<[u64; 2]> {
+    if title_base == 0 || handler_rva == 0 {
+        return None;
+    }
+    for a in args {
+        if let Arg::Handle(h) = a
+            && (!h.is_valid() || h.has_unsettled_guid_lane())
+        {
+            return None;
+        }
+    }
+    let (packed, n) = pack_args(args)?;
+    let mut slots = Slots(packed);
+    let mut ret = Ret([0; 2]);
+    let mut ctx = CallCtx {
+        args: slots.0.as_mut_ptr(),
+        ret: ret.0.as_mut_ptr(),
+        argc: n as i32,
+        _pad: [0; 31],
+    };
+    // SAFETY: handler shape verified (module doc); game thread; handles checked above.
+    let f: extern "system" fn(*mut CallCtx) = unsafe { core::mem::transmute((title_base + handler_rva) as usize) };
+    f(&mut ctx);
+    Some(ret.0)
+}
+
+/// Result helpers.
+pub fn ret_bool(r: [u64; 2]) -> bool {
+    (r[0] & 0xFFFF_FFFF) != 0
+}
+pub fn ret_i32(r: [u64; 2]) -> i32 {
+    r[0] as u32 as i32
+}
+pub fn ret_u32(r: [u64; 2]) -> u32 {
+    r[0] as u32
+}
+pub fn ret_handle(r: [u64; 2]) -> ScriptHandle {
+    ScriptHandle(r)
+}
+pub fn ret_vec3(r: [u64; 2]) -> [f32; 3] {
+    [f32::from_bits(r[0] as u32), f32::from_bits((r[0] >> 32) as u32), f32::from_bits(r[1] as u32)]
+}
+
+/// Handler RVAs (1.0.2.1, VISE natives profile). Overridable in `rvas.json` under `native.<name>`.
+pub mod rva {
+    pub const CHANGE_PLAYER_TO_PED: u64 = 0x044F_CEA0;
+    pub const PLAYER_PED_ID: u64 = 0x0450_4480;
+    pub const PLAYER_ID: u64 = 0x022D_3120;
+    pub const SET_ENTITY_VISIBLE: u64 = 0x03C1_4F80;
+    pub const IS_ENTITY_VISIBLE: u64 = 0x03C0_E7D0;
+    pub const SET_ENTITY_COLLISION: u64 = 0x03C1_34D0;
+    pub const FREEZE_ENTITY_POSITION: u64 = 0x03C0_8A00;
+    pub const SET_ENTITY_INVINCIBLE: u64 = 0x03C1_4370;
+    pub const SET_ENTITY_COORDS_NO_OFFSET: u64 = 0x03C1_36D0;
+    pub const GET_ENTITY_COORDS: u64 = 0x03C0_9D00;
+    pub const GET_ENTITY_HEADING: u64 = 0x03C0_9ED0;
+    pub const SET_ENTITY_HEADING: u64 = 0x03C1_3B80;
+    pub const IS_ENTITY_DEAD: u64 = 0x03C0_DDB0;
+    pub const DOES_ENTITY_EXIST: u64 = 0x03C0_7510;
+    pub const DELETE_ENTITY: u64 = 0x03C0_6FF0;
+    pub const SET_ENTITY_AS_MISSION_ENTITY: u64 = 0x03C1_2F00;
+    pub const GET_ENTITY_HEALTH: u64 = 0x03C0_9F50;
+    pub const SET_ENTITY_HEALTH: u64 = 0x03C1_3BE0;
+    pub const GET_ENTITY_MAX_HEALTH: u64 = 0x03C0_A3E0;
+    pub const SET_ENTITY_MAX_HEALTH: u64 = 0x03C1_4790;
+    pub const GET_PED_RELATIONSHIP_GROUP_HASH: u64 = 0x04BC_D6A0;
+    pub const SET_PED_RELATIONSHIP_GROUP_HASH: u64 = 0x04BD_A5D0;
+    pub const GET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH: u64 = 0x04BC_D640;
+    pub const SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH: u64 = 0x04BD_A570;
+    pub const GET_PED_BRAWLING_STYLE: u64 = 0x04BC_C070;
+    pub const SET_PED_BRAWLING_STYLE: u64 = 0x04BD_7E70;
+    pub const SET_PED_HEALTH_CONFIG: u64 = 0x04BD_9160;
+    pub const GET_PED_CONFIG_FLAG: u64 = 0x04BC_C150;
+    pub const SET_PED_CONFIG_FLAG: u64 = 0x04BD_8670;
+    pub const HAS_PED_GOT_WEAPON: u64 = 0x04A8_81D0;
+    pub const GET_DEFAULT_UNARMED_WEAPON_HASH: u64 = 0x04A8_2C80;
+    pub const SET_CURRENT_PED_WEAPON: u64 = 0x04A8_ECA0;
+    /// `(ped, bool)`: every weapon of the ped never runs out (duels, beta.7).
+    pub const SET_PED_INFINITE_AMMO_ALL: u64 = 0x04A9_0BD0;
+    /// `(ped) -> weapon hash` in hand.
+    pub const GET_SELECTED_PED_WEAPON: u64 = 0x04A8_5C40;
+    pub const IS_SCREEN_FADED_OUT: u64 = 0x03CD_4910;
+    pub const IS_PLAYER_SWITCH_IN_PROGRESS: u64 = 0x0445_FE00;
+    pub const IS_PED_IN_ANY_VEHICLE: u64 = 0x04BF_5E90;
+    pub const IS_MODEL_A_PED: u64 = 0x0446_04E0;
+    pub const NETWORK_RESURRECT_LOCAL_PLAYER: u64 = 0x04C1_5360;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handles_and_vectors_take_two_slots() {
+        let h = ScriptHandle([0x1111, 0x2222]);
+        let (s, n) = pack_args(&[Arg::I32(-1), Arg::Handle(h), Arg::Vec3([1.0, 2.0, 3.0]), Arg::Bool(true)]).unwrap();
+        assert_eq!(n, 6);
+        assert_eq!(s[0], u64::MAX, "i32 -1 is sign-extended like the VM's");
+        assert_eq!((s[1], s[2]), (0x1111, 0x2222));
+        assert_eq!(s[3], u64::from(1.0f32.to_bits()) | (u64::from(2.0f32.to_bits()) << 32));
+        assert_eq!(s[4], u64::from(3.0f32.to_bits()));
+        assert_eq!(s[5], 1);
+    }
+
+    #[test]
+    fn resurrect_layout_matches_the_handler() {
+        // NETWORK_RESURRECT_LOCAL_PLAYER reads vec @0, f32 @0x10, i32 @0x18, vec @0x28, bool @0x38.
+        let (s, n) = pack_args(&[
+            Arg::Vec3([5.0, 6.0, 7.0]),
+            Arg::F32(1.5),
+            Arg::I32(0),
+            Arg::I32(0),
+            Arg::Vec3([0.0; 3]),
+            Arg::Bool(false),
+        ])
+        .unwrap();
+        assert_eq!(n, 8);
+        assert_eq!(s[2], u64::from(1.5f32.to_bits()), "heading at +0x10");
+        assert_eq!(s[7], 0, "bool at +0x38");
+    }
+
+    #[test]
+    fn too_many_slots_is_refused() {
+        let many = [Arg::Vec3([0.0; 3]); 9];
+        assert!(pack_args(&many).is_none());
+    }
+
+    #[test]
+    fn vector_result_unpacks() {
+        let r = [u64::from(1.0f32.to_bits()) | (u64::from(2.0f32.to_bits()) << 32), u64::from(3.0f32.to_bits())];
+        assert_eq!(ret_vec3(r), [1.0, 2.0, 3.0]);
+    }
+}

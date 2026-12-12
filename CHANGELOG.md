@@ -1,0 +1,265 @@
+# Changelog
+
+All notable updates to **Vice Link** (formerly GotTwoApples MP): the multiplayer mod `ViceLink.dll`, the server `vicelink-server`, and the server list `vicelink-master`.
+
+---
+
+## 1.0.2-beta.7 (Vice Link, test build) — 2026-12-12
+
+### New name: Vice Link
+- The mod's new name and look. Its banner is at the top of every menu page and of the README (`docs/brand/vice-link-banner.png`), and is drawn by code: `make_banner.py`.
+- The menu uses the banner's colors: night purple, a pink selection bar and cyan accents.
+- Names shown to players and server owners changed:
+  - the menu, `mp.ini`, the server name, its messages and `server.ini`;
+  - the UPnP entry.
+- **The files are renamed too:**
+  - `ViceLink.dll` with its folder `ViceLink\`;
+  - `vicelink-server.exe` and `vicelink-master.exe`.
+- **Updating from GotTwoApples MP:**
+  - On first start, Vice Link copies your `mp.ini`, friends, character and `cloudflared.exe` from the old `GotTwoApplesMP\` folder. It never overwrites, and it leaves the logs behind.
+  - It also renames an old `GotTwoApplesMP.dll` to `.disabled`.
+  - If both DLLs were loaded in the same session, Vice Link stays off until the next start, so the two never fight over the game. Delete the old DLL first and this never happens.
+- Server owners: `server.ini` and `bans.txt` keep working as they are.
+
+### 1v1 duels
+- **Challenge:** aim at a player and press **G** (`interact_key`) to open their page, then pick "Challenge to 1v1". Or type `/duel <player>` (also `/1v1`). Aiming picks the player under the crosshair, never just the nearest one, so a crowd is no problem.
+- **Invite card:** it plays a chime and shows a 20 s bar. Press **Y** to accept or **X** to decline (`duel_accept_key`, `duel_decline_key`), or type `/accept` or `/deny`. N stays voice.
+- **Start:**
+  - If the two of you are far apart, the invited player is brought to the challenger.
+  - Both are held still for a 3-2-1-FIGHT countdown in big neon block letters.
+  - Both get the same weapons with endless ammo (`duel_loadout` in `server.ini`; default Girardi ES9, Wortham W-10, Duke 556, Girardi AZ1200). Other weapons can't be taken out.
+- **Rules:**
+  - Duelists hurt only each other, even with PvP off, and nobody else can hurt them. The server checks this too.
+  - The first to `duel_first_to` kills wins (default 10).
+  - The arena is a circle of `duel_arena_m` (default 60 m). 10 s outside it or in a vehicle loses the duel.
+  - After a death you come back inside the arena, away from your opponent, on ground someone stood on.
+- **On screen:**
+  - A score bar with both names, both scores and one light per kill.
+  - At the end, a VICTORY or DEFEAT card with the score.
+  - Everyone else gets a chat line with the result.
+- `/forfeit` gives up. Leaving the server loses the duel.
+- **Needs an MP character** (Profile). Jason and Lucia respawn through the game's hospital, which would end the duel.
+- **Compatibility:** a new capability bit (`DUEL`). Old mods never get an invite, and old servers simply have no duels.
+
+### Teleport in a vehicle
+- **Driver:** the vehicle is teleported with you and everyone in it. It lands 5 m from the other player and is held for 2 s while the area loads.
+- **Passenger:** a message says the driver can teleport the vehicle. Moving a car another player drives would fight the sync.
+
+## 1.0.2-beta.6 (modified version, test build, stages B–F) — 2026-12-12
+
+Old mods and servers keep working: every new feature has its own capability bit (`SERVER_EXTRAS`, `VOICE`), so an older side never sees it.
+
+### Chat and admins (server)
+- **Commands:**
+  - `/w <player> <text>` (whisper) and `/r` (reply)
+  - `/me`
+  - `/l` (nearby chat, `nearby_chat_m`, default 40 m)
+  - `/players`
+  - `/help`
+- **Admins:**
+  - `/login <password>` (`admin_password` in `server.ini`; three wrong tries means a kick)
+  - `/kick`, `/ban`, `/unban` (`bans.txt`, by name and IP), `/announce`
+- **Spawn points:** `spawn_points` in `server.ini`. You come back at the one nearest to where you died.
+- **Fix:** coming back after a death now restores health. `SET_ENTITY_HEALTH` was refused because its "no source" argument was 0 (`Arg::NoEntity`).
+
+### On screen
+- **Notifications** in the top right: joins, leaves, kills, friends, whispers.
+- **Death screen:** who killed you, with which weapon, and a countdown ring.
+- **Scoreboard:** hold `~` (`scoreboard_key`).
+
+### Teleport to a player (new)
+- **How to start one:** Players → a player → **Teleport to Player**, or `/tp <player>`.
+- **Server rule:** `teleport = off | ask | on` (default `ask`). With `ask`, the other player answers `/accept` or `/deny` within 30 s. Admins never need to ask.
+- **What happens:** a blue loading card shows, and you are held still for 2 s while the area loads, then let go. It is refused while you are in a vehicle or down.
+
+### Light World (new, default on)
+- With Empty World on, **Keep Shops, Gangs & Parked Cars** (`light_world`) removes only:
+  - moving traffic with its drivers;
+  - new pedestrians walking the streets.
+- **What stays:** shop and scenario people (gang spots are scenario places), parked cars, and the game's map icons.
+- **Addresses checked in the game executable:**
+  - wandering density is `0x06DD5888`, written by `_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME`;
+  - scenario density is `0x06DD588C`, which we leave alone.
+
+### Proximity voice (new)
+- **How to talk:** hold `N` (`voice_key`). Or turn **Open Mic** on, and then one press turns the mic on and the next turns it off (`voice_mode = hold | toggle`).
+- **Range:** you hear players within `voice_range_m` (server, default 60 m). The volume falls off with distance.
+- **Sound:** 16 kHz IMA ADPCM, about 66 kbit/s while talking and nothing while silent.
+- **Microphone:** it opens only while you talk, so Windows' mic mark shows only then.
+- **On screen:** "Talking" and "X is talking" indicators.
+- **Settings:** `voice`, `voice_key`, `voice_mode`, `voice_volume`.
+
+### Accounts and the server list on Cloudflare (new, `cloud/`)
+- **One Worker with D1:**
+  - The same server-list API as `master/`.
+  - Fluxer sign-in.
+  - One-use join tickets.
+  - A small profile per player.
+- **Setup:** see `cloud/README.md`. You create the Cloudflare account and the Fluxer app, and you keep the secrets.
+- **In the mod:** an **Account** page in the menu, with "Sign in with Fluxer" (opens your browser). The token is kept in `account.dat`.
+- **In the server:** a signed-in player shows as verified in `/players`. `accounts_url` in `server.ini` sets where accounts are checked.
+- **Dedicated server:** it can now reach an `https://` server list (through WinHTTP).
+
+### Not done in this build
+- Zones and shared NPCs ("bubble" sync).
+- Stereo panning of voices.
+- Stats written to the online profile.
+
+## 1.0.2-beta.5 (modified version, test build, stage A) — 2026-12-12
+
+### Your MP character (new)
+- **Profile:** `GotTwoApplesMP\player_profile.ini` keeps your character (model and look) and up to 5 saved characters. Jason and Lucia are refused in the file, the menu and the code.
+- **Picker on first connect:** connected without a character, the menu opens on **Choose Character** (6 categories, 1,400 people from Kerosene's list; each model is checked with the game first, so only models that exist are shown). Pick to try someone on (once per 2.5 s), **Confirm** to keep them. Closing the menu without a character opens it again.
+- **Profile page** (main menu): your character, its status, its looks (Look 1..N, read from the game's outfit store), saved characters, and **Delete My Profile** (asks first).
+- **How it works:** a body of your character is made where you stand, control moves into it (`_CHANGE_PLAYER_TO_PED`), and Jason/Lucia stay hidden 25 m under you (invisible, no collision, frozen, invincible): they are never deleted, so the story keeps working. Side, brawling style, the player health config, health and every weapon you carry go with you; four flags that block fighting are cleared.
+- **After death:** 2.5 s after your body dies you come back as the same character, where you fell (no hospital). Leaving the session gives Jason/Lucia back where you stand.
+- Your body and the hidden story character are excluded from Empty World.
+- Everything is logged as `[character]` and `[profile]` in the mod log.
+- If another mod (Kerosene "Become") puts you in a body, this one leaves it alone and says so in the log.
+
+### Server
+- `require_character = true` in `server.ini` (default false): a player still Jason or Lucia 2 minutes after joining is kicked with "Choose a character (Profile) to play on this server".
+
+### Not done yet in this build
+- Stages B to E (spawn points and death screen, scoreboard key, chat commands, notifications, vehicle doors/lights sync, server and accounts on Cloudflare, voice chat).
+- Turning `require_character` on from the Host Settings page (server.ini only for now).
+
+## 1.0.2-beta.4 (modified version, test build) — 2026-12-12
+
+From the beta.3 test logs, the game files (SparkIV) and the game executable.
+
+### PvP and weapons
+- **Every weapon the game has:** a table of 218 weapon hashes read from the game's weaponinfo files gives each hash its class and name. Only guns mark a shot (knives, bats and throwables no longer fire phantom bullets).
+- **Shots are sent again:** the shooting flag reached the wire state, so copies fire with sound.
+- **Fair damage:** a hit is scaled to the victim's own health bar and capped at 40% of it (a takedown no longer removes the whole bar). A respawned copy starts a new health baseline.
+- **Weapon check:** every 3 s each copy's real weapon is read back and fixed when it differs.
+- **Kill feed:** "A killed B [icon Girardi ES9]", and "B died" when nobody gets the kill.
+
+### World (`mp.ini` `[sync]`)
+- `police = false` (default): max wanted level 0, no random cops, any wanted level cleared. Restored when the session ends.
+- `random_events = false` (default): the 25 random street-event scripts (muggings, frisks, carjackings ...) are asked to exit when they start. Shops, banks and the story controller are never touched.
+- `enter_vehicle_anim = true` (default): a copy within 6 m of the car walks to it and gets in with the game's own animation; after 3 s it is seated anyway.
+
+### Players
+- Late joiners get everyone's health bar at once (it was only sent on change).
+- Friends: duplicates merge, adding a friend says whether they are online, friends' map blips use the companion style.
+- Parked cars keep sending their state, so late joiners see them with the right look.
+- Clothes no longer drift on armed copies (arm release off).
+- Smoothness: a copy just past the snap distance gets 0.4 s to catch up before it is teleported.
+
+### HUD
+- Nameplates: a health bar under the name (PvP), friends' names in green.
+- Ping bars before the corner text; chat names in colors.
+- Color icons: the overlay renderer has a second RGBA texture. Weapon class icons come from `GotTwoApplesMP\icons.rgba` (built from your own game files, not included in the source).
+
+### Not done in this build
+- Getting the same character back after death: the game switches the character through an asynchronous script task (`_CHANGE_PLAYER_PERSCHAR_ASYNC`), which is not safe to call from outside the scripts yet.
+- A Tab scoreboard: Tab is the game's weapon wheel; the Scoreboard page in the menu stays.
+
+## 1.0.2-beta.3 (modified version, test build) — 2026-12-12
+
+Fixes from the beta.2 two-player test logs.
+
+### PvP
+- **Shots were never detected** (no `local firing` line in either log), so copies never fired (no gun sound) and no hit was ever sent. Shooting is now read three ways: the shooting component, the `IS_PED_SHOOTING` leaf the upstream mod uses, and the attack input (left mouse / right trigger) while aiming a weapon.
+- **Punches count:** a copy hurt while we punch is credited to us when it is within 3.5 m.
+- **Copies no longer fall on their own** under PvP (ragdoll off; the victim's own fall still shows through the synced pose).
+- **No respawn loop:** a copy that dies on our side is respawned at most every 1.5 s (the log showed up to 10 respawns per second).
+
+### Weapons
+- While a player holds a weapon, their copy's arms follow the copy's own weapon-holding animation, so the gun sits in the hand instead of floating; the rest of the body stays synced. Experimental.
+
+### Smoothness
+- Received-state buffer 32 -> 64 states, pose buffer 16 -> 32, max playback delay 300 -> 400 ms: tunnel stalls delivered 50+ states in one burst and overflowed it.
+
+### Logging
+- `[local]` / `[remote]`: every change of state, flags, weapon and vehicle seat.
+- `[combat]`: each copy health drop that was not credited, with the reason; attack start shows shooting, attack button and aiming.
+- `[smooth]` shows the buffer delay; `[story]` shows the real state byte and up to 200 lines per scan.
+- Log file limit 8 MiB -> 1 GiB, log queue 512 -> 8192 lines.
+
+## 1.0.2-beta.2 (modified version, test build) — 2026-12-12
+
+### Fixes for "no damage" and "no weapons"
+- **Copies were spawned fully damage-proof.** Under host PvP they now have no immunity at all (bullets, fire, falls, explosions) and can be attacked by friendly peds (config flag 464). With PvP off they stay protected as before.
+- **Weapon sync:** each copy is given and holds the weapon its player holds, through `CWeaponInventory::AddWeapon` with a fallback and an equip step (never `GIVE_WEAPON_TO_PED`, which crashes). Weapons are retried every 250 ms and the result is logged.
+- Explosive kills are credited for 5 s; there are 5 s of spawn protection after a revive.
+
+### New
+- **Host Settings** entry in the main menu, greyed out unless you host or are not connected: PvP, time of day, next weather, freeze time, password, empty world, public, tunnel, max players, port.
+- **Server password** (`[server] password`); joiners type it on the Join page (`[mp] join_password`). Old servers and clients are unaffected while no password is set.
+- **Health in nameplates** (`name  NN%`) while PvP is on (`Health` event, tag 17, cap `HEALTH`).
+- **Scoreboard** page sorted by kills.
+- **Friend codes** without accounts: each install gets a random id; your code is `Name#1234` (Friends page). Add a friend by code or from the Players page. Friends get `*` in Players and the Server Browser, where their servers are listed first. `FriendId` event (tag 18, cap `FRIENDS`); the server replays ids to late joiners.
+- **Quick messages** on the Chat page.
+
+### Logging
+- `[story]`: the script threads running at start, then each one that starts or ends (to find story phone calls and events).
+- Grouped map-marker summary on entering a session (category, owning script, count, hidden).
+- `[seat]`: each change in how a copy is placed in a car, with the reason (not found, not spawned yet, seat taken, ...).
+- `[smooth]`: every 30 s per player: updates per second, longest gap, stutters, copy position error, teleports.
+- `[weapons]`, `[combat]` and `[world_env]` lines for weapon changes, firing, PvP changes, copy immunity.
+
+## 1.0.2-beta.1 (modified version, test build) — 2026-12-12
+
+### New: shooting sync and PvP (`mp`, `mp-server`, `mp-proto`)
+- **Shots are mirrored:** while a remote player fires (wire `SHOOTING` flag), their copy fires visual/audio bullets with `damage = 0`. Automatic fire is approximated at 10 rounds/s.
+- **Host PvP switch:** `Settings -> PvP (host: players can kill each other)` / `[server] pvp = false` in `mp.ini` (off by default). The host sends it in the `World` event (`wflag::PVP`).
+- **Victim-authoritative damage:** the shooter reports health its bullets took from a copy (`EventPayload::PlayerHit`, tag 16, cap `PVP`); the victim applies it to its own ped and announces its death with the killer (`Death { killer_id }`). The copy is healed back so it only mirrors the victim.
+- **Server enforcement:** hits are dropped while PvP is off, can only target another connected player, and are delivered only to the victim. A `Death` killer is cleared when PvP is off.
+- **Kill counter:** `K x / D y` against each player on the Players page, a 4 s on-screen notice, and a kill feed in chat.
+- With PvP off nothing changes in how players and copies behave, apart from mirrored bullets.
+
+### Logging (`mp`)
+- Panics anywhere in the mod are now written to `GotTwoApplesMP.log` with thread, file:line and backtrace.
+- The log is moved to `GotTwoApplesMP.old.log` at startup once it exceeds 8 MiB (1 GiB since 1.0.2-beta.3).
+- Lines dropped because the log queue was full are reported.
+- Full `mp.ini` snapshot at startup; `[combat]` lines for hits, damage, deaths, a capability check, and 30 s totals.
+
+
+### Security (`mp-server`)
+- **Session tokens are now unpredictable:** generated from OS-seeded randomness instead of a near-constant seed.
+- **`Bye` only from the player's own address:** a known token from another address can no longer disconnect a player.
+- **Server-side vehicle ownership:** `VehicleState` is relayed only from the current driver; a takeover is accepted after the driver has been silent for 300 ms (below the client's 350 ms), and new ids must carry the sender's own prefix or that of a player who has left.
+
+### Fixes
+- `gottwoapples-hookhub`: `patch_iat_slot` is now `unsafe fn` (clippy `not_unsafe_ptr_arg_deref` error).
+- `mp/README.md`: build instructions point at the repository root.
+
+---
+
+## MP v2 (`mp-v2-seperate`) — 2026-12-11
+
+### What's New
+
+#### Revamped F11 UI & Server Browser (`crates/gottwoapples-mp-ui`, `mp`)
+- **Modern F11 Interface:** Clean dark translucent panels, uppercase headers with breadcrumb subtitles, inverted high-contrast selection bars with crisp unshadowed dark text, hairline row dividers, and context-aware footer key hints.
+- **Tabular Server Browser:** Dedicated `NAME`, `PLAYERS`, and `PING` / transport columns with two-line rows showing host name, **Cloudflare Tunnel** / **Direct** badge, region, `FULL` status, version mismatch tags, 4-bar signal indicator, and a right-side join indicator.
+- **Auto-Close on Join:** Selecting a server from the Server Browser automatically closes the F11 menu for a fluid transition into the session.
+- **Customizable On-Screen Placement:** Added **Menu Position** (`Top-Left`, `Top-Center`, `Top-Right`, `Left`, `Center`, `Right`, `Bottom-Left`, `Bottom-Center`, `Bottom-Right`) and **Menu X / Y Offset** (`-40%` to `+40%` in `5%` steps, defaulting to **Left / -25%**), persisted in `mp.ini`. Chat overlay automatically repositions so right-anchored or centered menus never clip chat off-screen.
+- **Expanded Renderer Capacity:** Increased `MAX_QUADS` from `512` to `2048` (`256 KiB` persistently mapped upload ring) while keeping a single `DrawInstanced` D3D12 pass with zero work when idle.
+
+#### Networking, Hosting & Server List (`mp`, `mp-server`, `master`)
+- **Standalone MP Mod (`GotTwoApplesMP.dll`):** Runs independently from `mods\` with the v3 session protocol (`UDP` + bundled **Cloudflare Tunnel** `wss://` relay via `cloudflared.exe`, enabled by default to hide host IPs).
+- **Public Server Browser & Master Service (`master`, `mp-server`):** Heartbeat registration and `/v1/servers` public listing support (`servers.hykits.club`), with Docker / Caddy deployment support for 24/7 dedicated `gottwoapples-mp-server` instances.
+
+#### Gameplay, Player, Vehicle & World Sync (`mp/src/sync`, `crates/gottwoapples-game`)
+- **Player Sync:** 30 Hz state sync with 100 ms interpolation, standing jump & climb/vault animations, live player model & additive outfit sync (fixing invisible remote copies), and passenger/seat resolution.
+- **Vehicle Sync:** Network IDs, driver takeover, projective velocity blending, 3D aircraft sync, headlights, high beams, brake lights, indicators, doors (including post-exit door shut), siren/horn/engine, and vehicle radio station/track sync.
+- **World & Session Protection:** Host-driven time-of-day and weather sync (`world_env`), **Empty World** ambient traffic/pedestrian clearing (on by default, preserving MP copies and your last 3 vehicles), HookHub v1.1 protected-entity sharing, and MissionLock blip/autosave management.
+- **Social & Controls:** In-game text **Chat** (default `]`), floating player nameplates, map-wide player blips, **Players** roster page with host kick, and rebindable Menu (`F11`), Chat (`]`), and controller toggle chords (`RB + D-pad Right` default).
+
+### Known Issues & Currently Working On
+
+- **Pre-Join Server Browser Ping:** The master `/v1/servers` listing does not measure per-server RTT prior to connecting; Server Browser rows currently display transport (`TUNNEL` / `UDP`) until connected, after which live RTT appears on the HUD and Players list.
+- **Mid-Mission Detection Check:** The unverified mid-mission native check currently logs diagnostics instead of refusing sessions in free roam while native verification continues.
+- **Long-Range Player Blips:** When a remote player is outside ped streaming range, their map blip falls back to last-known synced coordinates until their ped streams back in.
+- **Build / Protocol Compatibility:** Hosts, dedicated `gottwoapples-mp-server` instances, and clients must run compatible `v3` protocol / `MP_VERSION` builds.
+- **Game & Loader Target:** Targets GTA VI Xbox `1.0.2.1` under LarpCity (requires `LARP_TRAINER=1` in `bin\launch.ps1` for controller button interception).
+
+---
+
+## 1.0.0 — 2026-12-09 — Initial Open-Source Release
+
+- Initial public open-source release under `GPL-3.0-or-later`.
+- Unified **GotTwoApples** branding and configuration layout.

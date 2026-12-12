@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Server-originated session notifications (`PlayerJoined`, `PlayerLeft`, and compact 1 Hz
+//! `Roster` broadcasts) encoded over protocol v3 reliable `EventPayload::Chat` messages with
+//! `sender_id == 0`.
+//!
+//! Because `crates/gottwoapples-mp-proto` v3 does not yet define dedicated join/leave/roster
+//! event variants, `mp-server` reserves `sender_id == 0` with the `$G2MP:` prefix for structured
+//! server session events. All client-originated chat events are stamped with the sender's non-zero
+//! `player_id` (`>= 1`) before relay, so clients cannot spoof server session events.
+
+use std::collections::BTreeMap;
+
+use gottwoapples_mp_proto::{ByeReason, EventPayload, MAX_CHAT_BYTES, ReliableEvent};
+
+const PREFIX: &str = "$G2MP:";
+
+/// One entry in the periodic server roster broadcast (for the HUD player list & ping readout).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RosterEntry {
+    pub player_id: u16,
+    pub name: String,
+    /// Measured round-trip time in milliseconds (`0` until the first sample arrives).
+    pub ping_ms: u16,
+}
+
+/// Structured server-originated session event carried over the reliable ordered channel.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionEvent {
+    PlayerJoined {
+        player_id: u16,
+        name: String,
+    },
+    PlayerLeft {
+        player_id: u16,
+        name: String,
+        reason: ByeReason,
+    },
+    RosterPart {
+        generation: u32,
+        part: u8,
+        parts: u8,
+        entries: Vec<RosterEntry>,
+    },
+    /// A private message. `outgoing`: the copy the sender gets back (`peer` = recipient).
+    Whisper { peer: u16, outgoing: bool, text: String },
+    /// `/me`: "* Name text".
+    Emote { from: u16, text: String },
+    /// `/l`: a line only players near `from` got.
+    Nearby { from: u16, text: String },
+    /// A line from the server itself (command replies, admin notices).
+    Info { text: String },
+    /// Where players come back after a death (position, heading in degrees).
+    SpawnPoints(Vec<([f32; 3], f32)>),
+    /// Teleport granted: go next to player `to`, who was at `pos` (beta.5).
+    Teleport { to: u16, pos: [f32; 3] },
+    /// Player `from` asks to teleport to us (`/accept` or `/deny`).
+    TeleportAsk { from: u16 },
+    /// Player `from` challenges us to a 1v1, first to `first_to`; answer within `secs`.
+    DuelInvite { from: u16, first_to: u8, secs: u8 },
+    /// A duel between `a` and `b` starts (sent to every duel-capable player, so others know
+    /// not to hit them). Arena: `center`, `radius` m; `loadout`: weapon hashes, same for both.
+    DuelStart { a: u16, b: u16, center: [f32; 3], radius: f32, first_to: u8, loadout: Vec<u32> },
+    /// Kills so far in the duel of `a` and `b`.
+    DuelScore { a: u16, a_kills: u8, b: u16, b_kills: u8 },
+    /// The duel is over. `winner` 0 = nobody (cancelled). `reason`: short text for the end card.
+    DuelEnd { winner: u16, loser: u16, winner_kills: u8, loser_kills: u8, reason: String },
+}
+
+pub fn encode_duel_invite(from: u16, first_to: u8, secs: u8) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}DI:{from}:{first_to}:{secs}") }
+}
+
+/// At most 8 loadout weapons (each 8 hex digits) fit easily in one line.
+pub fn encode_duel_start(a: u16, b: u16, center: [f32; 3], radius: f32, first_to: u8, loadout: &[u32]) -> EventPayload {
+    let weapons: Vec<String> = loadout.iter().take(8).map(|w| format!("{w:08x}")).collect();
+    EventPayload::Chat {
+        text: format!(
+            "{PREFIX}DS:{a}:{b}:{:.1},{:.1},{:.1}:{radius:.0}:{first_to}:{}",
+            center[0],
+            center[1],
+            center[2],
+            weapons.join(",")
+        ),
+    }
+}
+
+pub fn encode_duel_score(a: u16, a_kills: u8, b: u16, b_kills: u8) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}DC:{a}:{a_kills}:{b}:{b_kills}") }
+}
+
+pub fn encode_duel_end(winner: u16, loser: u16, winner_kills: u8, loser_kills: u8, reason: &str) -> EventPayload {
+    text_event(format!("{PREFIX}DE:{winner}:{loser}:{winner_kills}:{loser_kills}:"), reason)
+}
+
+/// Most spawn points one `$G2MP:S:` line carries (each takes about 26 bytes of 200).
+pub const MAX_SPAWN_POINTS: usize = 7;
+
+fn text_event(head: String, text: &str) -> EventPayload {
+    let escaped = escape_field(text);
+    let body = truncate_escaped(&escaped, MAX_CHAT_BYTES.saturating_sub(head.len()));
+    EventPayload::Chat { text: format!("{head}{body}") }
+}
+
+pub fn encode_whisper(peer: u16, outgoing: bool, text: &str) -> EventPayload {
+    text_event(format!("{PREFIX}W:{peer}:{}:", u8::from(outgoing)), text)
+}
+
+pub fn encode_emote(from: u16, text: &str) -> EventPayload {
+    text_event(format!("{PREFIX}M:{from}:"), text)
+}
+
+pub fn encode_nearby(from: u16, text: &str) -> EventPayload {
+    text_event(format!("{PREFIX}N:{from}:"), text)
+}
+
+pub fn encode_info(text: &str) -> EventPayload {
+    text_event(format!("{PREFIX}I:"), text)
+}
+
+pub fn encode_teleport(to: u16, pos: [f32; 3]) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}T:{to}:{:.2},{:.2},{:.2}", pos[0], pos[1], pos[2]) }
+}
+
+pub fn encode_teleport_ask(from: u16) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}Q:{from}") }
+}
+
+/// At most [`MAX_SPAWN_POINTS`] points, 0.1 m / 1 degree precision.
+pub fn encode_spawn_points(points: &[([f32; 3], f32)]) -> EventPayload {
+    let body: Vec<String> = points
+        .iter()
+        .take(MAX_SPAWN_POINTS)
+        .map(|(p, h)| format!("{:.1},{:.1},{:.1},{:.0}", p[0], p[1], p[2], h))
+        .collect();
+    EventPayload::Chat { text: format!("{PREFIX}S:{}", body.join(";")) }
+}
+
+fn parse_point(item: &str) -> Option<([f32; 3], f32)> {
+    let v: Vec<f32> = item.split(',').map(|f| f.trim().parse::<f32>().ok()).collect::<Option<_>>()?;
+    let [x, y, z, h] = v[..] else { return None };
+    [x, y, z, h].iter().all(|f| f.is_finite() && f.abs() < 100_000.0).then_some(([x, y, z], h))
+}
+
+/// Parses `x,y,z,heading; x,y,z,heading` (server.ini `spawn_points`); bad entries are skipped.
+pub fn parse_spawn_points(raw: &str) -> Vec<([f32; 3], f32)> {
+    raw.split(';').filter(|s| !s.trim().is_empty()).filter_map(parse_point).take(MAX_SPAWN_POINTS).collect()
+}
+
+/// Percent-escapes delimiters (`%`, `:`, `;`, `=`) so arbitrary UTF-8 player names round-trip cleanly.
+fn escape_field(s: &str) -> String {
+    let mut utf8 = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '%' => utf8.push_str("%25"),
+            ':' => utf8.push_str("%3A"),
+            ';' => utf8.push_str("%3B"),
+            '=' => utf8.push_str("%3D"),
+            _ => utf8.push(ch),
+        }
+    }
+    utf8
+}
+
+fn unescape_field(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Encodes a `PlayerJoined` notification as an [`EventPayload::Chat`] guaranteed `<= MAX_CHAT_BYTES`.
+pub fn encode_player_joined(player_id: u16, name: &str) -> EventPayload {
+    let head = format!("{PREFIX}J:{player_id}:");
+    let escaped = escape_field(name);
+    let max_body = MAX_CHAT_BYTES.saturating_sub(head.len());
+    let body = truncate_escaped(&escaped, max_body);
+    EventPayload::Chat { text: format!("{head}{body}") }
+}
+
+/// Encodes a `PlayerLeft` notification as an [`EventPayload::Chat`] guaranteed `<= MAX_CHAT_BYTES`.
+pub fn encode_player_left(player_id: u16, name: &str, reason: ByeReason) -> EventPayload {
+    let head = format!("{PREFIX}L:{player_id}:{}:", reason as u8);
+    let escaped = escape_field(name);
+    let max_body = MAX_CHAT_BYTES.saturating_sub(head.len());
+    let body = truncate_escaped(&escaped, max_body);
+    EventPayload::Chat { text: format!("{head}{body}") }
+}
+
+/// Encodes a full roster snapshot into one or more [`EventPayload::Chat`] messages, each guaranteed
+/// to fit within [`MAX_CHAT_BYTES`] (200 bytes) even with long UTF-8 player names.
+pub fn encode_roster_events(generation: u32, entries: &[RosterEntry]) -> Vec<EventPayload> {
+    // Reserve room for "$G2MP:R:<u32>:255/255:" (worst-case header = 27 bytes).
+    const WORST_HEADER_BYTES: usize = 28;
+    let max_body = MAX_CHAT_BYTES.saturating_sub(WORST_HEADER_BYTES);
+
+    let encoded_entries: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            let prefix = format!("{}={}=", e.player_id, e.ping_ms);
+            let escaped = escape_field(&e.name);
+            let avail = max_body.saturating_sub(prefix.len());
+            let name_part = truncate_escaped(&escaped, avail);
+            format!("{prefix}{name_part}")
+        })
+        .collect();
+
+    if encoded_entries.is_empty() {
+        return vec![EventPayload::Chat {
+            text: format!("{PREFIX}R:{generation}:0/1:"),
+        }];
+    }
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for item in encoded_entries {
+        let sep = usize::from(!current.is_empty());
+        if !current.is_empty() && current.len() + sep + item.len() > max_body {
+            chunks.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(';');
+        }
+        current.push_str(&item);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+
+    let parts = chunks.len().min(u8::MAX as usize) as u8;
+    chunks
+        .into_iter()
+        .take(usize::from(parts))
+        .enumerate()
+        .map(|(i, body)| EventPayload::Chat {
+            text: format!("{PREFIX}R:{generation}:{i}/{parts}:{body}"),
+        })
+        .collect()
+}
+
+/// Truncates an already-escaped string to at most `max_bytes` UTF-8 bytes without cutting a
+/// multi-byte UTF-8 sequence or a `%XX` escape sequence in half.
+fn truncate_escaped(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    let mut slice = &s[..end];
+    // Avoid trailing incomplete `%` or `%X`.
+    if let Some(last_pct) = slice.rfind('%')
+        && slice.len() - last_pct < 3
+    {
+        slice = &slice[..last_pct];
+    }
+    slice
+}
+
+/// Attempts to decode a server-originated (`sender_id == 0`) [`ReliableEvent`] into a [`SessionEvent`].
+///
+/// Returns `None` for normal player chat or any other gameplay event.
+pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
+    if ev.sender_id != 0 {
+        return None;
+    }
+    let EventPayload::Chat { text } = &ev.payload else {
+        return None;
+    };
+    let rest = text.strip_prefix(PREFIX)?;
+    let (kind, body) = rest.split_once(':')?;
+    match kind {
+        "J" => {
+            let (id_s, name_s) = body.split_once(':')?;
+            let player_id = id_s.parse::<u16>().ok()?;
+            let name = unescape_field(name_s)?;
+            Some(SessionEvent::PlayerJoined { player_id, name })
+        }
+        "L" => {
+            let (id_s, after_id) = body.split_once(':')?;
+            let (reason_s, name_s) = after_id.split_once(':')?;
+            let player_id = id_s.parse::<u16>().ok()?;
+            let reason = ByeReason::from_u8(reason_s.parse::<u8>().ok()?)?;
+            let name = unescape_field(name_s)?;
+            Some(SessionEvent::PlayerLeft { player_id, name, reason })
+        }
+        "R" => {
+            let (gen_s, after_gen) = body.split_once(':')?;
+            let (part_spec, entries_s) = after_gen.split_once(':')?;
+            let (part_s, parts_s) = part_spec.split_once('/')?;
+            let generation = gen_s.parse::<u32>().ok()?;
+            let part = part_s.parse::<u8>().ok()?;
+            let parts = parts_s.parse::<u8>().ok()?;
+            if parts == 0 || part >= parts {
+                return None;
+            }
+            let mut entries = Vec::new();
+            if !entries_s.is_empty() {
+                for item in entries_s.split(';') {
+                    let mut fields = item.splitn(3, '=');
+                    let player_id = fields.next()?.parse::<u16>().ok()?;
+                    let ping_ms = fields.next()?.parse::<u16>().ok()?;
+                    let name = unescape_field(fields.next()?)?;
+                    entries.push(RosterEntry { player_id, name, ping_ms });
+                }
+            }
+            Some(SessionEvent::RosterPart { generation, part, parts, entries })
+        }
+        "W" => {
+            let (peer_s, rest) = body.split_once(':')?;
+            let (out_s, text_s) = rest.split_once(':')?;
+            Some(SessionEvent::Whisper {
+                peer: peer_s.parse().ok()?,
+                outgoing: out_s == "1",
+                text: unescape_field(text_s)?,
+            })
+        }
+        "M" | "N" => {
+            let (from_s, text_s) = body.split_once(':')?;
+            let (from, text) = (from_s.parse().ok()?, unescape_field(text_s)?);
+            Some(if kind == "M" { SessionEvent::Emote { from, text } } else { SessionEvent::Nearby { from, text } })
+        }
+        "I" => Some(SessionEvent::Info { text: unescape_field(body)? }),
+        "T" => {
+            let (to_s, pos_s) = body.split_once(':')?;
+            let (pos, _) = parse_point(&format!("{pos_s},0"))?;
+            Some(SessionEvent::Teleport { to: to_s.parse().ok()?, pos })
+        }
+        "Q" => Some(SessionEvent::TeleportAsk { from: body.parse().ok()? }),
+        "DI" => {
+            let mut f = body.split(':');
+            let ev = SessionEvent::DuelInvite { from: f.next()?.parse().ok()?, first_to: f.next()?.parse().ok()?, secs: f.next()?.parse().ok()? };
+            f.next().is_none().then_some(ev)
+        }
+        "DS" => {
+            let mut f = body.split(':');
+            let (a, b) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+            let (center, _) = parse_point(&format!("{},0", f.next()?))?;
+            let radius: f32 = f.next()?.parse().ok()?;
+            let first_to = f.next()?.parse().ok()?;
+            let loadout = match f.next()? {
+                "" => Vec::new(),
+                w => w.split(',').map(|h| u32::from_str_radix(h, 16).ok()).collect::<Option<Vec<_>>>()?,
+            };
+            (radius.is_finite() && radius > 0.0 && f.next().is_none())
+                .then_some(SessionEvent::DuelStart { a, b, center, radius, first_to, loadout })
+        }
+        "DC" => {
+            let mut f = body.split(':');
+            let ev = SessionEvent::DuelScore {
+                a: f.next()?.parse().ok()?,
+                a_kills: f.next()?.parse().ok()?,
+                b: f.next()?.parse().ok()?,
+                b_kills: f.next()?.parse().ok()?,
+            };
+            f.next().is_none().then_some(ev)
+        }
+        "DE" => {
+            let mut f = body.splitn(5, ':');
+            Some(SessionEvent::DuelEnd {
+                winner: f.next()?.parse().ok()?,
+                loser: f.next()?.parse().ok()?,
+                winner_kills: f.next()?.parse().ok()?,
+                loser_kills: f.next()?.parse().ok()?,
+                reason: unescape_field(f.next()?)?,
+            })
+        }
+        "S" => Some(SessionEvent::SpawnPoints(
+            body.split(';').filter(|s| !s.is_empty()).map(parse_point).collect::<Option<Vec<_>>>()?,
+        )),
+        _ => None,
+    }
+}
+
+/// Reassembles multi-part [`SessionEvent::RosterPart`] messages into complete rosters.
+#[derive(Clone, Debug, Default)]
+pub struct RosterAssembler {
+    current_gen: Option<u32>,
+    expected_parts: u8,
+    received: BTreeMap<u8, Vec<RosterEntry>>,
+}
+
+impl RosterAssembler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feeds one `RosterPart`; returns `Some(all_entries)` once every part for that generation arrives.
+    pub fn push(&mut self, generation: u32, part: u8, parts: u8, entries: Vec<RosterEntry>) -> Option<Vec<RosterEntry>> {
+        if parts == 0 || part >= parts {
+            return None;
+        }
+        if self.current_gen != Some(generation) {
+            self.current_gen = Some(generation);
+            self.expected_parts = parts;
+            self.received.clear();
+        }
+        self.received.insert(part, entries);
+        if self.received.len() == usize::from(self.expected_parts) {
+            let mut out = Vec::new();
+            for chunk in std::mem::take(&mut self.received).into_values() {
+                out.extend(chunk);
+            }
+            self.current_gen = None;
+            self.expected_parts = 0;
+            Some(out)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server_ev(payload: EventPayload) -> ReliableEvent {
+        ReliableEvent { event_seq: 0, sender_id: 0, payload }
+    }
+
+    #[test]
+    fn extras_roundtrip_and_fit() {
+        let w = server_ev(encode_whisper(4, true, "hi: you; 100%"));
+        assert_eq!(decode_session_event(&w), Some(SessionEvent::Whisper { peer: 4, outgoing: true, text: "hi: you; 100%".into() }));
+        assert_eq!(decode_session_event(&server_ev(encode_emote(2, "waves"))), Some(SessionEvent::Emote { from: 2, text: "waves".into() }));
+        assert_eq!(decode_session_event(&server_ev(encode_nearby(3, "psst"))), Some(SessionEvent::Nearby { from: 3, text: "psst".into() }));
+        assert_eq!(decode_session_event(&server_ev(encode_info("Unknown command"))), Some(SessionEvent::Info { text: "Unknown command".into() }));
+        let long = "x".repeat(400);
+        let EventPayload::Chat { text } = encode_whisper(65535, false, &long) else { panic!() };
+        assert!(text.len() <= MAX_CHAT_BYTES);
+        // A player can't fake a server notice.
+        let mut fake = server_ev(encode_info("you are admin"));
+        fake.sender_id = 5;
+        assert_eq!(decode_session_event(&fake), None);
+    }
+
+    #[test]
+    fn teleport_events_roundtrip() {
+        let ev = server_ev(encode_teleport(7, [-1234.567, 88.25, 30.0]));
+        assert_eq!(decode_session_event(&ev), Some(SessionEvent::Teleport { to: 7, pos: [-1234.57, 88.25, 30.0] }));
+        assert_eq!(decode_session_event(&server_ev(encode_teleport_ask(3))), Some(SessionEvent::TeleportAsk { from: 3 }));
+    }
+
+    #[test]
+    fn duel_events_roundtrip() {
+        assert_eq!(
+            decode_session_event(&server_ev(encode_duel_invite(4, 10, 20))),
+            Some(SessionEvent::DuelInvite { from: 4, first_to: 10, secs: 20 })
+        );
+        let start = encode_duel_start(4, 9, [-1234.56, 88.25, 30.0], 60.0, 10, &[0x362c337e, 0x241c85a2]);
+        assert_eq!(
+            decode_session_event(&server_ev(start)),
+            Some(SessionEvent::DuelStart { a: 4, b: 9, center: [-1234.6, 88.2, 30.0], radius: 60.0, first_to: 10, loadout: vec![0x362c337e, 0x241c85a2] })
+        );
+        assert_eq!(
+            decode_session_event(&server_ev(encode_duel_score(4, 3, 9, 7))),
+            Some(SessionEvent::DuelScore { a: 4, a_kills: 3, b: 9, b_kills: 7 })
+        );
+        assert_eq!(
+            decode_session_event(&server_ev(encode_duel_end(9, 4, 10, 3, "first to 10: done"))),
+            Some(SessionEvent::DuelEnd { winner: 9, loser: 4, winner_kills: 10, loser_kills: 3, reason: "first to 10: done".into() })
+        );
+        // A start with no loadout still parses; a broken one does not.
+        assert!(matches!(decode_session_event(&server_ev(encode_duel_start(1, 2, [0.0; 3], 50.0, 5, &[]))), Some(SessionEvent::DuelStart { .. })));
+        assert_eq!(decode_session_event(&server_ev(EventPayload::Chat { text: "$G2MP:DS:1:2:0,0,0:0:5:".into() })), None);
+        assert_eq!(decode_session_event(&server_ev(EventPayload::Chat { text: "$G2MP:T:1:nan,0,0".into() })), None);
+    }
+
+    #[test]
+    fn spawn_points_parse_encode_decode() {
+        let pts = parse_spawn_points(" 100.5,-200.25,30,90 ; bad ; 1,2,3 ; -9999.9,-9999.9,-50.5,359.4;");
+        assert_eq!(pts.len(), 2);
+        let ev = server_ev(encode_spawn_points(&pts));
+        let Some(SessionEvent::SpawnPoints(back)) = decode_session_event(&ev) else { panic!() };
+        assert_eq!(back[0], ([100.5, -200.2, 30.0], 90.0));
+        assert_eq!(back[1].1, 359.0);
+        let many: Vec<_> = (0..20).map(|i| ([-9999.9, -9999.9, -999.9], i as f32 * 17.0)).collect();
+        let EventPayload::Chat { text } = encode_spawn_points(&many) else { panic!() };
+        assert!(text.len() <= MAX_CHAT_BYTES, "{}", text.len());
+        assert!(matches!(decode_session_event(&server_ev(encode_spawn_points(&[]))), Some(SessionEvent::SpawnPoints(v)) if v.is_empty()));
+    }
+
+    #[test]
+    fn join_and_leave_roundtrip_with_special_chars() {
+        let joined = ReliableEvent {
+            event_seq: 0,
+            sender_id: 0,
+            payload: encode_player_joined(7, "A:B;C=D%E"),
+        };
+        assert_eq!(
+            decode_session_event(&joined),
+            Some(SessionEvent::PlayerJoined { player_id: 7, name: "A:B;C=D%E".into() })
+        );
+
+        let left = ReliableEvent {
+            event_seq: 1,
+            sender_id: 0,
+            payload: encode_player_left(7, "A:B;C=D%E", ByeReason::Kicked),
+        };
+        assert_eq!(
+            decode_session_event(&left),
+            Some(SessionEvent::PlayerLeft {
+                player_id: 7,
+                name: "A:B;C=D%E".into(),
+                reason: ByeReason::Kicked,
+            })
+        );
+    }
+
+    #[test]
+    fn non_zero_sender_cannot_spoof_session_events() {
+        let spoof = ReliableEvent {
+            event_seq: 0,
+            sender_id: 3,
+            payload: encode_player_joined(99, "Spoofer"),
+        };
+        assert_eq!(decode_session_event(&spoof), None);
+    }
+
+    #[test]
+    fn large_roster_splits_under_max_chat_bytes_and_reassembles() {
+        let entries: Vec<RosterEntry> = (1..=12)
+            .map(|i| RosterEntry {
+                player_id: i,
+                name: format!("LongPlayerName_{i:02}_WithChars"),
+                ping_ms: i * 11,
+            })
+            .collect();
+        let payloads = encode_roster_events(42, &entries);
+        assert!(payloads.len() >= 2, "12 long names should span multiple parts");
+
+        let mut asm = RosterAssembler::new();
+        let mut final_roster = None;
+        for (idx, payload) in payloads.into_iter().enumerate() {
+            if let EventPayload::Chat { ref text } = payload {
+                assert!(text.len() <= MAX_CHAT_BYTES, "part too long: {}", text.len());
+            }
+            let ev = ReliableEvent { event_seq: idx as u16, sender_id: 0, payload };
+            match decode_session_event(&ev).expect("valid roster part") {
+                SessionEvent::RosterPart { generation, part, parts, entries } => {
+                    assert_eq!(generation, 42);
+                    if let Some(done) = asm.push(generation, part, parts, entries) {
+                        final_roster = Some(done);
+                    }
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(final_roster, Some(entries));
+    }
+}
