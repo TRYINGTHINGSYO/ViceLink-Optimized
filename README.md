@@ -3,7 +3,7 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.0.2--beta.7-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-1.0.2--beta.8-ff78aa">
   <img alt="game build" src="https://img.shields.io/badge/game%20build-1.0.2.1-6ee6ff">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-beta%20(testing)-ffd26e">
@@ -14,7 +14,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. Features new in beta.5 to beta.7 are **still being tested**; see [Status](#status).
+> **Status:** beta. Features new in beta.5 to beta.8 are **still being tested**; see [Status](#status).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -44,10 +44,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v1.0.2-beta.7-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v1.0.2-beta.7-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v1.0.2-beta.8-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v1.0.2-beta.8-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v1.0.2-beta.7-source.zip` | The source code of this release. |
+| `ViceLink-v1.0.2-beta.8-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -65,7 +65,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v1.0.2-beta.7-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v1.0.2-beta.8-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---

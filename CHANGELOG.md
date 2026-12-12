@@ -4,6 +4,29 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 1.0.2-beta.8 (Vice Link, test build) — 2026-12-13
+
+### Fixes
+- **Choosing a character no longer closes the game.** The switch asked the game for the player number from a place where that call crashes (it needs a script thread). The local player is always number 0, so the mod uses that now.
+- **Server list address:** the list moved to `https://vicelink.vicelink-mp.workers.dev`. An `mp.ini` with an old default address moves to the new one by itself; a custom address is kept.
+
+### Shared NPCs on by default
+- `npc_sync` is now on for new players and new servers. Turn it off in Host Rules → Shared NPCs, or `npc_sync = false` in `server.ini`.
+
+### New menus
+- **Home page:** cards with the game's own icons and one line under each name. Arrow keys move in all four directions. Players, Scoreboard, Chat and Leave show as cards while you are in a session.
+- **Key bar** at the bottom of every page: the key and what it does right now (Open, Switch, Join, Try on...).
+- **Character:** Enter tries a character on; Enter again on the same one keeps it. The tried one is marked, and Keep / Cancel have icons.
+- **Settings, Host Rules and Account** are split into titled sections (You, Keys, Sound, Screen · Fights, World, Voice, Your Server · Fluxer, Your Stats), each row with an icon. "Host Settings" is now called "Host Rules". Saved settings are unchanged.
+- **Server list:** names in normal case, the host with an icon, "IP hidden" for tunnel servers, and a bar under the player count that shows how full it is.
+- **Voice:** a headset icon next to "Talking" and "... is talking".
+- The UI icons come from your own game files, like the weapon icons (`icons.rgba`, not shipped). Without it the menus work the same, just without icons.
+
+### Testing help
+- The log now follows each invite-sound test for 3 s (`[sound] slot ...` lines), to find why some game sounds stay silent.
+
+---
+
 ## 1.0.2-beta.7 (Vice Link, test build) — 2026-12-12
 
 ### New name: Vice Link
