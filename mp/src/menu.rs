@@ -1604,10 +1604,11 @@ impl MpMenuController {
         let (pvp, duels) = crate::stats::lines(&crate::stats::current());
         items.push(MenuItem::label("account_stats_pvp", "Your PvP", pvp));
         items.push(MenuItem::label("account_stats_duel", "Your 1v1s", duels));
+        items.push(MenuItem::label("account_why", "Why Sign In", "Verified name on servers · stats kept online"));
         items.push(MenuItem::label(
             "account_note",
             "",
-            "Servers that check accounts show you as verified. Opens your browser.",
+            "Optional · opens your browser · your password stays with Fluxer",
         ));
         self.ui.with_menu_mut(|m| {
             if let Some(page) = m.page_mut("account") {

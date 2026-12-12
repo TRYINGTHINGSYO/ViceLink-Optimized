@@ -124,7 +124,15 @@ Every key can be changed in **Settings** (or in `mods\ViceLink\mp.ini`). The `G`
 - An in-game Server Browser, password-protected servers and friend codes (`Name#1234`).
 - Admins: `/login`, `/kick`, `/ban`, `/announce`, and spawn points.
 - Hosting through **Cloudflare Tunnel** gives a `https://….trycloudflare.com` link, so your IP stays private.
-- Optional **Fluxer sign-in** and a server list on Cloudflare (`cloud/`).
+- Vice Link's own server list on Cloudflare (`cloud/`).
+
+**Sign in with Fluxer (optional)**
+- In the menu: **Account → Sign in with Fluxer**. Your browser opens Fluxer's own page; approve, and the game signs you in.
+- What you get:
+  - a **verified** mark next to your name on servers (in `/players`), so nobody can pass as you;
+  - your **stats** (kills, deaths, 1v1 wins / losses / draws) on your online profile, not only on this PC.
+- Your password is typed only on Fluxer's site; Vice Link never sees it. Only a sign-in token is kept on your PC (`mods\ViceLink\account.dat`), and **Sign Out** removes it.
+- Everything else works the same without an account.
 
 Full history: [CHANGELOG.md](CHANGELOG.md).
 
