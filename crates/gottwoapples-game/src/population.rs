@@ -202,6 +202,8 @@ pub struct ClearConfig {
     /// Light World: only cars with someone inside (moving traffic) and their occupants; parked
     /// cars and people on foot stay.
     pub traffic_only: bool,
+    /// NPC-sync follower (beta.8): only people on foot; cars and everyone sitting in one stay.
+    pub peds_only: bool,
 }
 
 impl Default for ClearConfig {
@@ -211,6 +213,7 @@ impl Default for ClearConfig {
             max_destroys_per_tick: DEFAULT_MAX_DESTROYS_PER_TICK,
             new_entity_grace: NEW_ENTITY_GRACE,
             traffic_only: false,
+            peds_only: false,
         }
     }
 }
@@ -496,6 +499,11 @@ impl AmbientClearer {
         self.config.traffic_only = on;
     }
 
+    /// NPC-sync follower mode: clear only people on foot (see [`ClearConfig::peds_only`]).
+    pub fn set_peds_only(&mut self, on: bool) {
+        self.config.peds_only = on;
+    }
+
     pub fn reset(&mut self) {
         self.veh_slab = None;
         self.ped_slab = None;
@@ -747,6 +755,7 @@ impl AmbientClearer {
 
         // 5. Incremental vehicle pool scan & destroy (ambient occupants first, then vehicle).
         if let Some(veh_slab) = self.veh_slab
+            && !self.config.peds_only
             && destroyed_total < max_destroys
             && !budget.overrun()
         {
@@ -914,6 +923,10 @@ impl AmbientClearer {
                 if is_ped_a_player(gt, base, rvas, Some(&ped_slab), cand.entity) {
                     continue;
                 }
+                // Followers keep their own cars, so their drivers and passengers stay too.
+                if self.config.peds_only && ped_in_any_vehicle(gt, base, rvas, cand.entity) != Some(false) {
+                    continue;
+                }
                 if try_destroy_ped_checked(
                     gt,
                     base,
@@ -933,8 +946,31 @@ impl AmbientClearer {
     }
 }
 
+/// `IS_PED_IN_ANY_VEHICLE(ped, false)` through the script handler (`None`: no handle or no
+/// address, so callers treat it as "maybe in a car").
+pub fn ped_in_any_vehicle(gt: &GameThread, base: u64, rvas: &RvaTable, ped: u64) -> Option<bool> {
+    use crate::natives::{Arg, call, ret_bool, rva};
+    let h = crate::entity::get_script_handle(gt, base, rvas, ped)?;
+    let r = rvas.get("native.is_ped_in_any_vehicle").unwrap_or(rva::IS_PED_IN_ANY_VEHICLE);
+    call(gt, base, r, &[Arg::Handle(h), Arg::Bool(false)]).map(ret_bool)
+}
+
+/// The local player's ped pointer and position (`None` before the player exists).
+pub fn local_player_ped_pos(base: u64, rvas: &RvaTable, ped_slab: Option<&PoolSlab>) -> Option<(u64, [f32; 3])> {
+    let rva = lookup_rva(rvas, "local_player_ped", rvas.local_player_ped)?;
+    let ped = veh_read::<u64>(resolve_addr(base, rva)?)?;
+    if (ped as usize) < USER_MIN_ADDR {
+        return None;
+    }
+    let pos = match ped_slab {
+        Some(slab) => read_position_in_slab(slab, ped as usize, rvas).or_else(|| read_position_veh(ped as usize, rvas)),
+        None => read_position_veh(ped as usize, rvas),
+    }?;
+    Some((ped, pos))
+}
+
 /// Checks `is_ped_a_player_by_id(entity_id)` when present in `rvas`.
-fn is_ped_a_player(
+pub fn is_ped_a_player(
     _gt: &GameThread,
     base: u64,
     rvas: &RvaTable,
@@ -1069,10 +1105,16 @@ mod tests {
     static FAKE_SEAT_MGRS: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
     static FAKE_PED_DEL_RECS: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
 
-    fn reset_test_stubs() {
+    /// The stubs above are process-wide: tests that use them run one at a time.
+    static STUB_SERIAL: Mutex<()> = Mutex::new(());
+
+    #[must_use]
+    fn reset_test_stubs() -> std::sync::MutexGuard<'static, ()> {
+        let guard = STUB_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         DESTROYED_LOG.lock().unwrap().clear();
         FAKE_SEAT_MGRS.lock().unwrap().clear();
         FAKE_PED_DEL_RECS.lock().unwrap().clear();
+        guard
     }
 
     extern "system" fn stub_destroy_entity(ent: u64, _flag: u8) {
@@ -1268,7 +1310,7 @@ mod tests {
     fn clear_skips_local_ped_local_vehicle_occupants_excluded_dead_tool_and_out_of_range() {
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
-        reset_test_stubs();
+        let _serial = reset_test_stubs();
 
         let mut ped_pool = FakePool::new(32, 0x100, 0x8000_0000);
         let mut veh_pool = FakePool::new(32, 0x100, 0x8000_0000);
@@ -1339,6 +1381,7 @@ mod tests {
             slots_per_pool_per_tick: 32,
             max_destroys_per_tick: 16,
             traffic_only: false,
+            peds_only: false,
         });
         let mut budget = FrameBudget::start_frame();
         let exclude = [remote_copy_ped, remote_copy_veh];
@@ -1377,6 +1420,7 @@ mod tests {
             slots_per_pool_per_tick: 32,
             max_destroys_per_tick: 16,
             traffic_only: true,
+            peds_only: false,
         });
         let r = light.step(&gt, base, &rvas, 150.0, &exclude, &mut FrameBudget::start_frame());
         let destroyed = DESTROYED_LOG.lock().unwrap().clone();
@@ -1389,7 +1433,7 @@ mod tests {
     fn incremental_cursor_walks_bounded_slice_and_respects_ped_delete_record_guard() {
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
-        reset_test_stubs();
+        let _serial = reset_test_stubs();
 
         let mut ped_pool = FakePool::new(16, 0x100, 0x8000_0000);
         let origin = [0.0, 0.0, 0.0];
@@ -1426,6 +1470,7 @@ mod tests {
             slots_per_pool_per_tick: 8,
             max_destroys_per_tick: 8,
             traffic_only: false,
+            peds_only: false,
         });
         let mut budget = FrameBudget::start_frame();
 

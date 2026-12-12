@@ -7,6 +7,8 @@
 //! - Every death of a duelist is a point for the other (a fall or suicide too, so dying on
 //!   purpose never helps). First to `duel_first_to` wins.
 //! - Leaving the server, `/forfeit` and `/duel left` (the mod: 10 s outside the arena) end it.
+//! - With a time limit (`duel_minutes`), when it runs out the most kills wins; equal kills is a draw.
+//! - `/duelrules <kills> <minutes> <arena m>` (host or admin) changes the rules for the next duels.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -14,11 +16,13 @@ use std::time::{Duration, Instant};
 use gottwoapples_mp_proto::caps;
 
 use super::{Datagram, Server};
-use crate::session_events::{encode_duel_end, encode_duel_invite, encode_duel_score, encode_duel_start, encode_teleport};
+use crate::session_events::{encode_duel_draw, encode_duel_end, encode_duel_invite, encode_duel_score, encode_duel_start, encode_teleport};
 
 pub const DUEL_INVITE_TTL: Duration = Duration::from_secs(20);
 /// Farther apart than this when accepted: the invited player is brought to the inviter.
 const DUEL_GATHER_M: f32 = 60.0;
+/// The 3-2-1 the mod shows before the fight: the time limit starts after it.
+const DUEL_COUNTDOWN: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Duel {
@@ -28,6 +32,9 @@ pub struct Duel {
     pub b_kills: u8,
     pub center: [f32; 3],
     pub started: Instant,
+    /// The rules this duel started with (a later `/duelrules` only changes the next ones).
+    pub first_to: u8,
+    pub limit: Option<Duration>,
 }
 
 impl Duel {
@@ -131,7 +138,8 @@ impl Server {
         self.duels.invites.insert(to, (sender, now));
         let me = self.name_of(sender);
         self.cfg.logger.info(format!("[duel] {me} challenged {them}"));
-        let mut out = self.send_event(to, 0, encode_duel_invite(sender, self.cfg.duel_first_to, DUEL_INVITE_TTL.as_secs() as u8), now);
+        let invite = encode_duel_invite(sender, self.cfg.duel_first_to, DUEL_INVITE_TTL.as_secs() as u8, self.cfg.duel_minutes);
+        let mut out = self.send_event(to, 0, invite, now);
         out.extend(self.tell(sender, &format!("Challenge sent to {them}"), now));
         out
     }
@@ -167,20 +175,25 @@ impl Server {
         } else {
             mid(pa, pb)
         };
-        self.duels.running.push(Duel { a: from, b: sender, a_kills: 0, b_kills: 0, center, started: now });
+        let first_to = self.cfg.duel_first_to;
+        let limit = (self.cfg.duel_minutes > 0).then(|| Duration::from_secs(u64::from(self.cfg.duel_minutes) * 60));
+        self.duels.running.push(Duel { a: from, b: sender, a_kills: 0, b_kills: 0, center, started: now, first_to, limit });
         self.cfg.logger.info(format!(
-            "[duel] {them} vs {me} started at ({:.0}, {:.0}, {:.0}), first to {}",
-            center[0], center[1], center[2], self.cfg.duel_first_to
+            "[duel] {them} vs {me} started at ({:.0}, {:.0}, {:.0}), first to {first_to}, {} min, arena {:.0} m, {} weapons",
+            center[0], center[1], center[2], self.cfg.duel_minutes, self.cfg.duel_arena_m, if self.cfg.duel_own_weapons { "own" } else { "duel set" }
         ));
-        let start = encode_duel_start(from, sender, center, self.cfg.duel_arena_m, self.cfg.duel_first_to, &self.cfg.duel_loadout.clone());
+        let secs = limit.map_or(0, |l| l.as_secs() as u32);
+        // Own weapons: an empty list, so the mods give nothing and enforce nothing.
+        let loadout = if self.cfg.duel_own_weapons { Vec::new() } else { self.cfg.duel_loadout.clone() };
+        let start = encode_duel_start(from, sender, center, self.cfg.duel_arena_m, first_to, &loadout, secs);
         out.extend(self.tell_duel_players(&start, now));
         out
     }
 
     /// A death reported by `victim` (`Death` event): a point for the other duelist.
     pub(super) fn duel_on_death(&mut self, victim: u16, now: Instant) -> Vec<Datagram> {
-        let first_to = self.cfg.duel_first_to;
         let Some(d) = self.duels.running.iter_mut().find(|d| d.has(victim)) else { return Vec::new() };
+        let first_to = d.first_to;
         if d.a == victim {
             d.b_kills = d.b_kills.saturating_add(1);
         } else {
@@ -213,6 +226,74 @@ impl Server {
         }
     }
 
+    /// Every tick: duels whose time ran out end (most kills wins, equal is a draw).
+    pub(super) fn duel_tick(&mut self, now: Instant) -> Vec<Datagram> {
+        let due: Vec<Duel> = self
+            .duels
+            .running
+            .iter()
+            .filter(|d| d.limit.is_some_and(|l| now.saturating_duration_since(d.started) >= l + DUEL_COUNTDOWN))
+            .cloned()
+            .collect();
+        let mut out = Vec::new();
+        for d in due {
+            if d.a_kills == d.b_kills {
+                out.extend(self.draw_duel(&d, now));
+            } else {
+                let winner = if d.a_kills > d.b_kills { d.a } else { d.b };
+                out.extend(self.finish_duel(&d, winner, "time up", now));
+            }
+        }
+        out
+    }
+
+    fn draw_duel(&mut self, d: &Duel, now: Instant) -> Vec<Datagram> {
+        self.duels.running.retain(|x| x != d);
+        let (an, bn) = (self.name_of(d.a), self.name_of(d.b));
+        self.cfg.logger.info(format!("[duel] {an} and {bn} drew {}-{} (time up)", d.a_kills, d.b_kills));
+        let mut out = self.tell_duel_players(&encode_duel_draw(d.a, d.b, d.a_kills, "time up"), now);
+        let line = format!("{an} and {bn} drew a 1v1 ({}-{})", d.a_kills, d.b_kills);
+        let ids: Vec<u16> = self.clients.iter().filter(|c| c.caps & caps::DUEL == 0).map(|c| c.id).collect();
+        for id in ids {
+            out.extend(self.tell(id, &line, now));
+        }
+        out
+    }
+
+    /// `/duelrules <kills> <minutes> <arena m> [own|set]` from the host or an admin: rules for the next duels.
+    pub(super) fn duel_rules(&mut self, sender: u16, rest: &str, admin: bool, now: Instant) -> Vec<Datagram> {
+        if !admin && self.host_player_id() != Some(sender) {
+            return self.tell(sender, "Only the host can change the duel rules", now);
+        }
+        let n: Vec<&str> = rest.split_whitespace().collect();
+        let weapons = match n.get(3).map(|w| w.to_ascii_lowercase()) {
+            None => Some(self.cfg.duel_own_weapons),
+            Some(w) if w == "own" => Some(true),
+            Some(w) if w == "set" => Some(false),
+            Some(_) => None,
+        };
+        let parsed = match n.as_slice() {
+            [k, m, a] | [k, m, a, _] => k.parse::<u8>().ok().zip(m.parse::<u16>().ok()).zip(a.parse::<f32>().ok().filter(|a| a.is_finite())),
+            _ => None,
+        };
+        let (Some(((kills, minutes), arena)), Some(own)) = (parsed, weapons) else {
+            return self.tell(sender, "Usage: /duelrules <kills 1-50> <minutes 0-120, 0 = no limit> <arena metres 20-300> [own|set]", now);
+        };
+        self.cfg.duel_own_weapons = own;
+        self.cfg.duel_first_to = kills.clamp(1, 50);
+        self.cfg.duel_minutes = minutes.min(120);
+        self.cfg.duel_arena_m = arena.clamp(20.0, 300.0);
+        let line = format!(
+            "Duel rules: first to {}, {}, arena {:.0} m, {}",
+            self.cfg.duel_first_to,
+            if self.cfg.duel_minutes == 0 { "no time limit".to_owned() } else { format!("{} min", self.cfg.duel_minutes) },
+            self.cfg.duel_arena_m,
+            if own { "your own weapons" } else { "the duel weapon set" }
+        );
+        self.cfg.logger.info(format!("[duel] {line} (set by {})", self.name_of(sender)));
+        self.tell(sender, &line, now)
+    }
+
     fn finish_duel(&mut self, d: &Duel, winner: u16, reason: &str, now: Instant) -> Vec<Datagram> {
         self.duels.running.retain(|x| x != d);
         let loser = d.other(winner);
@@ -238,7 +319,7 @@ mod tests {
     fn only_the_two_duelists_hit_each_other() {
         let t = Instant::now();
         let mut d = Duels::default();
-        d.running.push(Duel { a: 1, b: 2, a_kills: 0, b_kills: 0, center: [0.0; 3], started: t });
+        d.running.push(Duel { a: 1, b: 2, a_kills: 0, b_kills: 0, center: [0.0; 3], started: t, first_to: 10, limit: None });
         assert!(d.hit_allowed(1, 2, false), "duel ignores the PvP switch");
         assert!(d.hit_allowed(2, 1, false));
         assert!(!d.hit_allowed(3, 1, true), "outsider can't hurt a duelist");

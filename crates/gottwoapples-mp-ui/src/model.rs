@@ -53,6 +53,8 @@ pub struct DuelBig {
 pub struct DuelInviteCard {
     pub from: String,
     pub first_to: u8,
+    /// Time limit in minutes (0 = none).
+    pub minutes: u16,
     pub accept_key: String,
     pub decline_key: String,
     /// Time left, 1000 = all of it.
@@ -68,6 +70,8 @@ pub struct DuelScoreBar {
     pub my_kills: u8,
     pub their_kills: u8,
     pub first_to: u8,
+    /// Seconds of the time limit left (`None` = no limit).
+    pub secs_left: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -48,6 +48,9 @@ pub struct SyncWorld {
     pub vehicle_copies: HashMap<u32, VehicleCopy>,
     /// Remote player ped copies by player id. Written by the player module only.
     pub player_copies: HashMap<u16, PlayerCopy>,
+    /// Script handle of each copy, with the entity it was for (stale when that no longer matches
+    /// `player_copies`). Written by the player module; markers checks line of sight with it.
+    pub player_copy_handles: HashMap<u16, (u64, gottwoapples_game::entity::ScriptHandle)>,
     /// Latest known world position & posture per remote player id. Written by the player module only.
     pub player_positions: HashMap<u16, RemotePlayerPos>,
     /// Live `CBlip` handles owned by the `markers` module (both entity-attached and far-player
@@ -63,6 +66,8 @@ pub struct SyncWorld {
     pub local_vehicle_entity: u64,
     /// The local character body and the hidden story ped (`sync::character`): never cleared.
     pub local_character_peds: Vec<u64>,
+    /// Shared NPC copies we spawned (`sync::npcs`, beta.8). Written by the npcs module only.
+    pub npc_copies: HashSet<u64>,
 }
 
 impl SyncWorld {
@@ -87,7 +92,8 @@ impl SyncWorld {
     pub fn is_copy(&self, entity: u64) -> bool {
         entity != 0
             && (self.vehicle_copies.values().any(|c| c.entity == entity)
-                || self.player_copies.values().any(|c| c.entity == entity))
+                || self.player_copies.values().any(|c| c.entity == entity)
+                || self.npc_copies.contains(&entity))
     }
 
     /// True when `handle` is one of our MP player marker blips (entity-attached or coords).

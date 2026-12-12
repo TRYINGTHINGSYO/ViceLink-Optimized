@@ -376,6 +376,7 @@ impl EmptyWorldModule {
                 self.exclude_scratch.push(w.local_vehicle_entity);
             }
             self.exclude_scratch.extend(w.local_character_peds.iter().copied());
+            self.exclude_scratch.extend(w.npc_copies.iter().copied());
         });
         let cur = world::with_world(|w| w.local_vehicle_entity);
         remember_local_vehicle(&mut self.recent_local_vehicles, cur);

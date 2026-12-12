@@ -288,6 +288,8 @@ fn init_main() {
     ));
 
     crate::account::load(&paths.data_dir);
+    crate::stats::init(&paths.data_dir, Some(logger.clone()));
+    crate::sound::set_invite_choice(config.invite_sound);
     if let Some(name) = crate::account::status().name {
         logger.info(format!("[account] signed in as {name}"));
     }
@@ -537,6 +539,8 @@ fn run_ui_input_loop(
     let (mut voice_open, mut voice_key_was_down) = (false, false);
     // Duel answer keys and the interact key (beta.7): edge-triggered like the chat key.
     let (mut accept_was, mut decline_was, mut interact_was) = (false, false, false);
+    // Which 1v1 keys the game is kept from (interact, accept, decline).
+    let mut duel_blocked = [false; 3];
     let mut aimed_shown: Option<u16> = None;
     let mut browser_fetch_in_flight = false;
     let empty_rvas = RvaTable::default();
@@ -675,6 +679,30 @@ fn run_ui_input_loop(
             logger.info(format!("[menu] opened the page of the aimed player (id={id})"));
         }
         let aimed_now = crate::sync::markers::aimed_player();
+        // While a key means something to us (the [G] hint, an invite) the game doesn't get it; once
+        // blocked it stays blocked until let go, so the game never sees half a press.
+        {
+            let keys = [ctrl.config.interact_key, ctrl.config.duel_accept_key, ctrl.config.duel_decline_key];
+            let inviting = free_keys && crate::duel::invite(now_duel).is_some();
+            let want = [free_keys && aimed_now.is_some(), inviting, inviting];
+            let mut vks = [0u32; 3];
+            for i in 0..3 {
+                let was = duel_blocked[i];
+                duel_blocked[i] = keys[i] != 0 && (want[i] || (duel_blocked[i] && crate::input::key_down(keys[i] as i32)));
+                if was != duel_blocked[i] {
+                    logger.info(format!(
+                        "[keys] {} key {:#04x} {}",
+                        ["player (G)", "accept 1v1 (Y)", "decline 1v1 (X)"][i],
+                        keys[i],
+                        if duel_blocked[i] { "kept from the game" } else { "back to the game" }
+                    ));
+                }
+                if duel_blocked[i] {
+                    vks[i] = keys[i];
+                }
+            }
+            crate::input::set_duel_key_block(vks);
+        }
         if aimed_now != aimed_shown {
             aimed_shown = aimed_now;
             ctrl.refresh_hud();
@@ -791,8 +819,25 @@ fn run_ui_input_loop(
             }
             None => {}
         }
-        if crate::account::take_dirty() {
+        // `|` (not `||`): both flags are taken.
+        if crate::account::take_dirty() | crate::stats::take_dirty() {
             ctrl.sync_account_page();
+        }
+        // Stats (beta.7): to the online profile while signed in, at most once a minute.
+        if let Some(token) = crate::account::token()
+            && let Some(body) = crate::stats::upload_due(Instant::now())
+        {
+            let url = ctrl.config.master_url.clone();
+            let log = logger.clone();
+            let _ = std::thread::Builder::new().name("mp-stats-upload".into()).spawn(move || {
+                match crate::master::put_profile(&url, &token, body.as_bytes()) {
+                    Ok(_) => log.info(format!("[stats] online profile updated: {body}")),
+                    Err(e) => {
+                        crate::stats::upload_failed();
+                        log.warn(format!("[stats] profile not updated (retry in a minute): {e}"));
+                    }
+                }
+            });
         }
         if !crate::chat::server_commands() {
             auth_requested = None;
@@ -1088,6 +1133,7 @@ fn run_ui_input_loop(
     // Clear suppression and overlay on clean shutdown.
     sync_suppression_flags(false, false);
     input::set_chat_key_block(0);
+    input::set_duel_key_block([0; 3]);
     let _ = hub.tick_shared_larp_hold(monotonic_ms());
     ctrl.ui.menu.close_menu();
     ctrl.ui.clear_hud();

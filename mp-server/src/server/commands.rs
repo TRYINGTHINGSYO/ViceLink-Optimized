@@ -343,6 +343,7 @@ impl Server {
                 }
             }
             "/duel" | "/1v1" => out.extend(self.duel_command(sender, &rest, now)),
+            "/duelrules" => out.extend(self.duel_rules(sender, &rest, admin, now)),
             "/forfeit" | "/giveup" => out.extend(self.end_duel_of(sender, "forfeited", now)),
             "/accept" | "/deny" if self.duel_answer_pending(sender, now) => {
                 out.extend(self.duel_answer(sender, cmd == "/accept", now));

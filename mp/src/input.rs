@@ -52,6 +52,8 @@ static CLOSE_LATCH_VK: AtomicU32 = AtomicU32::new(0);
 static PAD_CLOSE_LATCH_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 /// Chat key kept away from the game while in a session (`0` = none).
 static CHAT_BLOCK_VK: AtomicU32 = AtomicU32::new(0);
+/// 1v1 keys (interact, accept, decline) kept from the game while they mean something to us.
+static DUEL_BLOCK_VK: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 const PAD_CLOSE_LATCH_MAX_MS: u64 = 450;
 static CLOCK_EPOCH: OnceLock<Instant> = OnceLock::new();
 
@@ -75,6 +77,9 @@ pub fn arm_close_latch(vk: u32) {
 unsafe extern "system" fn mp_hub_blocks_vk(vk: u32, _user_data: usize) -> u8 {
     let chat = CHAT_BLOCK_VK.load(Ordering::Relaxed);
     if chat != 0 && vk == chat {
+        return 1;
+    }
+    if vk != 0 && DUEL_BLOCK_VK.iter().any(|b| b.load(Ordering::Relaxed) == vk) {
         return 1;
     }
     let until = CLOSE_LATCH_UNTIL_MS.load(Ordering::Acquire);
@@ -167,6 +172,13 @@ pub fn set_open_bindings(menu_key_vk: u32, pad_combo: PadCombo) {
 /// Keeps `vk` (the chat key) from reaching the game; `0` lets every key through again.
 pub fn set_chat_key_block(vk: u32) {
     CHAT_BLOCK_VK.store(vk, Ordering::Relaxed);
+}
+
+/// Keeps the 1v1 keys from the game (`0` = that one passes): interact, accept, decline.
+pub fn set_duel_key_block(vks: [u32; 3]) {
+    for (slot, vk) in DUEL_BLOCK_VK.iter().zip(vks) {
+        slot.store(vk, Ordering::Relaxed);
+    }
 }
 
 /// Keys that can't be bound: menu navigation (Enter, Esc, Backspace, arrows, numpad nav),

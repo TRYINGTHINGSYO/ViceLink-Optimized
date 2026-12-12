@@ -30,7 +30,10 @@ pub const DEFAULT_SKELETON_DUMP_KEY_VK: u32 = 0x2D;
 /// Default player display name.
 pub const DEFAULT_PLAYER_NAME: &str = "Player";
 /// Default public server list (master) base URL.
-pub const DEFAULT_MASTER_URL: &str = "https://servers.hykits.club";
+/// Vice Link's own list and account service (Cloudflare Worker, `cloud/`).
+pub const DEFAULT_MASTER_URL: &str = "https://vicelink.gottwoapples-cloud.workers.dev";
+/// The GotTwoApples default before Vice Link: a saved copy of it moves to [`DEFAULT_MASTER_URL`].
+const OLD_DEFAULT_MASTER_URL: &str = "https://servers.hykits.club";
 
 /// Process-wide live `empty_world` setting shared between `mp.ini` load / MP Settings menu and
 /// [`crate::sync::empty_world::EmptyWorldModule`] so mid-session toggles take effect on the next
@@ -195,6 +198,8 @@ pub struct MpConfig {
     pub voice_volume: u8,
     /// Aimed-at player's page (0 = off).
     pub interact_key: u32,
+    /// Duel invite sound: 0 = Vice Link chime, n = game sound n (`sound::GAME_SOUNDS`).
+    pub invite_sound: u8,
     /// Accept / decline a 1v1 invite while its card shows (0 = chat only: /accept, /deny).
     pub duel_accept_key: u32,
     pub duel_decline_key: u32,
@@ -218,6 +223,15 @@ pub struct MpConfig {
     pub max_players: u8,
     /// When hosting, let players damage and kill each other (default `false`).
     pub pvp: bool,
+    /// When hosting, 1v1 rules: kills that win (default 10), time limit in minutes (0 = none,
+    /// default 30) and arena radius in metres (default 60).
+    pub duel_first_to: u8,
+    pub duel_minutes: u16,
+    pub duel_arena_m: u16,
+    /// Duelists fight with the weapons they carry (true) or both get the server's duel set.
+    pub duel_own_weapons: bool,
+    /// When hosting, shared NPCs and zones (beta.8, test feature, default `false`).
+    pub npc_sync: bool,
     /// Our random friend id (`friend_key`, hex); generated on first start.
     pub friend_key: u64,
     /// Saved friends (`friends = Name#1234=<id hex>, ...`).
@@ -272,6 +286,7 @@ impl Default for MpConfig {
             voice_toggle: false,
             voice_volume: 100,
             interact_key: DEFAULT_INTERACT_KEY_VK,
+            invite_sound: 1,
             duel_accept_key: DEFAULT_DUEL_ACCEPT_KEY_VK,
             duel_decline_key: DEFAULT_DUEL_DECLINE_KEY_VK,
             nameplates: true,
@@ -283,6 +298,11 @@ impl Default for MpConfig {
             use_tunnel: true,
             server_port: DEFAULT_PORT,
             max_players: DEFAULT_MAX_PLAYERS,
+            duel_first_to: 10,
+            duel_minutes: 30,
+            duel_arena_m: 60,
+            npc_sync: false,
+            duel_own_weapons: true,
             pvp: false,
             server_password: String::new(),
             join_password: String::new(),
@@ -399,6 +419,11 @@ impl MpConfig {
                         cfg.interact_key = vk;
                     }
                 }
+                "invite_sound" => {
+                    if let Ok(n) = val.parse::<u8>() {
+                        cfg.invite_sound = n.min(crate::sound::GAME_SOUNDS.len() as u8);
+                    }
+                }
                 "duel_accept_key" => {
                     if let Some(vk) = parse_vk(val) {
                         cfg.duel_accept_key = vk;
@@ -459,6 +484,27 @@ impl MpConfig {
                 "pvp" | "friendly_fire" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.pvp = b;
+                    }
+                }
+                "duel_first_to" => {
+                    if let Ok(n) = val.parse::<u8>() {
+                        cfg.duel_first_to = n.clamp(1, 50);
+                    }
+                }
+                "duel_minutes" => {
+                    if let Ok(n) = val.parse::<u16>() {
+                        cfg.duel_minutes = n.min(120);
+                    }
+                }
+                "duel_arena_m" => {
+                    if let Ok(n) = val.parse::<u16>() {
+                        cfg.duel_arena_m = n.clamp(20, 300);
+                    }
+                }
+                "duel_weapons" => cfg.duel_own_weapons = !val.eq_ignore_ascii_case("set"),
+                "npc_sync" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.npc_sync = b;
                     }
                 }
                 "max_players" => {
@@ -567,6 +613,7 @@ impl MpConfig {
         out.push_str(&format!("voice_key = 0x{:02X} ; {} (hold to talk)\r\n", self.voice_key, vk_display_name(self.voice_key)));
         out.push_str(&format!("voice_volume = {} ; percent, 0-200\r\n", self.voice_volume));
         out.push_str(&format!("interact_key = 0x{:02X} ; {} (aim at a player: their page)\r\n", self.interact_key, vk_display_name(self.interact_key)));
+        out.push_str(&format!("invite_sound = {} ; 1v1 invite sound: 0 = Vice Link chime, 1-{} = game sounds (pick by ear in Settings)\r\n", self.invite_sound, crate::sound::GAME_SOUNDS.len()));
         out.push_str(&format!("duel_accept_key = 0x{:02X} ; {} (accept a 1v1)\r\n", self.duel_accept_key, vk_display_name(self.duel_accept_key)));
         out.push_str(&format!("duel_decline_key = 0x{:02X} ; {} (decline a 1v1)\r\n", self.duel_decline_key, vk_display_name(self.duel_decline_key)));
         out.push_str(&format!(
@@ -601,6 +648,11 @@ impl MpConfig {
         out.push_str(&format!("port = {}\r\n", self.server_port));
         out.push_str(&format!("max_players = {}\r\n", self.max_players));
         out.push_str(&format!("pvp = {}\r\n", self.pvp));
+        out.push_str(&format!("duel_first_to = {} ; kills that win a 1v1\r\n", self.duel_first_to));
+        out.push_str(&format!("duel_minutes = {} ; 1v1 time limit, 0 = none\r\n", self.duel_minutes));
+        out.push_str(&format!("duel_arena_m = {} ; 1v1 arena radius in metres\r\n", self.duel_arena_m));
+        out.push_str(&format!("npc_sync = {} ; when hosting: players near each other see the same people (test feature)\r\n", self.npc_sync));
+        out.push_str(&format!("duel_weapons = {} ; own = each fights with what they carry, set = both get the server's duel weapons\r\n", if self.duel_own_weapons { "own" } else { "set" }));
         out.push_str(&format!("password = {} ; empty = anyone can join\r\n", self.server_password));
         out.push_str("\r\n[sync]\r\n");
         out.push_str(&format!("pose_sync = {}\r\n", self.pose_sync));
@@ -705,7 +757,7 @@ pub fn sanitize_server_address(raw: &str) -> String {
 }
 
 /// Sanitizes the master server base URL: strips control characters, trims whitespace and any
-/// trailing `/`, falling back to [`DEFAULT_MASTER_URL`] when empty.
+/// trailing `/`, falling back to [`DEFAULT_MASTER_URL`] when empty or the old GotTwoApples default.
 pub fn sanitize_master_url(raw: &str) -> String {
     let clean: String = raw
         .trim()
@@ -714,7 +766,7 @@ pub fn sanitize_master_url(raw: &str) -> String {
         .take(256)
         .collect();
     let trimmed = clean.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(OLD_DEFAULT_MASTER_URL) {
         DEFAULT_MASTER_URL.into()
     } else {
         trimmed.to_owned()
@@ -944,6 +996,12 @@ mod tests {
             server_port: 27477,
             max_players: 16,
             pvp: true,
+            duel_first_to: 5,
+            duel_minutes: 0,
+            duel_arena_m: 150,
+            duel_own_weapons: false,
+            invite_sound: 7,
+            npc_sync: true,
             server_password: "hunter2".into(),
             join_password: "abc".into(),
             friend_key: 0x1234_5678_9abc_def0,
@@ -1006,7 +1064,7 @@ mod tests {
         assert!(cfg.public);
         assert!(!cfg.use_tunnel);
         assert_eq!(cfg.last_server, "192.168.1.50:7777");
-        assert_eq!(cfg.master_url, "https://servers.hykits.club");
+        assert_eq!(cfg.master_url, DEFAULT_MASTER_URL, "the old default moves to Vice Link's own");
 
         // Garbage values fall back cleanly to defaults without panicking.
         let broken = "menu_key = not_a_key\npad_combo = bogus\nshow_hud = maybe\nempty_world = bogus\nplayer_name =   \nmaster_url =   ///  \n";

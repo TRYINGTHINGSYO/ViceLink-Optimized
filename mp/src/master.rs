@@ -471,6 +471,16 @@ struct TicketBody {
 }
 
 fn auth_post(master_url: &str, endpoint: &str, bearer: Option<&str>, body: &[u8]) -> Result<(u32, Vec<u8>), String> {
+    auth_request("POST", master_url, endpoint, bearer, body)
+}
+
+/// Replaces our online profile (`PUT /v1/profile`, beta.7: the stats).
+pub fn put_profile(master_url: &str, token: &str, body: &[u8]) -> Result<(), String> {
+    let (status, resp) = auth_request("PUT", master_url, "/v1/profile", Some(token), body)?;
+    if status == 200 { Ok(()) } else { Err(extract_http_error(status, &resp)) }
+}
+
+fn auth_request(method: &str, master_url: &str, endpoint: &str, bearer: Option<&str>, body: &[u8]) -> Result<(u32, Vec<u8>), String> {
     let parsed = parse_master_url(master_url)?;
     if !parsed.secure && !gottwoapples_mp_server::winhttp::is_loopback_host(&parsed.host) {
         return Err("sign-in needs an https:// server list".to_owned());
@@ -481,7 +491,7 @@ fn auth_post(master_url: &str, endpoint: &str, bearer: Option<&str>, body: &[u8]
     if let Some(a) = auth.as_deref() {
         headers.push(("Authorization", a));
     }
-    winhttp_request("POST", &parsed, &path, &headers, Some(body))
+    winhttp_request(method, &parsed, &path, &headers, Some(body))
 }
 
 /// Starts a Fluxer sign-in: the reply holds the page to open and the poll secret.

@@ -436,8 +436,9 @@ mod ev_tag {
     pub const PLAYER_HIT: u8 = 16;
     pub const HEALTH: u8 = 17;
     pub const FRIEND_ID: u8 = 18;
+    pub const ZONE_STATE: u8 = 19;
     /// Highest known tag; anything above decodes as [`super::EventPayload::Unknown`].
-    pub const LAST_KNOWN: u8 = FRIEND_ID;
+    pub const LAST_KNOWN: u8 = ZONE_STATE;
 }
 
 /// Largest health damage one [`EventPayload::PlayerHit`] may carry.
@@ -484,6 +485,10 @@ pub enum EventPayload {
     /// The sender's stable friend id (random per install, never 0). Its last 4 decimal digits
     /// are the `#1234` part of the friend code.
     FriendId { id: u64 },
+    /// Server -> client (NPC sync, beta.8, only to `NPC_SYNC` clients): the receiver's zone.
+    /// `owner_id` = the player whose ambient people the receiver sees (its own id: it owns its
+    /// zone); `followers` = how many players follow the receiver's zone (0 unless it owns one).
+    ZoneState { owner_id: u16, followers: u8 },
     /// Unrecognized future event tag preserved opaquely so older clients ignore it without
     /// breaking the reliable channel and servers can relay it unchanged.
     Unknown { tag: u8, data: Vec<u8> },
@@ -507,6 +512,7 @@ impl EventPayload {
             Self::PlayerHit { .. } => 8,
             Self::Health { .. } => 4,
             Self::FriendId { .. } => 8,
+            Self::ZoneState { .. } => 3,
             Self::Unknown { data, .. } => data.len(),
         }
     }
@@ -617,6 +623,12 @@ impl EventPayload {
                 }
                 w.u8(ev_tag::FRIEND_ID).u64(*id);
             }
+            Self::ZoneState { owner_id, followers } => {
+                if *owner_id == 0 {
+                    return Err(EncodeError::InvalidValue("zone owner id cannot be 0"));
+                }
+                w.u8(ev_tag::ZONE_STATE).u16(*owner_id).u8(*followers);
+            }
             Self::Unknown { tag, data } => {
                 if *tag == 0 || *tag <= ev_tag::LAST_KNOWN {
                     return Err(EncodeError::InvalidValue("unknown event tag overlaps known tag"));
@@ -705,6 +717,13 @@ impl EventPayload {
                     return Err(DecodeError::Malformed("zero friend id"));
                 }
                 Self::FriendId { id }
+            }
+            ev_tag::ZONE_STATE => {
+                let (owner_id, followers) = (r.u16()?, r.u8()?);
+                if owner_id == 0 {
+                    return Err(DecodeError::Malformed("zone owner id cannot be 0"));
+                }
+                Self::ZoneState { owner_id, followers }
             }
             0 => return Err(DecodeError::Malformed("zero reliable event tag")),
             other => {

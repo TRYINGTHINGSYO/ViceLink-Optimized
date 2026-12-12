@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Your own totals (beta.7): PvP kills and deaths, 1v1 wins, losses and draws. Kept in
+//! `stats.txt` in the mod folder and, while signed in, sent to your online profile
+//! (`PUT /v1/profile`) at most once a minute. Only numbers: no names, no places, no times.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const UPLOAD_EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub kills: u32,
+    pub deaths: u32,
+    pub duel_wins: u32,
+    pub duel_losses: u32,
+    pub duel_draws: u32,
+}
+
+#[derive(Default)]
+struct State {
+    stats: Stats,
+    path: Option<PathBuf>,
+    /// Changed since the last upload.
+    unsent: bool,
+    last_upload: Option<Instant>,
+    /// The Account page needs a redraw.
+    dirty: bool,
+    log: Option<crate::logger::LogHandle>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(State::default))
+}
+
+pub fn parse(text: &str) -> Stats {
+    let mut s = Stats::default();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let Ok(n) = v.trim().parse::<u32>() else { continue };
+        match k.trim() {
+            "kills" => s.kills = n,
+            "deaths" => s.deaths = n,
+            "duel_wins" => s.duel_wins = n,
+            "duel_losses" => s.duel_losses = n,
+            "duel_draws" => s.duel_draws = n,
+            _ => {}
+        }
+    }
+    s
+}
+
+pub fn render(s: &Stats) -> String {
+    format!(
+        "kills = {}\r\ndeaths = {}\r\nduel_wins = {}\r\nduel_losses = {}\r\nduel_draws = {}\r\n",
+        s.kills, s.deaths, s.duel_wins, s.duel_losses, s.duel_draws
+    )
+}
+
+/// The profile body: `{"stats": {...}}`.
+pub fn profile_json(s: &Stats) -> String {
+    serde_json::json!({ "stats": {
+        "kills": s.kills, "deaths": s.deaths,
+        "duel_wins": s.duel_wins, "duel_losses": s.duel_losses, "duel_draws": s.duel_draws,
+    }})
+    .to_string()
+}
+
+/// Loads `stats.txt` from the mod folder (missing = all zero).
+pub fn init(data_dir: &Path, log: Option<crate::logger::LogHandle>) {
+    let path = data_dir.join("stats.txt");
+    let (stats, how) = match std::fs::read_to_string(&path) {
+        Ok(t) => (parse(&t), "loaded".to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Stats::default(), "new (no stats.txt yet)".to_owned()),
+        Err(e) => (Stats::default(), format!("could not read stats.txt ({e}), starting from zero")),
+    };
+    if let Some(l) = &log {
+        l.info(format!("[stats] {how}: {}", summary(&stats)));
+    }
+    with(|s| {
+        s.stats = stats;
+        s.path = Some(path);
+        s.dirty = true;
+        s.log = log;
+    });
+}
+
+fn summary(s: &Stats) -> String {
+    format!("kills {} deaths {} | 1v1 won {} lost {} draw {}", s.kills, s.deaths, s.duel_wins, s.duel_losses, s.duel_draws)
+}
+
+
+pub fn current() -> Stats {
+    with(|s| s.stats)
+}
+
+fn add(what: &str, f: impl FnOnce(&mut Stats)) {
+    with(|s| {
+        f(&mut s.stats);
+        s.unsent = true;
+        s.dirty = true;
+        let saved = match s.path.as_ref().map(|p| std::fs::write(p, render(&s.stats))) {
+            Some(Ok(())) => String::new(),
+            Some(Err(e)) => format!(" (NOT saved: {e})"),
+            None => " (not saved: stats not started)".to_owned(),
+        };
+        if let Some(l) = &s.log {
+            l.info(format!("[stats] +1 {what}: {}{saved}", summary(&s.stats)));
+        }
+    });
+}
+
+pub fn on_kill() {
+    add("kill", |s| s.kills = s.kills.saturating_add(1));
+}
+
+pub fn on_death() {
+    add("death", |s| s.deaths = s.deaths.saturating_add(1));
+}
+
+/// A 1v1 of ours ended: `Some(true)` won, `Some(false)` lost, `None` a draw.
+pub fn on_duel(won: Option<bool>) {
+    let what = match won {
+        Some(true) => "1v1 win",
+        Some(false) => "1v1 loss",
+        None => "1v1 draw",
+    };
+    add(what, |s| match won {
+        Some(true) => s.duel_wins = s.duel_wins.saturating_add(1),
+        Some(false) => s.duel_losses = s.duel_losses.saturating_add(1),
+        None => s.duel_draws = s.duel_draws.saturating_add(1),
+    });
+}
+
+/// Whether the Account page should redraw.
+pub fn take_dirty() -> bool {
+    with(|s| std::mem::take(&mut s.dirty))
+}
+
+/// The profile body to send now (changed, and a minute since the last try), marking it sent.
+pub fn upload_due(now: Instant) -> Option<String> {
+    with(|s| {
+        if !s.unsent || s.last_upload.is_some_and(|t| now.saturating_duration_since(t) < UPLOAD_EVERY) {
+            return None;
+        }
+        s.unsent = false;
+        s.last_upload = Some(now);
+        Some(profile_json(&s.stats))
+    })
+}
+
+/// The upload failed: try again next time.
+pub fn upload_failed() {
+    with(|s| s.unsent = true);
+}
+
+/// "12 kills · 7 deaths" and "1v1: 3 won · 1 lost · 0 draws" for the Account page.
+pub fn lines(s: &Stats) -> (String, String) {
+    (
+        format!("{} kills · {} deaths", s.kills, s.deaths),
+        format!("{} won · {} lost · {} draws", s.duel_wins, s.duel_losses, s.duel_draws),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stats_file_roundtrip_ignores_junk_and_uploads_once_a_minute() {
+        let s = Stats { kills: 12, deaths: 7, duel_wins: 3, duel_losses: 1, duel_draws: 2 };
+        assert_eq!(parse(&render(&s)), s);
+        assert_eq!(parse("kills = x\njunk\ndeaths=4"), Stats { deaths: 4, ..Stats::default() });
+        assert_eq!(profile_json(&s), r#"{"stats":{"deaths":7,"duel_draws":2,"duel_losses":1,"duel_wins":3,"kills":12}}"#);
+        let t = Instant::now();
+        with(|st| *st = State::default());
+        assert!(upload_due(t).is_none(), "nothing changed");
+        on_kill();
+        on_duel(None);
+        assert_eq!((current().kills, current().duel_draws), (1, 1));
+        assert!(upload_due(t).is_some());
+        on_death();
+        assert!(upload_due(t + Duration::from_secs(30)).is_none(), "at most once a minute");
+        assert!(upload_due(t + UPLOAD_EVERY).is_some());
+        upload_failed();
+        assert!(upload_due(t + UPLOAD_EVERY * 2).is_some(), "retried after a failure");
+    }
+}

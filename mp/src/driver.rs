@@ -482,7 +482,7 @@ impl SessionDriver {
                             crate::chat::push_line("Server", &format!("{who} wants to teleport to you: /accept or /deny"), now);
                             crate::toasts::push(crate::toasts::ToastKind::Whisper, format!("{who} wants to teleport to you (/accept)"), now);
                         }
-                        ev @ (Sev::DuelInvite { .. } | Sev::DuelStart { .. } | Sev::DuelScore { .. } | Sev::DuelEnd { .. }) => {
+                        ev @ (Sev::DuelInvite { .. } | Sev::DuelStart { .. } | Sev::DuelScore { .. } | Sev::DuelEnd { .. } | Sev::DuelDraw { .. }) => {
                             let fb = crate::duel::on_event(&ev, &name, now);
                             let log = |m: String| {
                                 if let Some(l) = self.logger.as_ref() {
@@ -494,23 +494,41 @@ impl SessionDriver {
                                     if let Sev::DuelInvite { from, first_to, .. } = ev {
                                         log(format!("[duel] {} (id={from}) challenges us, first to {first_to}", name(from)));
                                     }
-                                    crate::sound::chime();
+                                    if !crate::sound::invite() {
+                                        log("[duel] invite chime could not play (no sound device or Windows refused it)".into());
+                                    }
                                 }
                                 crate::duel::Feedback::Started => {
                                     if let Sev::DuelStart { a, b, radius, ref loadout, .. } = ev {
-                                        log(format!("[duel] started: {} vs {} (arena {radius:.0} m, {} weapons)", name(a), name(b), loadout.len()));
+                                        log(format!(
+                                            "[duel] started: {} vs {} (arena {radius:.0} m, {})",
+                                            name(a),
+                                            name(b),
+                                            if loadout.is_empty() { "own weapons".to_owned() } else { format!("{} duel weapons", loadout.len()) }
+                                        ));
                                     }
                                 }
                                 crate::duel::Feedback::Ended { won } => {
+                                    crate::stats::on_duel(Some(won));
                                     if let Sev::DuelEnd { winner_kills, loser_kills, ref reason, .. } = ev {
                                         log(format!("[duel] over: we {} {winner_kills}-{loser_kills} ({reason})", if won { "won" } else { "lost" }));
                                     }
                                 }
-                                crate::duel::Feedback::None => {
-                                    if let Sev::DuelEnd { winner, loser, winner_kills, loser_kills, .. } = ev {
-                                        crate::chat::push_line("Server", &format!("{} won a 1v1 against {} ({winner_kills}-{loser_kills})", name(winner), name(loser)), now);
+                                crate::duel::Feedback::Draw => {
+                                    crate::stats::on_duel(None);
+                                    if let Sev::DuelDraw { kills, ref reason, .. } = ev {
+                                        log(format!("[duel] over: a draw {kills}-{kills} ({reason})"));
                                     }
                                 }
+                                crate::duel::Feedback::None => match ev {
+                                    Sev::DuelEnd { winner, loser, winner_kills, loser_kills, .. } => {
+                                        crate::chat::push_line("Server", &format!("{} won a 1v1 against {} ({winner_kills}-{loser_kills})", name(winner), name(loser)), now);
+                                    }
+                                    Sev::DuelDraw { a, b, kills, .. } => {
+                                        crate::chat::push_line("Server", &format!("{} and {} drew a 1v1 ({kills}-{kills})", name(a), name(b)), now);
+                                    }
+                                    _ => {}
+                                },
                             }
                         }
                         _ => {}

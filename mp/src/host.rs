@@ -608,6 +608,11 @@ impl HostManager {
             data_dir: Some(paths.data_dir.clone()),
             logger: server_logger,
             password: config.server_password.clone(),
+            duel_first_to: config.duel_first_to,
+            duel_minutes: config.duel_minutes,
+            duel_arena_m: f32::from(config.duel_arena_m),
+            npc_sync: config.npc_sync,
+            duel_own_weapons: config.duel_own_weapons,
             // The list service we browse with also vouches for Fluxer sign-ins (beta.5).
             accounts_url: if config.master_url.starts_with("https://") {
                 config.master_url.trim_end_matches('/').to_owned()

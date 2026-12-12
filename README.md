@@ -84,7 +84,7 @@ Get-FileHash .\ViceLink-v1.0.2-beta.7-FULL.zip   # compare with SHA256SUMS.txt
 | Aimed player's page (1v1, teleport, friend) | `G` | — |
 | Accept / decline a 1v1 | `Y` / `X` | — |
 
-Every key can be changed in `mods\ViceLink\mp.ini` (menu and chat keys also in **Settings**).
+Every key can be changed in **Settings** (or in `mods\ViceLink\mp.ini`). The `G`, `Y` and `X` keys reach the game as usual, except while they mean something to the mod: `G` while a `[G] Name` hint shows, `Y` / `X` while an invite waits.
 
 ---
 
@@ -105,15 +105,17 @@ Every key can be changed in `mods\ViceLink\mp.ini` (menu and chat keys also in *
 - PvP with every weapon in the game (218), fair damage scaled to the victim's health, kill feed with weapon icons, death screen.
 - **1v1 duels:** aim at a player and press `G`, or `/duel <player>`. An invite card with a chime and a timer appears, and you answer with `Y` or `X`. Then:
   - a 3-2-1-FIGHT countdown;
-  - the same weapons for both, with endless ammo;
+  - your own weapons with endless ammo (or the same weapon set for both, if the host picks it);
   - only the two of you can hurt each other;
-  - first to 10 kills wins;
-  - a score bar, and a VICTORY / DEFEAT card at the end;
-  - the arena is 60 m; respawns stay inside it.
+  - first to 10 kills wins, within 30 minutes (when time runs out, the most kills wins; equal is a draw);
+  - a score bar with the time left, and a VICTORY / DEFEAT / DRAW card at the end;
+  - the arena is 60 m; respawns stay inside it;
+  - the host changes kills, time, arena size and weapons in **Host Settings → 1v1 Duel Settings**, even during a session.
+- Your kills, deaths and 1v1 results are counted on the **Account** page (and on your online profile when signed in).
 
 **Talking**
 - Text chat with whispers (`/w`, `/r`), `/me`, nearby chat (`/l`) and notifications.
-- Proximity voice chat: hold to talk or Open Mic. The mic opens only while you talk.
+- Proximity voice chat in stereo (you hear where people are): hold to talk or Open Mic. The mic opens only while you talk.
 
 **Getting around**
 - `/tp <player>` (the server decides: off / ask / on). It works in a vehicle when you drive, and everyone in the car comes along.
@@ -137,17 +139,16 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | MP character, respawn at spawn points, death screen, notifications, scoreboard key | 🧪 In testing (beta.5–6) |
 | Chat commands, admins, Light World | 🧪 In testing (beta.6) |
 | Proximity voice chat | 🧪 In testing (beta.6) |
-| Teleport in a vehicle, 1v1 duels, new name and look | 🧪 In testing (beta.7, built and unit-tested, not yet played) |
-| Accounts and server list on Cloudflare | 🧪 Code ready, not deployed yet |
+| Teleport in a vehicle, 1v1 duels and their settings, stereo voice, stats, new name and look | 🧪 In testing (beta.7, built and unit-tested, not yet played) |
+| Shared NPCs and zones (`npc_sync`, off by default) | 🧪 Built and tested without the game, not played yet |
+| Accounts and server list on Cloudflare | 🧪 Server list live; Fluxer sign-in waits for the app setup |
 
 **Known limits**
 - Only game build `1.0.2.1` (the game addresses are build-specific).
 - Duels need an MP character. Jason and Lucia respawn at the hospital, which would end a duel.
-- Duel weapons stay in your inventory after the duel (the game offers no safe "remove all weapons" call here).
-- Aiming at a player doesn't check walls, so the `G` hint can show through a wall.
+- With the **Duel Set** option, its weapons stay in your inventory after the duel: this game build has no proven call that removes one weapon, and a wrong guess could take your own weapons too. That's why your own weapons are the default.
 - The invite chime is made by the mod (no game UI sound could be confirmed for this build).
 - Weapon icons need `icons.rgba`, built from your own game files. It isn't shipped, so without it weapons show as text.
-- Not done yet: shared NPCs and zones, stereo voice, stats on the online profile.
 
 ---
 

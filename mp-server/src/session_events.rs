@@ -55,27 +55,31 @@ pub enum SessionEvent {
     Teleport { to: u16, pos: [f32; 3] },
     /// Player `from` asks to teleport to us (`/accept` or `/deny`).
     TeleportAsk { from: u16 },
-    /// Player `from` challenges us to a 1v1, first to `first_to`; answer within `secs`.
-    DuelInvite { from: u16, first_to: u8, secs: u8 },
+    /// Player `from` challenges us to a 1v1, first to `first_to`, `minutes` long (0 = no limit);
+    /// answer within `secs`.
+    DuelInvite { from: u16, first_to: u8, secs: u8, minutes: u16 },
     /// A duel between `a` and `b` starts (sent to every duel-capable player, so others know
     /// not to hit them). Arena: `center`, `radius` m; `loadout`: weapon hashes, same for both.
-    DuelStart { a: u16, b: u16, center: [f32; 3], radius: f32, first_to: u8, loadout: Vec<u32> },
+    /// `limit_secs`: time limit after the 3-2-1 (0 = none).
+    DuelStart { a: u16, b: u16, center: [f32; 3], radius: f32, first_to: u8, loadout: Vec<u32>, limit_secs: u32 },
     /// Kills so far in the duel of `a` and `b`.
     DuelScore { a: u16, a_kills: u8, b: u16, b_kills: u8 },
     /// The duel is over. `winner` 0 = nobody (cancelled). `reason`: short text for the end card.
     DuelEnd { winner: u16, loser: u16, winner_kills: u8, loser_kills: u8, reason: String },
+    /// The duel of `a` and `b` ended level at `kills` each (time up).
+    DuelDraw { a: u16, b: u16, kills: u8, reason: String },
 }
 
-pub fn encode_duel_invite(from: u16, first_to: u8, secs: u8) -> EventPayload {
-    EventPayload::Chat { text: format!("{PREFIX}DI:{from}:{first_to}:{secs}") }
+pub fn encode_duel_invite(from: u16, first_to: u8, secs: u8, minutes: u16) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}DI:{from}:{first_to}:{secs}:{minutes}") }
 }
 
 /// At most 8 loadout weapons (each 8 hex digits) fit easily in one line.
-pub fn encode_duel_start(a: u16, b: u16, center: [f32; 3], radius: f32, first_to: u8, loadout: &[u32]) -> EventPayload {
+pub fn encode_duel_start(a: u16, b: u16, center: [f32; 3], radius: f32, first_to: u8, loadout: &[u32], limit_secs: u32) -> EventPayload {
     let weapons: Vec<String> = loadout.iter().take(8).map(|w| format!("{w:08x}")).collect();
     EventPayload::Chat {
         text: format!(
-            "{PREFIX}DS:{a}:{b}:{:.1},{:.1},{:.1}:{radius:.0}:{first_to}:{}",
+            "{PREFIX}DS:{a}:{b}:{:.1},{:.1},{:.1}:{radius:.0}:{first_to}:{}:{limit_secs}",
             center[0],
             center[1],
             center[2],
@@ -90,6 +94,10 @@ pub fn encode_duel_score(a: u16, a_kills: u8, b: u16, b_kills: u8) -> EventPaylo
 
 pub fn encode_duel_end(winner: u16, loser: u16, winner_kills: u8, loser_kills: u8, reason: &str) -> EventPayload {
     text_event(format!("{PREFIX}DE:{winner}:{loser}:{winner_kills}:{loser_kills}:"), reason)
+}
+
+pub fn encode_duel_draw(a: u16, b: u16, kills: u8, reason: &str) -> EventPayload {
+    text_event(format!("{PREFIX}DD:{a}:{b}:{kills}:"), reason)
 }
 
 /// Most spawn points one `$G2MP:S:` line carries (each takes about 26 bytes of 200).
@@ -356,8 +364,9 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
         "Q" => Some(SessionEvent::TeleportAsk { from: body.parse().ok()? }),
         "DI" => {
             let mut f = body.split(':');
-            let ev = SessionEvent::DuelInvite { from: f.next()?.parse().ok()?, first_to: f.next()?.parse().ok()?, secs: f.next()?.parse().ok()? };
-            f.next().is_none().then_some(ev)
+            let (from, first_to, secs) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+            let minutes = f.next()?.parse().ok()?;
+            f.next().is_none().then_some(SessionEvent::DuelInvite { from, first_to, secs, minutes })
         }
         "DS" => {
             let mut f = body.split(':');
@@ -369,8 +378,9 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
                 "" => Vec::new(),
                 w => w.split(',').map(|h| u32::from_str_radix(h, 16).ok()).collect::<Option<Vec<_>>>()?,
             };
+            let limit_secs = f.next()?.parse().ok()?;
             (radius.is_finite() && radius > 0.0 && f.next().is_none())
-                .then_some(SessionEvent::DuelStart { a, b, center, radius, first_to, loadout })
+                .then_some(SessionEvent::DuelStart { a, b, center, radius, first_to, loadout, limit_secs })
         }
         "DC" => {
             let mut f = body.split(':');
@@ -389,6 +399,15 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
                 loser: f.next()?.parse().ok()?,
                 winner_kills: f.next()?.parse().ok()?,
                 loser_kills: f.next()?.parse().ok()?,
+                reason: unescape_field(f.next()?)?,
+            })
+        }
+        "DD" => {
+            let mut f = body.splitn(4, ':');
+            Some(SessionEvent::DuelDraw {
+                a: f.next()?.parse().ok()?,
+                b: f.next()?.parse().ok()?,
+                kills: f.next()?.parse().ok()?,
                 reason: unescape_field(f.next()?)?,
             })
         }
@@ -471,13 +490,13 @@ mod tests {
     #[test]
     fn duel_events_roundtrip() {
         assert_eq!(
-            decode_session_event(&server_ev(encode_duel_invite(4, 10, 20))),
-            Some(SessionEvent::DuelInvite { from: 4, first_to: 10, secs: 20 })
+            decode_session_event(&server_ev(encode_duel_invite(4, 10, 20, 30))),
+            Some(SessionEvent::DuelInvite { from: 4, first_to: 10, secs: 20, minutes: 30 })
         );
-        let start = encode_duel_start(4, 9, [-1234.56, 88.25, 30.0], 60.0, 10, &[0x362c337e, 0x241c85a2]);
+        let start = encode_duel_start(4, 9, [-1234.56, 88.25, 30.0], 60.0, 10, &[0x362c337e, 0x241c85a2], 1800);
         assert_eq!(
             decode_session_event(&server_ev(start)),
-            Some(SessionEvent::DuelStart { a: 4, b: 9, center: [-1234.6, 88.2, 30.0], radius: 60.0, first_to: 10, loadout: vec![0x362c337e, 0x241c85a2] })
+            Some(SessionEvent::DuelStart { a: 4, b: 9, center: [-1234.6, 88.2, 30.0], radius: 60.0, first_to: 10, loadout: vec![0x362c337e, 0x241c85a2], limit_secs: 1800 })
         );
         assert_eq!(
             decode_session_event(&server_ev(encode_duel_score(4, 3, 9, 7))),
@@ -487,8 +506,12 @@ mod tests {
             decode_session_event(&server_ev(encode_duel_end(9, 4, 10, 3, "first to 10: done"))),
             Some(SessionEvent::DuelEnd { winner: 9, loser: 4, winner_kills: 10, loser_kills: 3, reason: "first to 10: done".into() })
         );
+        assert_eq!(
+            decode_session_event(&server_ev(encode_duel_draw(4, 9, 3, "time up"))),
+            Some(SessionEvent::DuelDraw { a: 4, b: 9, kills: 3, reason: "time up".into() })
+        );
         // A start with no loadout still parses; a broken one does not.
-        assert!(matches!(decode_session_event(&server_ev(encode_duel_start(1, 2, [0.0; 3], 50.0, 5, &[]))), Some(SessionEvent::DuelStart { .. })));
+        assert!(matches!(decode_session_event(&server_ev(encode_duel_start(1, 2, [0.0; 3], 50.0, 5, &[], 0))), Some(SessionEvent::DuelStart { .. })));
         assert_eq!(decode_session_event(&server_ev(EventPayload::Chat { text: "$G2MP:DS:1:2:0,0,0:0:5:".into() })), None);
         assert_eq!(decode_session_event(&server_ev(EventPayload::Chat { text: "$G2MP:T:1:nan,0,0".into() })), None);
     }

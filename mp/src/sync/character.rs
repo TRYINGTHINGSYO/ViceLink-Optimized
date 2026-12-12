@@ -188,6 +188,8 @@ struct DuelBody {
     frozen: bool,
     infinite: bool,
     last_check: Option<Instant>,
+    /// Weapons the body carried before the duel set was given (for the after-duel log).
+    carried_before: Vec<u32>,
 }
 
 impl CharacterModule {
@@ -294,6 +296,13 @@ impl CharacterModule {
         Self::n(ctx, gt, key, fallback, &[Arg::Handle(h)]).map_or(0, natives::ret_u32)
     }
 
+    /// Every carriable weapon the ped has.
+    fn carried(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle) -> Vec<u32> {
+        crate::weapons::carriable_hashes()
+            .filter(|&w| Self::flag(ctx, gt, "native.has_ped_got_weapon", rva::HAS_PED_GOT_WEAPON, &[Arg::Handle(h), Arg::U32(w), Arg::I32(0), Arg::Bool(false)]))
+            .collect()
+    }
+
     fn capture(ctx: &TickCtx<'_>, gt: &GameThread, h: ScriptHandle) -> Carry {
         let mut c = Carry {
             group: Self::u32_of(ctx, gt, "native.get_ped_relationship_group_hash", rva::GET_PED_RELATIONSHIP_GROUP_HASH, h),
@@ -303,11 +312,7 @@ impl CharacterModule {
             health: Self::i32_of(ctx, gt, "native.get_entity_health", rva::GET_ENTITY_HEALTH, h),
             weapons: Vec::new(),
         };
-        for w in crate::weapons::carriable_hashes() {
-            if Self::flag(ctx, gt, "native.has_ped_got_weapon", rva::HAS_PED_GOT_WEAPON, &[Arg::Handle(h), Arg::U32(w), Arg::I32(0), Arg::Bool(false)]) {
-                c.weapons.push(w);
-            }
-        }
+        c.weapons = Self::carried(ctx, gt, h);
         c
     }
 
@@ -762,7 +767,15 @@ impl CharacterModule {
             }
             if self.duel.infinite {
                 let _ = Self::n(ctx, gt, "native.set_ped_infinite_ammo_all", rva::SET_PED_INFINITE_AMMO_ALL, &[Arg::Handle(h), Arg::Bool(false)]);
-                self.log(ctx, "[duel] over: endless ammo off, body free".into());
+                // What the duel left behind: the data a future "take the duel set back" needs.
+                let now = Self::carried(ctx, gt, h);
+                let added: Vec<String> = now.iter().filter(|w| !self.duel.carried_before.contains(w)).map(|w| format!("{w:#010x}")).collect();
+                self.log(ctx, format!(
+                    "[duel] over: endless ammo off, body free; carries {} weapons (was {}), added by the duel: [{}]",
+                    now.len(),
+                    self.duel.carried_before.len(),
+                    added.join(", ")
+                ));
             }
             self.duel = DuelBody::default();
             return;
@@ -774,6 +787,9 @@ impl CharacterModule {
         }
         if self.duel.armed_body != body.entity {
             self.duel.armed_body = body.entity;
+            if self.duel.carried_before.is_empty() {
+                self.duel.carried_before = Self::carried(ctx, gt, h);
+            }
             let mut given = 0;
             for &w in &loadout {
                 if !matches!(arm_ped_with_weapon(gt, ped_ctx, body.entity, body.entity_id, w), gottwoapples_game::ped::ArmResult::Failed) {
@@ -782,7 +798,11 @@ impl CharacterModule {
             }
             self.duel.infinite = Self::n(ctx, gt, "native.set_ped_infinite_ammo_all", rva::SET_PED_INFINITE_AMMO_ALL, &[Arg::Handle(h), Arg::Bool(true)]).is_some();
             self.duel.last_check = None;
-            self.log(ctx, format!("[duel] body {:#x} armed: {given}/{} duel weapons, endless ammo {}", body.entity, loadout.len(), self.duel.infinite));
+            if loadout.is_empty() {
+                self.log(ctx, format!("[duel] body {:#x}: own weapons ({} carried), endless ammo {}", body.entity, self.duel.carried_before.len(), self.duel.infinite));
+            } else {
+                self.log(ctx, format!("[duel] body {:#x} armed: {given}/{} duel weapons, endless ammo {}", body.entity, loadout.len(), self.duel.infinite));
+            }
         }
         // Only duel weapons in hand (fists count as not one): checked twice a second.
         if !loadout.is_empty() && self.duel.last_check.is_none_or(|t| ctx.now.saturating_duration_since(t) >= Duration::from_millis(500)) {
@@ -851,6 +871,10 @@ impl SyncModule for CharacterModule {
         let Some(gt) = ctx.game else { return };
         if ctx.title_base == 0 || !ctx.rvas.loaded {
             return;
+        }
+        // Invite sounds the player picked from the game (queued from any thread, played here).
+        if let Some(line) = crate::sound::service(ctx, gt) {
+            self.log(ctx, line);
         }
         // After the session only an active body needs work (the way back).
         if !self.in_session && matches!(self.phase, Phase::Idle) {

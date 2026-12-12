@@ -61,6 +61,7 @@ fn glyph(c: char) -> Option<[&'static str; 7]> {
         'S' => [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
         'T' => ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
         'V' => ["#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."],
+        'W' => ["#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"],
         'Y' => ["#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."],
         ' ' => [".....", ".....", ".....", ".....", ".....", ".....", "....."],
         _ => return None,
@@ -156,7 +157,7 @@ fn invite(b: &mut QuadBuilder<'_>, i: &DuelInviteCard, vw: f32, scale: f32) {
     let line_px = (16.0 * scale).round();
     let line = b.atlas().truncate_to_width(line_px, &format!("{} challenges you", i.from), x + w - pad - tx);
     b.push_text(tx, y + pad + small + (6.0 * scale).round(), line_px, &line, TEXT, true);
-    b.push_text(tx, y + pad + small + line_px + (12.0 * scale).round(), small, &format!("First to {} kills", i.first_to), MUTED, false);
+    b.push_text(tx, y + pad + small + line_px + (12.0 * scale).round(), small, &rules_line(i.first_to, i.minutes), MUTED, false);
     // Keys.
     let ky = y + h - pad - (30.0 * scale).round();
     let used = key_chip(b, x + pad, ky, scale, &i.accept_key, "ACCEPT", CYAN);
@@ -208,7 +209,12 @@ fn score_bar(b: &mut QuadBuilder<'_>, s: &DuelScoreBar, warning: Option<&str>, v
         b.push_rect((cx - off - pip).round(), py, pip, pip, if k < usize::from(s.my_kills) { PINK } else { PIP_OFF });
         b.push_rect((cx + off).round(), py, pip, pip, if k < usize::from(s.their_kills) { CYAN } else { PIP_OFF });
     }
-    centered(b, cx, py - small - (4.0 * scale).round(), small, &format!("FIRST TO {}", s.first_to), MUTED);
+    let ry = py - small - (4.0 * scale).round();
+    match s.secs_left {
+        // The clock turns red in the last minute.
+        Some(left) => centered(b, cx, ry, small, &format!("FIRST TO {}   {}:{:02}", s.first_to, left / 60, left % 60), if left <= 60 { RED } else { MUTED }),
+        None => centered(b, cx, ry, small, &format!("FIRST TO {}", s.first_to), MUTED),
+    }
     if let Some(warn) = warning {
         let px = (14.0 * scale).round();
         let ww = b.atlas().measure_text(px, warn).width + pad * 2.0;
@@ -251,6 +257,10 @@ fn big_text(b: &mut QuadBuilder<'_>, big: &DuelBig, reason: &str, vw: f32, vh: f
     }
 }
 
+fn rules_line(first_to: u8, minutes: u16) -> String {
+    if minutes == 0 { format!("First to {first_to} kills") } else { format!("First to {first_to} kills  ·  {minutes} min") }
+}
+
 /// "[G]  Name" under the crosshair.
 pub(crate) fn prompt(b: &mut QuadBuilder<'_>, text: &str, vw: f32, vh: f32, scale: f32) {
     let px = (14.0 * scale).round();
@@ -269,11 +279,11 @@ mod tests {
 
     #[test]
     fn every_glyph_is_five_by_seven_and_the_texts_we_draw_exist() {
-        for c in "0123456789ACDEFGHIORSTVY ".chars() {
+        for c in "0123456789ACDEFGHIORSTVWY ".chars() {
             let g = glyph(c).unwrap();
             assert!(g.iter().all(|r| r.len() == 5 && r.bytes().all(|b| b == b'#' || b == b'.')), "{c}");
         }
-        for word in ["1V1", "FIGHT", "VICTORY", "DEFEAT", "3", "2", "1", "10"] {
+        for word in ["1V1", "FIGHT", "VICTORY", "DEFEAT", "DRAW", "3", "2", "1", "10"] {
             assert!(word.chars().all(|c| glyph(c).is_some()), "{word}");
         }
         assert_eq!(block_width("1", 10.0), 50.0);

@@ -23,6 +23,7 @@ use crate::registry::EntityRegistry;
 
 mod commands;
 mod duel;
+mod npc;
 pub use commands::Bans;
 use crate::session_events::{
     RosterEntry, encode_player_joined, encode_player_left, encode_roster_events,
@@ -131,6 +132,8 @@ pub struct Server {
     teleport_asks: HashMap<u16, (u16, Instant)>,
     /// 1v1 duels and their invites (beta.7).
     duels: duel::Duels,
+    /// Shared NPC zones (beta.8, `npc_sync`).
+    zones: npc::Zones,
 }
 
 /// Time a player may stay a story character (Jason/Lucia) while `require_character` is on.
@@ -164,6 +167,7 @@ impl Server {
             account_checks: commands::AccountChecks::default(),
             teleport_asks: HashMap::new(),
             duels: duel::Duels::default(),
+            zones: npc::Zones::default(),
             cfg,
             clients: Vec::new(),
             registry: EntityRegistry::new(),
@@ -364,13 +368,13 @@ impl Server {
             }
             Payload::EntityAdmitRequest(req) => self.on_entity_admit_request(src, header, req, now),
             Payload::EntityState(msg) => self.on_entity_state(src, header, msg, now),
+            Payload::EntityDespawn(d) => self.on_client_entity_despawn(src, header, d, now),
             // Server-to-client packets ignored if received from a client.
             Payload::Welcome(_)
             | Payload::Refuse(_)
             | Payload::InfoResponse(_)
             | Payload::EntityAdmitted(_)
             | Payload::EntityOwnerChange(_)
-            | Payload::EntityDespawn(_)
             | Payload::EntityListDigest(_) => Vec::new(),
         }
     }
@@ -535,7 +539,8 @@ impl Server {
         let id = self.alloc_player_id();
         let session_token = self.alloc_session_token();
         let name = self.unique_name(&hello.player_name);
-        let negotiated_caps = hello.caps & self.cfg.server_caps;
+        let npc_mask = if self.cfg.npc_sync { u32::MAX } else { !caps::NPC_SYNC };
+        let negotiated_caps = hello.caps & self.cfg.server_caps & npc_mask;
 
         let mut reliable = ReliableChannel::new();
         reliable.process_header(&header, now_ms);
@@ -1187,7 +1192,9 @@ impl Server {
             Self::sync_reliable_rtt(c);
             (c.id, evs)
         };
-        let delivered = self.police_pvp_events(sender_id, delivered);
+        let mut delivered = self.police_pvp_events(sender_id, delivered);
+        // Zone states come from the server only.
+        delivered.retain(|ev| !matches!(ev.payload, EventPayload::ZoneState { .. }));
         let died = delivered.iter().any(|ev| matches!(ev.payload, EventPayload::Death { .. }));
         // Chat commands are answered by the server, never relayed (beta.5).
         let extras = self.clients[idx].caps & caps::SERVER_EXTRAS != 0;
@@ -1327,6 +1334,9 @@ impl Server {
             c.id
         };
 
+        if let Some(out) = self.npc_admit(sender_id, req, now) {
+            return out;
+        }
         let Some(admitted) = self.registry.admit(sender_id, req, now) else {
             return Vec::new();
         };
@@ -1366,9 +1376,14 @@ impl Server {
             c.id
         };
 
-        let accepted = self.registry.update_states(sender_id, &msg, now);
+        let (peds, accepted): (Vec<_>, Vec<_>) = self
+            .registry
+            .update_states(sender_id, &msg, now)
+            .into_iter()
+            .partition(|e| e.state.kind() == gottwoapples_mp_proto::EntityKind::Ped);
+        let ped_out = self.npc_relay_states(sender_id, header, peds);
         if accepted.is_empty() {
-            return Vec::new();
+            return ped_out;
         }
         let relay = EntityStateMsg { entries: accepted };
         let base_pkt = Packet {
@@ -1389,6 +1404,7 @@ impl Server {
             bytes[10..14].copy_from_slice(&ack_bits.to_le_bytes());
             out.push((other.addr, bytes));
         }
+        out.extend(ped_out);
         out
     }
 
@@ -1433,6 +1449,7 @@ impl Server {
             out.extend(self.flush_reliable_for(i, now));
         }
 
+        out.extend(self.npc_on_leave(leaving.id, now));
         // Transfer or despawn traffic entities owned by the departing player.
         let remaining: Vec<(u16, Option<[f32; 3]>)> =
             self.clients.iter().map(|c| (c.id, c.pos())).collect();
@@ -1536,6 +1553,8 @@ impl Server {
     /// Note: `PlayerState` and `VehicleState` are NEVER queued or held for `tick()`.
     pub fn tick(&mut self, now: Instant) -> Vec<Datagram> {
         let mut out = self.finish_account_checks(now);
+        out.extend(self.duel_tick(now));
+        out.extend(self.npc_tick(now));
         let now_ms = self.server_time_ms_u64(now);
 
         // 1. Check client timeouts.
@@ -1618,6 +1637,7 @@ impl Server {
         }
         self.clients.clear();
         self.registry.clear();
+        self.zones = npc::Zones::default();
         self.last_world = None;
         self.vehicle_looks.clear();
         out
@@ -2177,7 +2197,7 @@ mod tests {
         let chat = |t: &str| EventPayload::Chat { text: t.into() };
 
         let out = send(&mut srv, 1, chat("/duel bob"));
-        assert!(evs(&out, addr(2)).contains(&SessionEvent::DuelInvite { from: ann, first_to: 2, secs: 20 }));
+        assert!(evs(&out, addr(2)).contains(&SessionEvent::DuelInvite { from: ann, first_to: 2, secs: 20, minutes: 30 }));
         // Cal can't challenge Bob while Ann's invite waits.
         let out = send(&mut srv, 3, chat("/duel bob"));
         assert!(evs(&out, addr(3)).iter().any(|e| matches!(e, SessionEvent::Info { text } if text.contains("waiting"))));
@@ -2205,6 +2225,46 @@ mod tests {
         let idx = srv.clients.iter().position(|c| c.id == cal).unwrap();
         let out = srv.remove_client(idx, ByeReason::Leaving, t0);
         assert!(evs(&out, addr(1)).iter().any(|e| matches!(e, SessionEvent::DuelEnd { winner, reason, .. } if *winner == ann && reason.contains("left"))));
+    }
+
+    #[test]
+    fn duel_time_limit_draw_and_host_rules() {
+        let t0 = Instant::now();
+        let evs = |out: &[Datagram], a| events_for(out, a).iter().filter_map(decode_session_event).collect::<Vec<_>>();
+        let mut cfg = Config::default();
+        cfg.duel_minutes = 1;
+        cfg.timeout = Duration::from_secs(100_000);
+        let mut srv = Server::new(cfg, t0);
+        for (i, name, x) in [(1u8, "Ann", 0.0f32), (2, "Bob", 10.0)] {
+            let _ = srv.on_datagram(addr(i), &hello_bytes(u32::from(i), name), t0);
+            let _ = srv.on_datagram(addr(i), &pos_pkt(2, x), t0);
+        }
+        let (ann, bob) = (srv.clients[0].id, srv.clients[1].id);
+        let _ = srv.run_command(ann, "/duel bob", t0);
+        let out = srv.run_command(bob, "/accept", t0);
+        // Default: own weapons, so no weapon list is sent.
+        assert!(evs(&out, addr(1)).iter().any(|e| matches!(e, SessionEvent::DuelStart { limit_secs: 60, loadout, .. } if loadout.is_empty())));
+        let _ = srv.duel_on_death(bob, t0);
+        // Not yet: the minute starts after the 3-2-1.
+        let ended = |out: &[Datagram]| evs(out, addr(1)).iter().any(|e| matches!(e, SessionEvent::DuelEnd { .. } | SessionEvent::DuelDraw { .. }));
+        assert!(!ended(&srv.tick(t0 + Duration::from_secs(62))));
+        let out = srv.tick(t0 + Duration::from_secs(64));
+        assert!(evs(&out, addr(2)).iter().any(|e| matches!(e, SessionEvent::DuelEnd { winner, winner_kills: 1, loser_kills: 0, reason, .. } if *winner == ann && reason == "time up")));
+        // Level when time runs out: a draw.
+        let _ = srv.run_command(ann, "/duel bob", t0);
+        let _ = srv.run_command(bob, "/accept", t0);
+        let out = srv.tick(t0 + Duration::from_secs(64));
+        assert!(evs(&out, addr(1)).iter().any(|e| matches!(e, SessionEvent::DuelDraw { kills: 0, .. })));
+        // Only the host (first to join, Ann) changes the rules; they apply to the next duel.
+        let out = srv.run_command(bob, "/duelrules 5 0 100", t0);
+        assert!(evs(&out, addr(2)).iter().any(|e| matches!(e, SessionEvent::Info { text } if text.contains("Only the host"))));
+        let _ = srv.run_command(ann, "/duelrules 5 0 100 set", t0);
+        let _ = srv.run_command(ann, "/duel bob", t0);
+        let out = srv.run_command(bob, "/accept", t0);
+        assert!(evs(&out, addr(1)).iter().any(|e| matches!(e, SessionEvent::DuelStart { first_to: 5, limit_secs: 0, radius, loadout, .. } if *radius == 100.0 && loadout.len() == 4)));
+        let out = srv.run_command(ann, "/duelrules 5 0 100 knives", t0);
+        assert!(evs(&out, addr(1)).iter().any(|e| matches!(e, SessionEvent::Info { text } if text.contains("Usage"))));
+        assert!(srv.duels.of(ann).is_some() && srv.duels.of(ann).unwrap().limit.is_none(), "no limit: still running");
     }
 
     #[test]

@@ -77,18 +77,30 @@ impl HeadlessClient {
         is_hosting: bool,
         profiler: Option<&'static MpProfiler>,
     ) -> Self {
+        Self::connect_with(addr, name, cfg, is_hosting, profiler, Vec::new())
+    }
+
+    fn connect_with(
+        addr: &str,
+        name: &str,
+        cfg: NetConfig,
+        is_hosting: bool,
+        profiler: Option<&'static MpProfiler>,
+        extra: Vec<Box<dyn SyncModule>>,
+    ) -> Self {
         let target = parse_join_target(addr).expect("parse target");
         let display = target.display().to_owned();
         let net = NetClient::connect(target, name.to_owned(), cfg, None, profiler)
             .expect("NetClient::connect");
 
         let captured = Arc::new(Mutex::new(Vec::new()));
-        let mods: Vec<Box<dyn SyncModule>> = vec![
+        let mut mods: Vec<Box<dyn SyncModule>> = vec![
             Box::new(PresenceModule::new(None)),
             Box::new(StateCaptureModule {
                 received_players: Arc::clone(&captured),
             }),
         ];
+        mods.extend(extra);
         let registry = SyncRegistry::new(mods, None);
         let mut driver = SessionDriver::new(registry, None);
         driver.attach_direct(Arc::clone(net.queues()), display, name, is_hosting);
@@ -801,5 +813,98 @@ fn host_kicks_guest_end_to_end_shows_reason_removes_from_roster_and_allows_rejoi
 
     bob_rejoin.leave();
     alice.leave();
+    server.stop().expect("stop server cleanly");
+}
+
+/// Shared NPCs end to end (beta.8): a real server with `npc_sync = true`, two clients near each
+/// other with headless game backends. The first owns the zone and shares its people; the second
+/// follows, spawns copies of exactly those people, removes one that vanished, and removes all
+/// of them when the owner leaves.
+#[test]
+fn npc_sync_owner_shares_people_follower_shows_and_cleans_them_up() {
+    use crate::sync::npcs::NpcModule;
+    use crate::sync::npcs::tests::{FakeBackend, FakeWorld, person};
+
+    crate::sync::world::clear();
+    let port = alloc_test_port();
+    let server = start_server(ServerConfig {
+        name: "NPC Lab".into(),
+        port,
+        ping_interval: Duration::from_millis(80),
+        roster_interval: Duration::from_millis(120),
+        npc_sync: true,
+        ..ServerConfig::default()
+    })
+    .expect("start in-process mp-server");
+    let addr = format!("127.0.0.1:{}", server.port());
+    let cfg = NetConfig { ping_interval: Duration::from_millis(80), ..NetConfig::default() };
+
+    // Whoever gets the lower id owns the zone (connect order is not guaranteed under load), so
+    // both games have the same people and the test finds out which one follows.
+    let people = vec![person(1, 5.0), person(2, 12.0), person(3, 20.0)];
+    let world_a = Arc::new(Mutex::new(FakeWorld { people: people.clone(), ..FakeWorld::default() }));
+    let world_b = Arc::new(Mutex::new(FakeWorld { people, ..FakeWorld::default() }));
+    let mut alice = HeadlessClient::connect_with(&addr, "Alice", cfg.clone(), true, None, vec![
+        Box::new(NpcModule::with_backend(Box::new(FakeBackend(world_a.clone())), None)),
+    ]);
+    let mut bob = HeadlessClient::connect_with(&addr, "Bob", cfg, false, None, vec![
+        Box::new(NpcModule::with_backend(Box::new(FakeBackend(world_b.clone())), None)),
+    ]);
+
+    let run_until = |alice: &mut HeadlessClient, bob: &mut HeadlessClient, ms: u64, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < deadline && !done() {
+            for (c, x) in [(&mut *alice, 0.0f32), (&mut *bob, 20.0)] {
+                if c.driver.session().is_connected() {
+                    let st = PlayerState { pos: [x, 0.0, 10.0], ..PlayerState::default() };
+                    c.driver.outbound().unwrap().send_player_state(st);
+                }
+                c.tick(None);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    // 1. Zones are assigned, the owner admits its 3 people, the follower spawns 3 copies.
+    let (wa, wb) = (world_a.clone(), world_b.clone());
+    run_until(&mut alice, &mut bob, 8000, &|| wa.lock().unwrap().spawned.len() >= 3 || wb.lock().unwrap().spawned.len() >= 3);
+    let bob_follows = world_b.lock().unwrap().spawned.len() >= 3;
+    let (owner_world, follower_world) = if bob_follows { (world_a, world_b) } else { (world_b, world_a) };
+    {
+        let w = follower_world.lock().unwrap();
+        let mut models: Vec<u64> = w.spawned.iter().map(|&(_, m)| m).collect();
+        models.sort_unstable();
+        assert_eq!(models, vec![0xABCD_0001, 0xABCD_0002, 0xABCD_0003], "follower shows the owner's people");
+        assert!(w.held, "follower holds its own people at 0");
+    }
+    assert!(owner_world.lock().unwrap().spawned.is_empty(), "the owner spawns nothing");
+
+    // 2. One person vanishes in the owner's game: its copy goes on the follower, through the
+    //    owner's EntityDespawn (well before the 3 s silence fallback could do it).
+    owner_world.lock().unwrap().people.retain(|p| p.entity != 2);
+    let fw = follower_world.clone();
+    run_until(&mut alice, &mut bob, 2000, &|| fw.lock().unwrap().despawned.len() >= 1);
+    assert_eq!(follower_world.lock().unwrap().despawned.len(), 1);
+
+    // 3. The owner leaves: every copy goes, nothing left behind, and the hold is released.
+    let (owner, mut follower) = if bob_follows { (alice, bob) } else { (bob, alice) };
+    let mut owner = owner;
+    owner.leave();
+    let fw = follower_world.clone();
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    while Instant::now() < deadline && fw.lock().unwrap().despawned.len() < 3 {
+        follower.tick(None);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    {
+        let w = follower_world.lock().unwrap();
+        assert_eq!(w.despawned.len(), 3, "all copies removed after the owner left");
+        let mut spawned: Vec<u64> = w.spawned.iter().map(|&(e, _)| e).collect();
+        let mut gone = w.despawned.clone();
+        spawned.sort_unstable();
+        gone.sort_unstable();
+        assert_eq!(spawned, gone, "exactly the copies we spawned were removed");
+    }
+    follower.leave();
     server.stop().expect("stop server cleanly");
 }

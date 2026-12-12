@@ -1525,8 +1525,15 @@ mod tests {
         PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
     };
 
+    /// The VEH is process-wide: its tests take turns (some check it is not installed).
+    fn veh_lock() -> std::sync::MutexGuard<'static, ()> {
+        static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        L.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn veh_uninstalled_returns_none_safely() {
+        let _veh = veh_lock();
         assert!(!veh_installed());
         let val: u64 = 0x1122_3344_5566_7788;
         let addr = (&raw const val) as usize;
@@ -1540,6 +1547,7 @@ mod tests {
 
     #[test]
     fn veh_refcount_install_and_remove() {
+        let _veh = veh_lock();
         let g1 = VehGuard::install().expect("install g1");
         assert!(veh_installed());
         let g2 = VehGuard::install().expect("install g2");
@@ -1552,6 +1560,7 @@ mod tests {
 
     #[test]
     fn veh_valid_and_invalid_canonical_addresses() {
+        let _veh = veh_lock();
         let _guard = VehGuard::install().expect("install VEH");
         reset_veh_fault_counters();
 
@@ -1593,6 +1602,7 @@ mod tests {
 
     #[test]
     fn veh_noaccess_boundary_straddle_and_readonly_write() {
+        let _veh = veh_lock();
         let _guard = VehGuard::install().expect("install VEH");
         reset_veh_fault_counters();
 
@@ -1650,6 +1660,7 @@ mod tests {
 
     #[test]
     fn veh_freed_memory_returns_none_without_crashing() {
+        let _veh = veh_lock();
         let _guard = VehGuard::install().expect("install VEH");
         reset_veh_fault_counters();
 
@@ -1670,6 +1681,7 @@ mod tests {
 
     #[test]
     fn veh_page_guard_non_stack_caught_and_stack_growth_preserved() {
+        let _veh = veh_lock();
         let _guard = VehGuard::install().expect("install VEH");
         let _catch = CatchGuardPageScope::enable();
         reset_veh_fault_counters();
@@ -1716,6 +1728,7 @@ mod tests {
 
     #[test]
     fn veh_concurrent_decommit_toctou_stress() {
+        let _veh = veh_lock();
         let _guard = VehGuard::install().expect("install VEH");
 
         let region = unsafe {
@@ -1756,6 +1769,7 @@ mod tests {
 
     #[test]
     fn pool_slab_bounds_generation_and_load() {
+        let _veh = veh_lock();
         let _guard = VehGuard::install().expect("install VEH");
 
         const SLOTS: usize = 64;
@@ -1812,6 +1826,7 @@ mod tests {
 
     #[test]
     fn image_slab_bounds_and_pe_header() {
+        let _veh = veh_lock();
         let _guard = VehGuard::install().expect("install VEH");
 
         let mut buf = [0u8; 128];
@@ -1835,6 +1850,7 @@ mod tests {
 
     #[test]
     fn veh_read_is_far_faster_than_read_process_memory() {
+        let _veh = veh_lock();
         use std::time::Instant;
         use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -1879,6 +1895,7 @@ mod tests {
 
     #[test]
     fn veh_fault_ring_records_reads_writes_and_wraps_at_eight() {
+        let _veh = veh_lock();
         let _guard = VehGuard::install().expect("install VEH");
         reset_veh_fault_counters();
         assert!(recent_veh_faults().is_empty());
@@ -1924,6 +1941,7 @@ mod tests {
 
     #[test]
     fn pool_slab_loads_sparse_uncommitted_tail_and_reads_live_slots_safely() {
+        let _veh = veh_lock();
         let _guard = VehGuard::install().expect("install VEH");
         reset_veh_fault_counters();
 
@@ -2002,6 +2020,7 @@ mod tests {
 
     #[test]
     fn veh_tail_order_allows_earlier_demand_commit_veh_to_service_fault() {
+        let _veh = veh_lock();
         use core::sync::atomic::AtomicUsize;
 
         static DEMAND_PAGE: AtomicUsize = AtomicUsize::new(0);

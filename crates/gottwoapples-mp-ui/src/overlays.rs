@@ -236,8 +236,8 @@ mod tests {
         for (text, sub, phase) in [("3", "", 0u16), ("FIGHT", "", 100), ("VICTORY", "You  10 - 7  Alex", 0), ("DEFEAT", "You  2 - 10  Alex", 500)] {
             let mut st = UiState::new();
             let duel = crate::model::DuelHud {
-                invite: Some(crate::model::DuelInviteCard { from: "Alexandria The Great".into(), first_to: 10, accept_key: "Y".into(), decline_key: "X".into(), left_permille: 250, seconds_left: 5 }),
-                score: Some(crate::model::DuelScoreBar { me: "You".into(), them: "Alex".into(), my_kills: 10, their_kills: 7, first_to: 20 }),
+                invite: Some(crate::model::DuelInviteCard { from: "Alexandria The Great".into(), first_to: 10, minutes: 30, accept_key: "Y".into(), decline_key: "X".into(), left_permille: 250, seconds_left: 5 }),
+                score: Some(crate::model::DuelScoreBar { me: "You".into(), them: "Alex".into(), my_kills: 10, their_kills: 7, first_to: 20, secs_left: Some(59) }),
                 big: Some(crate::model::DuelBig { text: text.into(), sub: sub.into(), tone: crate::model::DuelTone::Good, phase_permille: phase }),
                 reason: "first to 10".into(),
                 warning: Some("RETURN TO THE ARENA  7".into()),

@@ -1,9 +1,109 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Short UI sounds made in code (beta.7). The game's own UI sound names are not known for this
-//! build (no mod plays one we could check), so the duel invite chime is synthesized here and
-//! played with `PlaySoundW` (async, from memory): it never blocks the game thread.
+//! Invite sounds. Two kinds:
+//! - the game's own UI sounds ([`GAME_SOUNDS`]): pairs the game's scripts play with
+//!   `_AUDIO_SOUND_SET_SOUND_PLAY_FRONTEND`. Their names aren't in the game files (hashes only),
+//!   so the player picks one by ear in Settings; they play on the game thread ([`service`]);
+//! - the Vice Link chime, synthesized here and played with `PlaySoundW` (async, from memory),
+//!   also the fallback when a game sound can't be made.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+use gottwoapples_game::entity::GameThread;
+use gottwoapples_game::natives::{self, Arg, rva};
+
+use crate::sync::TickCtx;
+
+/// (sound set hash, sound hash, script it came from), as read from the game's scripts.
+pub const GAME_SOUNDS: [(u32, u32, &str); 17] = [
+    (0x52056AAE, 0xE7D00E40, "shared"),
+    (0x52056AAE, 0x3CA3713B, "shared"),
+    (0x52056AAE, 0x41E9CBBB, "shared"),
+    (0x1141A368, 0xA5012EDE, "shared"),
+    (0xD39AE863, 0xBBCEAB2F, "shared"),
+    (0x43FE0BF9, 0x7D0521A1, "gamemodes"),
+    (0x76AD0D2D, 0x4645AFA1, "gamemodes.story000"),
+    (0x76AD0D2D, 0xD16426A3, "gamemodes.story000"),
+    (0x3461C276, 0x9D3D0108, "clublaunchparty"),
+    (0x3461C276, 0x586FF7C8, "clublaunchparty"),
+    (0xA60496BD, 0xAE6482EB, "coastguardraid"),
+    (0xC23C7271, 0x3B47C916, "introboatchase"),
+    (0x4241802A, 0xD01DD451, "safehousemovefurniture"),
+    (0xCC61D195, 0x248BC16F, "airportheistdrone"),
+    (0x8A9837AD, 0xFF7DCAC4, "airportheistdrone"),
+    (0x8A9837AD, 0xC794A752, "airportheistdrone"),
+    (0xD74F8E3C, 0xCE45A843, "airportheisttrainingmontage"),
+];
+
+/// 1-based index into [`GAME_SOUNDS`] waiting for the game thread (0 = none).
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+/// The last game sound id we made (-1 = none), freed before the next one.
+static LAST_SOUND: AtomicI64 = AtomicI64::new(-1);
+
+/// The player's invite sound (from `mp.ini` `invite_sound`).
+static CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+pub fn set_invite_choice(n: u8) {
+    CHOICE.store(n, Ordering::Relaxed);
+}
+
+/// Plays the player's invite sound. `false` only when the chime could not start.
+pub fn invite() -> bool {
+    play_choice(CHOICE.load(Ordering::Relaxed))
+}
+
+/// Labels for the Settings choice: index 0 is the chime, `n` is `GAME_SOUNDS[n - 1]`.
+pub fn choice_labels() -> Vec<String> {
+    std::iter::once("Vice Link Chime".to_owned()).chain((1..=GAME_SOUNDS.len()).map(|n| format!("Game Sound {n}"))).collect()
+}
+
+/// Plays invite sound `choice` (0 = chime). `false` only when the chime could not start; a game
+/// sound is queued for [`service`], which logs what happened and falls back to the chime.
+pub fn play_choice(choice: u8) -> bool {
+    match usize::from(choice) {
+        0 => chime(),
+        n if n <= GAME_SOUNDS.len() => {
+            PENDING.store(n, Ordering::Relaxed);
+            true
+        }
+        _ => chime(),
+    }
+}
+
+/// Game thread, every frame: plays a queued game sound. Returns a log line when it did something.
+pub fn service(ctx: &TickCtx<'_>, gt: &GameThread) -> Option<String> {
+    let n = PENDING.swap(0, Ordering::Relaxed);
+    if n == 0 {
+        return None;
+    }
+    let (set_hash, sound_hash, from) = GAME_SOUNDS[n - 1];
+    let call = |key: &str, fallback: u64, args: &[Arg]| natives::call(gt, ctx.title_base, ctx.rvas.get(key).unwrap_or(fallback), args);
+    // shortcut: a set is made per play and never freed (no set cleanup native found); fine for a
+    // few invites a session, cache the set id if this ever plays often.
+    let prev = LAST_SOUND.swap(-1, Ordering::Relaxed);
+    if prev >= 0 {
+        let _ = call("native.audio_sound_set_sound_cleanup", rva::AUDIO_SOUND_SET_SOUND_CLEANUP, &[Arg::U32(prev as u32)]);
+    }
+    let fail = |why: String| {
+        let chimed = chime();
+        Some(format!("[sound] game sound {n} ({set_hash:#010x}/{sound_hash:#010x} from {from}) failed: {why}; played the chime instead ({chimed})"))
+    };
+    let Some(set) = call("native.audio_sound_set_create", rva::AUDIO_SOUND_SET_CREATE, &[Arg::U32(set_hash)]).map(natives::ret_i32) else {
+        return fail("sound set call refused".into());
+    };
+    if set < 0 {
+        return fail(format!("sound set id {set}"));
+    }
+    let Some(sound) = call("native.audio_sound_set_sound_create", rva::AUDIO_SOUND_SET_SOUND_CREATE, &[Arg::U32(set as u32), Arg::U32(sound_hash)]).map(natives::ret_i32) else {
+        return fail("sound call refused".into());
+    };
+    if sound < 0 {
+        return fail(format!("sound id {sound} (set {set})"));
+    }
+    let played = call("native.audio_sound_set_sound_play_frontend", rva::AUDIO_SOUND_SET_SOUND_PLAY_FRONTEND, &[Arg::U32(sound as u32)]).is_some();
+    LAST_SOUND.store(i64::from(sound), Ordering::Relaxed);
+    Some(format!("[sound] game sound {n} ({set_hash:#010x}/{sound_hash:#010x} from {from}): set {set}, sound {sound}, play {}", if played { "sent" } else { "REFUSED" }))
+}
 
 const RATE: u32 = 22_050;
 
@@ -52,21 +152,32 @@ fn wav_bytes(pcm: &[i16]) -> Vec<u8> {
     w
 }
 
-/// Plays the invite chime (returns at once).
-pub fn chime() {
+/// Plays the invite chime (returns at once). `false` when Windows could not start it.
+pub fn chime() -> bool {
+    #[cfg(not(windows))]
+    return true;
     #[cfg(windows)]
     {
         use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
         let wav = chime_wav();
         // SAFETY: with SND_MEMORY the "name" is a pointer to a complete WAV image; the bytes live
         // in a static for the life of the process, so async playback never reads freed memory.
-        unsafe { PlaySoundW(wav.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+        unsafe { PlaySoundW(wav.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) != 0 }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choices_cover_the_chime_and_every_game_sound() {
+        let labels = choice_labels();
+        assert_eq!(labels.len(), GAME_SOUNDS.len() + 1);
+        assert_eq!(labels[0], "Vice Link Chime");
+        assert!(play_choice(3));
+        assert_eq!(PENDING.swap(0, Ordering::Relaxed), 3);
+    }
 
     #[test]
     fn chime_is_a_valid_quiet_wav() {

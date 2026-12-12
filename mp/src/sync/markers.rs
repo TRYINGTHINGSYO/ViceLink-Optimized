@@ -591,6 +591,11 @@ pub struct MarkersModule {
     game_thread_id: Option<ThreadId>,
     cached_title_base: u64,
     cached_rvas: Option<RvaTable>,
+
+    /// Line of sight to the aimed player: (player, when checked, clear). Rechecked 5 times a second.
+    aim_los: Option<(u16, std::time::Instant, bool)>,
+    /// Last logged line-of-sight result (logged only on a change, for in-game checks).
+    aim_los_logged: Option<(u16, bool)>,
 }
 
 impl MarkersModule {
@@ -615,6 +620,8 @@ impl MarkersModule {
             game_thread_id: None,
             cached_title_base: 0,
             cached_rvas: None,
+            aim_los: None,
+            aim_los_logged: None,
         }
     }
 
@@ -909,6 +916,47 @@ impl MarkersModule {
     }
 }
 
+impl MarkersModule {
+    /// Whether nothing solid stands between our ped and player `id`'s copy. When it can't be
+    /// checked (no handle yet, call failed) it says yes, so the hint never vanishes for no reason.
+    fn clear_line_to(&mut self, gt: &GameThread, ctx: &TickCtx<'_>, id: u16) -> bool {
+        use gottwoapples_game::natives::{self, Arg, rva};
+        let now = std::time::Instant::now();
+        if let Some((cid, at, clear)) = self.aim_los
+            && cid == id
+            && now.saturating_duration_since(at) < std::time::Duration::from_millis(200)
+        {
+            return clear;
+        }
+        let theirs = with_world(|w| {
+            let e = w.player_copies.get(&id)?.entity;
+            w.player_copy_handles.get(&id).filter(|(pe, _)| *pe == e && e != 0).map(|(_, h)| *h)
+        });
+        let mine = (ctx.rvas.local_player_ped != 0)
+            .then(|| veh_read::<u64>((ctx.title_base + ctx.rvas.local_player_ped) as usize))
+            .flatten()
+            .filter(|&p| (p as usize) >= USER_MIN_ADDR)
+            .and_then(|p| gottwoapples_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, p));
+        let checked = match (mine, theirs) {
+            (Some(me), Some(them)) => {
+                let r = ctx.rvas.get("native.has_entity_clear_los_to_entity").unwrap_or(rva::HAS_ENTITY_CLEAR_LOS_TO_ENTITY);
+                natives::call(gt, ctx.title_base, r, &[Arg::Handle(me), Arg::Handle(them), Arg::Bool(false), Arg::Bool(false)]).map(natives::ret_bool)
+            }
+            _ => None,
+        };
+        let clear = checked.unwrap_or(true);
+        if self.aim_los_logged != Some((id, clear)) {
+            self.aim_los_logged = Some((id, clear));
+            if let Some(l) = ctx.logger {
+                let how = if checked.is_some() { "game check" } else { "not checkable, allowed" };
+                l.info(format!("[aim] line of sight to player id={id}: {} ({how})", if clear { "clear" } else { "blocked" }));
+            }
+        }
+        self.aim_los = Some((id, now, clear));
+        clear
+    }
+}
+
 impl Drop for MarkersModule {
     fn drop(&mut self) {
         if self.published_any_nameplates {
@@ -1146,6 +1194,12 @@ impl SyncModule for MarkersModule {
             }
             _ => None,
         };
+        // Stereo voice: where each player is, left or right of the camera.
+        if let Some(c) = &cam {
+            crate::voice::set_pans(resolved.iter().map(|p| (p.player_id, crate::voice::pan_for(c.pos, c.forward, p.blip_pos))).collect());
+        }
+        // Not through walls: the game's own line-of-sight check from our ped to theirs.
+        let aimed = aimed.filter(|&id| self.clear_line_to(gt, ctx, id));
         AIMED.store(aimed.unwrap_or(0), Ordering::Release);
 
         // 2. Project and publish simple floating nameplates once per frame.

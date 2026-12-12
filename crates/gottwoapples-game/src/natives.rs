@@ -168,6 +168,17 @@ pub mod rva {
     pub const SET_PED_INFINITE_AMMO_ALL: u64 = 0x04A9_0BD0;
     /// `(ped) -> weapon hash` in hand.
     pub const GET_SELECTED_PED_WEAPON: u64 = 0x04A8_5C40;
+    /// (Handle, Handle, Bool, Bool) -> Bool (handler read: two 16-byte handles, then two flags
+    /// that only set probe options).
+    pub const HAS_ENTITY_CLEAR_LOS_TO_ENTITY: u64 = 0x03C0_D2C0;
+    /// Game UI sounds (handlers read): `(u32 set hash) -> i32 set id`.
+    pub const AUDIO_SOUND_SET_CREATE: u64 = 0x04BF_1A10;
+    /// `(u32 set id, u32 sound hash) -> i32 sound id`.
+    pub const AUDIO_SOUND_SET_SOUND_CREATE: u64 = 0x04BF_1B10;
+    /// `(u32 sound id)`: plays it as a UI sound (not placed in the world).
+    pub const AUDIO_SOUND_SET_SOUND_PLAY_FRONTEND: u64 = 0x04BF_1B70;
+    /// `(u32 sound id)`: frees a sound made with `AUDIO_SOUND_SET_SOUND_CREATE`.
+    pub const AUDIO_SOUND_SET_SOUND_CLEANUP: u64 = 0x04BF_1AC0;
     pub const IS_SCREEN_FADED_OUT: u64 = 0x03CD_4910;
     pub const IS_PLAYER_SWITCH_IN_PROGRESS: u64 = 0x0445_FE00;
     pub const IS_PED_IN_ANY_VEHICLE: u64 = 0x04BF_5E90;

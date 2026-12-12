@@ -27,7 +27,8 @@ All notable updates to **Vice Link** (formerly GotTwoApples MP): the multiplayer
 - **Start:**
   - If the two of you are far apart, the invited player is brought to the challenger.
   - Both are held still for a 3-2-1-FIGHT countdown in big neon block letters.
-  - Both get the same weapons with endless ammo (`duel_loadout` in `server.ini`; default Girardi ES9, Wortham W-10, Duke 556, Girardi AZ1200). Other weapons can't be taken out.
+  - **Weapons:** by default each player fights with the weapons they carry, with endless ammo; nothing is given or taken. The host can pick **Duel Set** instead (Host Settings → 1v1 Duel Settings → Weapons, or `duel_weapons = set` in `server.ini`): both get the same weapons (`duel_loadout`; default Girardi ES9, Wortham W-10, Duke 556, Girardi AZ1200) and other weapons can't be taken out. The duel set stays in your inventory afterwards.
+  - The log lists how many weapons you carried before and after a duel, and which ones the duel added (`[duel] over: ... added by the duel: [...]`), to help find a safe way to take them back later.
 - **Rules:**
   - Duelists hurt only each other, even with PvP off, and nobody else can hurt them. The server checks this too.
   - The first to `duel_first_to` kills wins (default 10).
@@ -38,8 +39,37 @@ All notable updates to **Vice Link** (formerly GotTwoApples MP): the multiplayer
   - At the end, a VICTORY or DEFEAT card with the score.
   - Everyone else gets a chat line with the result.
 - `/forfeit` gives up. Leaving the server loses the duel.
+- **Time limit:** 30 minutes by default (`duel_minutes`, 0 = none). When it runs out, the most kills wins; equal kills is a **DRAW**. The score bar shows the time left, red in the last minute.
+- **1v1 Duel Settings** (Host Settings): kills to win (3 to 50), time limit (none to 120 min), arena size (40 to 200 m) and weapons (your own / duel set). Saved in `mp.ini`. While you host, a change goes to the server at once (`/duelrules <kills> <minutes> <arena> [own|set]`, host or admin only) and applies from the next duel; a running duel keeps its rules.
+- **Keys:** `G`, `Y` and `X` can be changed in Settings (a key already in use swaps with it). They are kept from the game only while they mean something to the mod (the `[G] Name` hint, a waiting invite), and stay kept until you let go.
+- **No hint through walls:** the `[G] Name` hint uses the game's own line-of-sight check (`HAS_ENTITY_CLEAR_LOS_TO_ENTITY`), five times a second. Each change is logged as `[aim] line of sight ...`.
 - **Needs an MP character** (Profile). Jason and Lucia respawn through the game's hospital, which would end the duel.
 - **Compatibility:** a new capability bit (`DUEL`). Old mods never get an invite, and old servers simply have no duels.
+
+### Stereo voice
+- Voices come from where people stand, left or right of your camera. A voice is never cut from one ear completely.
+
+### Stats
+- Your PvP kills and deaths and your 1v1 wins, losses and draws, on the **Account** page. Kept in `mods\ViceLink\stats.txt`; while signed in they go to your online profile at most once a minute (numbers only).
+
+### Shared NPCs and zones (test feature, off by default)
+- Players near each other see the **same people**: the player whose area it is (the zone owner) shares the people their game made around them, up to 48 within 200 m; the others hide their own people there and show the owner's.
+- Zones: you join one within 250 m of its owner and leave at 350 m. About 7 KB/s for each player following a zone.
+- Turn it on in **Host Settings → Shared NPCs** (from your next host) or `npc_sync = true` in `server.ini` / `mp.ini`. Old mods and servers are unaffected (a new capability bit).
+- With Light World (the default) the shared people are the ones Light World keeps: shopkeepers, gangs, people at work. Full Empty World has none to share.
+- Jason and Lucia, players and copies are never touched. Every decision is logged as `[npc] ...`. Design: `docs/research/npc-sync/NOTES.md`.
+
+### Invite sound from the game
+- The 1v1 invite now plays one of the game's own UI sounds, made with the game's sound calls (`_AUDIO_SOUND_SET_CREATE` / `_SOUND_CREATE` / `_PLAY_FRONTEND`, handlers read in the exe).
+- Their names aren't in the game files (numbers only), so **Settings → 1v1 Invite Sound** lists 17 sounds the game's own scripts play, plus the Vice Link chime. Picking one plays it at once; pick the one you like (`invite_sound` in `mp.ini`, default 1).
+- If a game sound can't be made, the chime plays instead and the log says why (`[sound] ...`).
+
+### Server list and accounts on Cloudflare
+- The default list address is now Vice Link's own service (`https://vicelink.gottwoapples-cloud.workers.dev`, the `cloud/` Worker). A saved copy of the old GotTwoApples address moves over by itself; any other address you set is kept.
+
+- More log lines, so a problem can be understood from the log alone: `[stats]` (loaded, each +1, saved or not, online upload), `[keys]` (when G/Y/X are kept from the game and given back), `[voice]` (stereo output), `[duel]` (own or set weapons; the chime failing to play).
+- The HUD corner and About show `Vice Link 1.0.2-beta.7`.
+- Tests: the memory-guard tests no longer fail now and then when run in parallel.
 
 ### Teleport in a vehicle
 - **Driver:** the vehicle is teleported with you and everyone in it. It lands 5 m from the other player and is held for 2 s while the area loads.

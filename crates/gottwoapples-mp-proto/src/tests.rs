@@ -1998,3 +1998,29 @@ fn hello_without_password_keeps_the_old_wire_bytes() {
         assert_eq!(h, mk(pw));
     }
 }
+
+#[test]
+fn zone_state_event_roundtrips_and_rejects_owner_zero() {
+    let ev = ReliableEvent {
+        event_seq: 3,
+        sender_id: 0,
+        payload: EventPayload::ZoneState { owner_id: 2, followers: 1 },
+    };
+    assert_eq!(ev.payload.wire_size(), 4);
+    // Batched with another event (not last) still decodes: tag 19 is known now.
+    let _ = roundtrip(Payload::ReliableEvents(ReliableEventsMsg {
+        events: vec![ev.clone(), ReliableEvent { event_seq: 4, ..ev.clone() }],
+    }));
+    let bad = Packet::new(
+        1,
+        0,
+        0,
+        0,
+        Payload::ReliableEvents(ReliableEventsMsg {
+            events: vec![ReliableEvent { payload: EventPayload::ZoneState { owner_id: 0, followers: 0 }, ..ev }],
+        }),
+    );
+    assert!(bad.encode().is_err());
+    assert_ne!(caps::ALL_V3 & caps::NPC_SYNC, 0);
+    assert_eq!(caps::NPC_SYNC & (caps::ALL_V3 & !caps::NPC_SYNC), 0);
+}

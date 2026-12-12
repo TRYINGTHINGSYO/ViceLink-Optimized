@@ -138,6 +138,8 @@ pub enum OutboundState {
 pub enum OutboundEvent {
     Reliable(EventPayload),
     EntityAdmitRequest(EntityAdmitRequest),
+    /// Owner removes one of its shared peds (NPC sync, beta.8).
+    EntityDespawn(EntityDespawn),
     Leave,
 }
 
@@ -389,6 +391,16 @@ impl OutboundSender {
             .outbound_events
             .try_push(OutboundEvent::EntityAdmitRequest(req))
             .is_ok();
+        if ok {
+            self.queues.wake_net();
+        }
+        ok
+    }
+
+    /// Queues a client `EntityDespawn` for one of our shared peds. Returns `false` if the
+    /// outbound event queue is full.
+    pub fn send_entity_despawn(&self, d: EntityDespawn) -> bool {
+        let ok = self.queues.outbound_events.try_push(OutboundEvent::EntityDespawn(d)).is_ok();
         if ok {
             self.queues.wake_net();
         }
@@ -789,6 +801,16 @@ fn run_net_thread(
                                 &queues,
                             )
                             .is_some()
+                        {
+                            *last_tx = now;
+                        }
+                    }
+                    OutboundEvent::EntityDespawn(d) => {
+                        if let Phase::Connected {
+                            ref mut last_tx, ..
+                        } = phase
+                            && send_packet(&transport, &mut reliable, Payload::EntityDespawn(d), now, &queues)
+                                .is_some()
                         {
                             *last_tx = now;
                         }

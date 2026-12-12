@@ -894,6 +894,12 @@ fn read_ped_health(
     Some((cur, max))
 }
 
+/// Health of any ped as a fraction of its maximum (`0.0` = dead), `None` if unreadable.
+pub fn read_ped_health_fraction(gt: &GameThread, ctx: &PedContext<'_>, ped: u64) -> Option<f32> {
+    let (cur, max) = read_ped_health(gt, ctx, ped, false)?;
+    (max > 0.0).then(|| (cur / max).clamp(0.0, 1.0))
+}
+
 fn read_ped_total_armour(_gt: &GameThread, base: u64, fn_rva: u64, ped: u64) -> Option<f32> {
     if base == 0 || fn_rva == 0 || (ped as usize) < USER_MIN_ADDR {
         return None;

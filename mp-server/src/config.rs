@@ -211,14 +211,21 @@ pub struct Config {
     pub admin_password: String,
     /// Proximity voice reach in metres; 0 = voice off (beta.5).
     pub voice_range_m: f32,
+    /// Shared NPCs and zones (beta.8): grants `caps::NPC_SYNC`. Default off until proven in game.
+    pub npc_sync: bool,
     /// 1v1 duels (`/duel`, beta.7).
     pub duel: bool,
     /// Kills that win a duel (1..=50).
     pub duel_first_to: u8,
     /// Arena radius in metres around the duel's centre (20..=300).
     pub duel_arena_m: f32,
+    /// Duel time limit in minutes (0 = none, at most 120). At the end the most kills wins; equal is a draw.
+    pub duel_minutes: u16,
     /// Weapons both duelists get (hashes from the game's weapon list, at most 8).
     pub duel_loadout: Vec<u32>,
+    /// `true` (default): each duelist fights with the weapons they carry, nothing given or taken;
+    /// `false`: both get `duel_loadout` (it stays in their inventory afterwards).
+    pub duel_own_weapons: bool,
     /// `/tp`: `off`, `ask` (the other player accepts) or `on` (beta.5).
     pub teleport: TeleportMode,
     /// List service that checks `/auth` tickets (beta.5, https). Empty = no account checks.
@@ -283,10 +290,13 @@ impl Default for Config {
             accounts_url: String::new(),
             teleport: TeleportMode::Ask,
             voice_range_m: 60.0,
+            npc_sync: false,
             duel: true,
             duel_first_to: 10,
             duel_arena_m: 60.0,
+            duel_minutes: 30,
             duel_loadout: DEFAULT_DUEL_LOADOUT.to_vec(),
+            duel_own_weapons: true,
             bans_file: None,
             strict_mp_version: false,
             password: String::new(),
@@ -343,11 +353,20 @@ nearby_chat_m = 40
 ; Proximity voice: how far players hear each other, in metres (0 turns voice off).
 voice_range_m = 60
 
+; Shared NPCs (test feature): players near each other see the same people in the street, the
+; ones around the nearest player who got there first. Off until it is proven in game.
+npc_sync = false
+
 ; 1v1 duels: a player challenges another (/duel or the Players menu). Only the two can hurt each
 ; other until one has duel_first_to kills. They stay within duel_arena_m metres of where it began.
+; duel_minutes: time limit (0 = none); when it runs out the most kills wins, equal kills is a draw.
 duel = true
 duel_first_to = 10
 duel_arena_m = 60
+duel_minutes = 30
+; duel_weapons: own (each fights with what they carry) or set (both get duel_loadout below,
+; which stays in their inventory afterwards).
+duel_weapons = own
 ; Weapons both get, as hashes from the game's weapon list (comma separated, at most 8).
 ; Default: Girardi ES9 pistol, Wortham W-10 SMG, Duke 556 rifle, Girardi AZ1200 shotgun.
 duel_loadout = 362c337e,241c85a2,298d4e30,2e40179c
@@ -480,6 +499,9 @@ impl Config {
             "admin_password" => {
                 self.admin_password = v.trim().to_owned();
             }
+            "npc_sync" => {
+                self.npc_sync = parse_bool(v).ok_or_else(|| format!("npc_sync: expected true/false, got {v}"))?;
+            }
             "duel" => {
                 self.duel = parse_bool(v).ok_or_else(|| format!("duel: expected true/false, got {v}"))?;
             }
@@ -490,6 +512,17 @@ impl Config {
             "duel_arena_m" => {
                 let m: f32 = v.parse().map_err(|_| format!("duel_arena_m: not a number: {v}"))?;
                 self.duel_arena_m = if m.is_finite() { m.clamp(20.0, 300.0) } else { 60.0 };
+            }
+            "duel_weapons" => {
+                self.duel_own_weapons = match v.trim().to_ascii_lowercase().as_str() {
+                    "own" => true,
+                    "set" => false,
+                    _ => return Err(format!("duel_weapons: expected own or set, got {v}")),
+                };
+            }
+            "duel_minutes" => {
+                let n: u16 = v.parse().map_err(|_| format!("duel_minutes: not a number 0-120: {v}"))?;
+                self.duel_minutes = n.min(120);
             }
             "duel_loadout" => {
                 let list: Vec<u32> = v

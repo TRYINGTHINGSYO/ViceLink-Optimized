@@ -33,3 +33,7 @@ node_modules/
 account.dat
 bans.txt
 icons.rgba
+
+# Cloudflare: your own ids (never committed)
+cloud/wrangler.local.toml
+cloud/.wrangler/

@@ -7,6 +7,10 @@
 //! can be verified deterministically in unit tests.
 
 use gottwoapples_mp_proto::MP_VERSION;
+
+/// Release tag shown after the version in the HUD corner and About (change it with every release;
+/// `tools/make_release.py` checks it against the release name).
+pub const MP_PRERELEASE: &str = "-beta.7";
 use gottwoapples_mp_ui::{
     ConfirmDialog, Hud, InputEvent, InputState, Menu, MenuAnchor, MenuItem, MenuItemKind,
     MenuPage, PressTimer, ServerEntry as UiServerEntry, TextInputField, UiAction, UiState,
@@ -171,6 +175,35 @@ pub enum AccountAction {
 pub enum BindTarget {
     MenuKey,
     ChatKey,
+    /// 1v1: open the aimed player's page, accept / decline an invite (beta.7).
+    InteractKey,
+    DuelAcceptKey,
+    DuelDeclineKey,
+}
+
+impl BindTarget {
+    const ALL: [BindTarget; 5] = [Self::MenuKey, Self::ChatKey, Self::InteractKey, Self::DuelAcceptKey, Self::DuelDeclineKey];
+
+    /// Its row on the Settings page.
+    fn row(self) -> &'static str {
+        match self {
+            Self::MenuKey => "settings_menu_key",
+            Self::ChatKey => "settings_chat_key",
+            Self::InteractKey => "settings_interact_key",
+            Self::DuelAcceptKey => "settings_duel_accept_key",
+            Self::DuelDeclineKey => "settings_duel_decline_key",
+        }
+    }
+
+    fn slot(self, c: &mut MpConfig) -> &mut u32 {
+        match self {
+            Self::MenuKey => &mut c.menu_key,
+            Self::ChatKey => &mut c.chat_key,
+            Self::InteractKey => &mut c.interact_key,
+            Self::DuelAcceptKey => &mut c.duel_accept_key,
+            Self::DuelDeclineKey => &mut c.duel_decline_key,
+        }
+    }
 }
 
 /// Controller combos offered in Settings, in display order.
@@ -259,9 +292,9 @@ impl MpMenuController {
         ctrl
     }
 
-    /// Returns the formatted version badge (`"MP 1.0.2"`).
+    /// Returns the formatted version badge (`"Vice Link 1.0.2-beta.7"`).
     pub fn version_badge() -> String {
-        format!("MP {MP_VERSION}")
+        format!("Vice Link {MP_VERSION}{MP_PRERELEASE}")
     }
 
     /// Returns the formatted Gate 1 Preview HUD top-left string:
@@ -518,21 +551,14 @@ impl MpMenuController {
             return fx;
         };
         if let Some(vk) = vk {
-            let (mine, other) = match target {
-                BindTarget::MenuKey => (self.config.menu_key, self.config.chat_key),
-                BindTarget::ChatKey => (self.config.chat_key, self.config.menu_key),
-            };
-            let other = if other == vk { mine } else { other };
-            match target {
-                BindTarget::MenuKey => {
-                    self.config.menu_key = vk;
-                    self.config.chat_key = other;
-                }
-                BindTarget::ChatKey => {
-                    self.config.chat_key = vk;
-                    self.config.menu_key = other;
+            // A key another row already uses: that row takes this one's old key (a swap).
+            let old = *target.slot(&mut self.config);
+            for t in BindTarget::ALL {
+                if t != target && *t.slot(&mut self.config) == vk {
+                    *t.slot(&mut self.config) = old;
                 }
             }
+            *target.slot(&mut self.config) = vk;
             fx.save_config = true;
             fx.keybinds_changed = true;
         }
@@ -542,10 +568,10 @@ impl MpMenuController {
     }
 
     fn sync_key_rows(&mut self) {
-        let menu_key = vk_display_name(self.config.menu_key);
-        let chat_key = vk_display_name(self.config.chat_key);
-        self.set_choice_text("settings", "settings_menu_key", &menu_key);
-        self.set_choice_text("settings", "settings_chat_key", &chat_key);
+        for t in BindTarget::ALL {
+            let name = vk_display_name(*t.slot(&mut self.config));
+            self.set_choice_text("settings", t.row(), &name);
+        }
     }
 
     fn set_choice_text(&mut self, page_id: &str, item_id: &str, text: &str) {
@@ -1165,6 +1191,10 @@ impl MpMenuController {
                     crate::sync::combat::set_host_pvp_setting(value);
                     fx.save_config = true;
                 }
+                "settings_npc_sync" => {
+                    self.config.npc_sync = value;
+                    fx.save_config = true;
+                }
                 "settings_nameplates" => {
                     self.config.nameplates = value;
                     crate::sync::markers::set_nameplates_enabled(value);
@@ -1177,17 +1207,47 @@ impl MpMenuController {
                 }
                 _ => {}
             },
-            UiAction::ChoiceChanged { id, .. } if id == "settings_menu_key" => {
-                self.binding = Some(BindTarget::MenuKey);
-                self.set_choice_text("settings", "settings_menu_key", PRESS_A_KEY);
-            }
-            UiAction::ChoiceChanged { id, .. } if id == "settings_chat_key" => {
-                self.binding = Some(BindTarget::ChatKey);
-                self.set_choice_text("settings", "settings_chat_key", PRESS_A_KEY);
+            UiAction::ChoiceChanged { id, .. } if BindTarget::ALL.iter().any(|t| t.row() == id) => {
+                let target = BindTarget::ALL.into_iter().find(|t| t.row() == id).unwrap_or(BindTarget::MenuKey);
+                self.binding = Some(target);
+                self.set_choice_text("settings", target.row(), PRESS_A_KEY);
             }
             UiAction::ChoiceChanged { id, index, .. } if id == "host_time" => {
                 if let Some(&(h, m)) = HOST_TIME_CHOICES.get(index).and_then(|c| c.as_ref()) {
                     crate::sync::world_env::request_host_time(h, m);
+                }
+            }
+            UiAction::ChoiceChanged { id, index, .. } if matches!(id.as_str(), "duel_first_to" | "duel_minutes" | "duel_arena" | "duel_weapons") => {
+                let c = &mut self.config;
+                let changed = match id.as_str() {
+                    "duel_first_to" => DUEL_KILL_CHOICES.get(index).is_some_and(|&k| std::mem::replace(&mut c.duel_first_to, k) != k),
+                    "duel_minutes" => DUEL_MINUTE_CHOICES.get(index).is_some_and(|&m| std::mem::replace(&mut c.duel_minutes, m) != m),
+                    "duel_weapons" => index <= 1 && std::mem::replace(&mut c.duel_own_weapons, index == 0) != (index == 0),
+                    _ => DUEL_ARENA_CHOICES.get(index).is_some_and(|&a| std::mem::replace(&mut c.duel_arena_m, a) != a),
+                };
+                if changed {
+                    fx.save_config = true;
+                    // Hosting now: the server takes the new rules for the next duel.
+                    if self.session.is_hosting && self.session_connected() {
+                        let c = &self.config;
+                        fx.session_action = Some(MenuSessionAction::SendChat(format!(
+                            "/duelrules {} {} {} {}",
+                            c.duel_first_to,
+                            c.duel_minutes,
+                            c.duel_arena_m,
+                            if c.duel_own_weapons { "own" } else { "set" }
+                        )));
+                    }
+                }
+            }
+            UiAction::ChoiceChanged { id, index, .. } if id == "settings_invite_sound" => {
+                if let Ok(n) = u8::try_from(index)
+                    && usize::from(n) <= crate::sound::GAME_SOUNDS.len()
+                {
+                    self.config.invite_sound = n;
+                    crate::sound::set_invite_choice(n);
+                    let _ = crate::sound::play_choice(n);
+                    fx.save_config = true;
                 }
             }
             UiAction::ChoiceChanged { id, index, .. } if id == "settings_pad_combo" => {
@@ -1541,6 +1601,9 @@ impl MpMenuController {
             (None, true) => MenuItem::action("account_cancel", "Cancel Sign-in"),
             (None, false) => MenuItem::action("account_sign_in", "Sign in with Fluxer"),
         });
+        let (pvp, duels) = crate::stats::lines(&crate::stats::current());
+        items.push(MenuItem::label("account_stats_pvp", "Your PvP", pvp));
+        items.push(MenuItem::label("account_stats_duel", "Your 1v1s", duels));
         items.push(MenuItem::label(
             "account_note",
             "",
@@ -1952,6 +2015,21 @@ fn format_player_name_tags(player: &RosterPlayer, is_self: bool, is_host: bool) 
     s
 }
 
+/// 1v1 rules offered in "1v1 Duel Settings" (host).
+const DUEL_KILL_CHOICES: [u8; 8] = [3, 5, 10, 15, 20, 25, 30, 50];
+const DUEL_MINUTE_CHOICES: [u16; 10] = [0, 5, 10, 15, 20, 30, 45, 60, 90, 120];
+const DUEL_ARENA_CHOICES: [u16; 6] = [40, 60, 80, 100, 150, 200];
+
+/// Index of `v` in `list`, or of the closest value (a hand-edited mp.ini may hold any number).
+fn closest_index<T: Copy + Into<i32>>(list: &[T], v: T) -> usize {
+    let v: i32 = v.into();
+    (0..list.len()).min_by_key(|&i| (list[i].into() - v).abs()).unwrap_or(0)
+}
+
+fn duel_minutes_label(m: u16) -> String {
+    if m == 0 { "No limit".to_owned() } else { format!("{m} min") }
+}
+
 fn max_players_choice_index(max_players: u8) -> usize {
     MAX_PLAYERS_CHOICES
         .iter()
@@ -2168,6 +2246,25 @@ fn build_mp_menu(
                 0,
             ),
             MenuItem::choice(
+                "settings_interact_key",
+                "Player Key (aim + press: their page)",
+                vec![vk_display_name(config.interact_key)],
+                0,
+            ),
+            MenuItem::choice(
+                "settings_duel_accept_key",
+                "Accept 1v1 Key",
+                vec![vk_display_name(config.duel_accept_key)],
+                0,
+            ),
+            MenuItem::choice(
+                "settings_duel_decline_key",
+                "Decline 1v1 Key",
+                vec![vk_display_name(config.duel_decline_key)],
+                0,
+            ),
+            MenuItem::choice("settings_invite_sound", "1v1 Invite Sound (plays when picked)", crate::sound::choice_labels(), usize::from(config.invite_sound)),
+            MenuItem::choice(
                 "settings_pad_combo",
                 "Controller Menu Combo",
                 PAD_COMBO_CHOICES.iter().map(|(_, l)| (*l).to_owned()).collect(),
@@ -2186,6 +2283,8 @@ fn build_mp_menu(
         "Host Settings",
         vec![
             MenuItem::toggle("settings_pvp", "PvP (players can kill each other)", config.pvp),
+            MenuItem::toggle("settings_npc_sync", "Shared NPCs (test, from your next host)", config.npc_sync),
+            MenuItem::submenu("duel_settings", "1v1 Duel Settings", "duel_settings"),
             MenuItem::choice(
                 "host_time",
                 "Set Time (everyone)",
@@ -2276,6 +2375,39 @@ fn build_mp_menu(
     let account = MenuPage::new("account", "Account", vec![MenuItem::label("account_status", "Fluxer", "Not signed in")])
         .with_wide(true);
 
+    let duel_settings = MenuPage::new(
+        "duel_settings",
+        "1v1 Duel Settings",
+        vec![
+            MenuItem::choice(
+                "duel_first_to",
+                "Kills to Win",
+                DUEL_KILL_CHOICES.iter().map(|k| format!("First to {k}")).collect(),
+                closest_index(&DUEL_KILL_CHOICES, config.duel_first_to),
+            ),
+            MenuItem::choice(
+                "duel_minutes",
+                "Time Limit",
+                DUEL_MINUTE_CHOICES.iter().map(|&m| duel_minutes_label(m)).collect(),
+                closest_index(&DUEL_MINUTE_CHOICES, config.duel_minutes),
+            ),
+            MenuItem::choice(
+                "duel_arena",
+                "Arena Size",
+                DUEL_ARENA_CHOICES.iter().map(|a| format!("{a} m")).collect(),
+                closest_index(&DUEL_ARENA_CHOICES, config.duel_arena_m),
+            ),
+            MenuItem::choice(
+                "duel_weapons",
+                "Weapons",
+                vec!["Your Own".into(), "Duel Set (stays with you after)".into()],
+                usize::from(!config.duel_own_weapons),
+            ),
+            MenuItem::label("duel_rules_note", "When Time Runs Out", "Most kills wins · equal = draw"),
+        ],
+    )
+    .with_wide(true);
+
     Menu::new(vec![
         root,
         profile,
@@ -2284,6 +2416,7 @@ fn build_mp_menu(
         browser,
         host,
         host_settings,
+        duel_settings,
         join,
         players,
         scoreboard,
@@ -2358,6 +2491,18 @@ mod tests {
         ctrl.finish_binding(Some(0x72));
         assert_eq!((ctrl.config.chat_key, ctrl.config.menu_key), (0x72, 0xDD));
 
+        // The 1v1 keys bind the same way, and swap with any other row.
+        select_row(&mut ctrl, "settings_duel_accept_key");
+        ctrl.handle_event(InputEvent::Select);
+        assert_eq!(row_text(&ctrl, "settings_duel_accept_key"), PRESS_A_KEY);
+        ctrl.finish_binding(Some(0x72));
+        assert_eq!((ctrl.config.duel_accept_key, ctrl.config.chat_key), (0x72, 0x59), "chat took Y");
+        assert_eq!(row_text(&ctrl, "settings_chat_key"), "Y");
+        select_row(&mut ctrl, "settings_chat_key");
+        ctrl.handle_event(InputEvent::Select);
+        ctrl.finish_binding(Some(0x72));
+        assert_eq!((ctrl.config.chat_key, ctrl.config.duel_accept_key), (0x72, 0x59));
+
         // Cancel keeps it.
         ctrl.handle_event(InputEvent::Select);
         let fx = ctrl.finish_binding(None);
@@ -2429,11 +2574,11 @@ mod tests {
         assert!(!ctrl.ui.is_visible());
         assert!(ctrl.ui.hud.is_empty());
 
-        // Open menu -> bottom-right shows "MP 1.0.2", top-left stays empty.
+        // Open menu -> bottom-right shows "Vice Link 1.0.2-beta.7", top-left stays empty.
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.is_open());
         assert_eq!(ctrl.ui.hud.top_left, "");
-        assert_eq!(ctrl.ui.hud.bottom_right, "MP 1.0.2");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.7");
 
         // Navigate to Settings -> Preview HUD -> turn On.
         ctrl.handle_event(InputEvent::Down); // Host
@@ -2448,7 +2593,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "MP 1.0.2");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.7");
 
         // Close menu -> Preview HUD stays visible with both corners.
         let fx = ctrl.handle_event(InputEvent::ToggleOpen);
@@ -2456,7 +2601,7 @@ mod tests {
         assert!(!ctrl.ui.menu.is_open());
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "MP 1.0.2");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.7");
 
         // Verify layout renders the em-dash and middle dot without falling back to '?' and emits
         // zero background rectangles when menu is closed.
@@ -2467,6 +2612,33 @@ mod tests {
         let layout = build_layout(&ctrl.ui, &atlas, 1920, 1080);
         assert!(!layout.quads.is_empty());
         assert!(layout.quads.iter().all(|q| q.is_shadowed_text()));
+    }
+
+    #[test]
+    fn duel_settings_default_save_and_reach_the_server_while_hosting() {
+        let mut ctrl = test_controller();
+        let page = ctrl.ui.menu.page("duel_settings").expect("duel settings page");
+        let shown = |id: &str| match &page.items.iter().find(|i| i.id == id).unwrap().kind {
+            MenuItemKind::Choice { options, selected } => options[*selected].clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!((shown("duel_first_to").as_str(), shown("duel_minutes").as_str(), shown("duel_arena").as_str()), ("First to 10", "30 min", "60 m"));
+        assert_eq!(closest_index(&DUEL_KILL_CHOICES, 12u8), 2, "a hand-edited 12 shows as 10");
+        // Not hosting: saved for next time, nothing sent.
+        let mut fx = MenuSideEffects::default();
+        ctrl.apply_action(UiAction::ChoiceChanged { id: "duel_minutes".into(), index: 0, value: String::new() }, &mut fx);
+        assert!(fx.save_config && fx.session_action.is_none());
+        assert_eq!(ctrl.config.duel_minutes, 0);
+        // Hosting: the server hears the new rules.
+        ctrl.session.is_hosting = true;
+        ctrl.session.state = SessionState::Connected;
+        let mut fx = MenuSideEffects::default();
+        ctrl.apply_action(UiAction::ChoiceChanged { id: "duel_first_to".into(), index: 1, value: String::new() }, &mut fx);
+        assert!(matches!(fx.session_action, Some(MenuSessionAction::SendChat(ref t)) if t == "/duelrules 5 0 60 own"));
+        let mut fx = MenuSideEffects::default();
+        ctrl.apply_action(UiAction::ChoiceChanged { id: "duel_weapons".into(), index: 1, value: String::new() }, &mut fx);
+        assert!(!ctrl.config.duel_own_weapons);
+        assert!(matches!(fx.session_action, Some(MenuSessionAction::SendChat(ref t)) if t == "/duelrules 5 0 60 set"));
     }
 
     #[test]
@@ -2514,7 +2686,7 @@ mod tests {
         // Live HUD is always shown while connected, even when menu is closed.
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "46 ms · 3/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "MP 1.0.2");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.7");
 
         // With presence notice active.
         ctrl.sync_session(&connected_snap, &host_snap, Some("Alex joined"));
@@ -2697,7 +2869,7 @@ mod tests {
                 .find(|i| i.id == id)
                 .and_then(MenuItem::right_text)
         };
-        assert_eq!(val("about_version").as_deref(), Some("MP 1.0.2"));
+        assert_eq!(val("about_version").as_deref(), Some("Vice Link 1.0.2-beta.7"));
         assert_eq!(
             val("about_load_path").as_deref(),
             Some(r"C:\LarpCity\mods\GotTwoApplesMP.dll")

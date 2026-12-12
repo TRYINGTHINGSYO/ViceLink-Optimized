@@ -38,6 +38,7 @@ pub mod toasts;
 pub mod voice;
 pub mod duel;
 pub mod sound;
+pub mod stats;
 pub mod weapons;
 
 #[cfg(test)]

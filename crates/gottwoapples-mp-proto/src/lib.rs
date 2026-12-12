@@ -158,6 +158,10 @@ pub mod caps {
     /// 1v1 duels (`/duel`, `$G2MP:D*` session events, 1.0.2-beta.7). Only players with this
     /// can be challenged, so an older mod never sees an invite it can't answer.
     pub const DUEL: u32 = 1 << 14;
+    /// Shared NPCs and zones (beta.8): `ZoneState` events (tag 19), ped `EntityAdmit*` /
+    /// `EntityState` only between a zone owner and its followers, and client `EntityDespawn`.
+    /// The mod always offers it; a server grants it only when its host turned `npc_sync` on.
+    pub const NPC_SYNC: u32 = 1 << 15;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -173,7 +177,8 @@ pub mod caps {
         | FRIENDS
         | SERVER_EXTRAS
         | VOICE
-        | DUEL;
+        | DUEL
+        | NPC_SYNC;
 }
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.

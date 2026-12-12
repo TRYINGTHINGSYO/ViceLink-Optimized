@@ -34,6 +34,8 @@ pub struct Invite {
     pub from: u16,
     pub name: String,
     pub first_to: u8,
+    /// Time limit in minutes (0 = none).
+    pub minutes: u16,
     pub at: Instant,
     pub ttl: Duration,
 }
@@ -49,6 +51,8 @@ pub struct Active {
     pub their_kills: u8,
     pub loadout: Vec<u32>,
     pub started: Instant,
+    /// Time limit after the 3-2-1 (`None` = until someone reaches `first_to`).
+    pub limit: Option<Duration>,
     outside_since: Option<Instant>,
     /// Seconds left to get back, while outside (for the HUD), and whether a vehicle is why.
     outside_secs: Option<u8>,
@@ -62,6 +66,8 @@ pub struct Active {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ended {
     pub won: bool,
+    /// Time ran out with the kills level.
+    pub draw: bool,
     pub opp_name: String,
     pub my_kills: u8,
     pub their_kills: u8,
@@ -124,6 +130,8 @@ pub enum Feedback {
     Invited,
     Started,
     Ended { won: bool },
+    /// Our duel ended level (time up).
+    Draw,
 }
 
 /// A `$G2MP:D*` session event. `name_of` gives a player's name.
@@ -131,7 +139,7 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
     with(|s| {
         let me = s.local_id;
         match ev {
-            SessionEvent::DuelInvite { from, first_to, secs } => {
+            SessionEvent::DuelInvite { from, first_to, secs, minutes } => {
                 if s.active.is_some() {
                     return Feedback::None;
                 }
@@ -139,12 +147,13 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
                     from: *from,
                     name: name_of(*from),
                     first_to: *first_to,
+                    minutes: *minutes,
                     at: now,
                     ttl: Duration::from_secs(u64::from(*secs).clamp(5, 60)),
                 });
                 Feedback::Invited
             }
-            SessionEvent::DuelStart { a, b, center, radius, first_to, loadout } => {
+            SessionEvent::DuelStart { a, b, center, radius, first_to, loadout, limit_secs } => {
                 s.pairs.insert(*a, *b);
                 s.pairs.insert(*b, *a);
                 if me == 0 || (me != *a && me != *b) {
@@ -163,6 +172,7 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
                     their_kills: 0,
                     loadout: loadout.clone(),
                     started: now,
+                    limit: (*limit_secs > 0).then(|| Duration::from_secs(u64::from(*limit_secs))),
                     outside_since: None,
                     outside_secs: None,
                     outside_in_vehicle: false,
@@ -191,8 +201,18 @@ pub fn on_event(ev: &SessionEvent, name_of: &dyn Fn(u16) -> String, now: Instant
                 let won = me == *winner;
                 let opp_name = s.active.take().map_or_else(|| name_of(if won { *loser } else { *winner }), |d| d.opp_name);
                 let (my_kills, their_kills) = if won { (*winner_kills, *loser_kills) } else { (*loser_kills, *winner_kills) };
-                s.ended = Some(Ended { won, opp_name, my_kills, their_kills, reason: reason.clone(), at: now });
+                s.ended = Some(Ended { won, draw: false, opp_name, my_kills, their_kills, reason: reason.clone(), at: now });
                 Feedback::Ended { won }
+            }
+            SessionEvent::DuelDraw { a, b, kills, reason } => {
+                s.pairs.remove(a);
+                s.pairs.remove(b);
+                if me == 0 || (me != *a && me != *b) {
+                    return Feedback::None;
+                }
+                let opp_name = s.active.take().map_or_else(|| name_of(if me == *a { *b } else { *a }), |d| d.opp_name);
+                s.ended = Some(Ended { won: false, draw: true, opp_name, my_kills: *kills, their_kills: *kills, reason: reason.clone(), at: now });
+                Feedback::Draw
             }
             _ => Feedback::None,
         }
@@ -347,6 +367,7 @@ pub fn hud(now: Instant, my_name: &str, keys: (&str, &str)) -> Option<gottwoappl
             h.invite = Some(DuelInviteCard {
                 from: i.name.clone(),
                 first_to: i.first_to,
+                minutes: i.minutes,
                 accept_key: keys.0.to_owned(),
                 decline_key: keys.1.to_owned(),
                 left_permille: (left.as_secs_f32() / i.ttl.as_secs_f32() * 1000.0) as u16,
@@ -360,6 +381,10 @@ pub fn hud(now: Instant, my_name: &str, keys: (&str, &str)) -> Option<gottwoappl
                 my_kills: d.my_kills,
                 their_kills: d.their_kills,
                 first_to: d.first_to,
+                secs_left: d.limit.map(|l| {
+                    let fought = now.saturating_duration_since(d.started).saturating_sub(COUNTDOWN);
+                    l.saturating_sub(fought).as_secs_f32().ceil() as u32
+                }),
             });
             let t = now.saturating_duration_since(d.started);
             if t < COUNTDOWN + FIGHT_FLASH {
@@ -378,9 +403,9 @@ pub fn hud(now: Instant, my_name: &str, keys: (&str, &str)) -> Option<gottwoappl
             let t = now.saturating_duration_since(e.at);
             if t < END_CARD {
                 h.big = Some(DuelBig {
-                    text: if e.won { "VICTORY".into() } else { "DEFEAT".into() },
+                    text: if e.draw { "DRAW".into() } else if e.won { "VICTORY".into() } else { "DEFEAT".into() },
                     sub: format!("{}  {} - {}  {}", my_name, e.my_kills, e.their_kills, e.opp_name),
-                    tone: if e.won { DuelTone::Good } else { DuelTone::Bad },
+                    tone: if e.draw { DuelTone::Cyan } else if e.won { DuelTone::Good } else { DuelTone::Bad },
                     phase_permille: (t.as_secs_f32() / END_CARD.as_secs_f32() * 1000.0) as u16,
                 });
                 h.reason = e.reason.clone();
@@ -413,7 +438,7 @@ mod tests {
     fn start(now: Instant) {
         reset();
         set_local_id(1);
-        let ev = SessionEvent::DuelStart { a: 1, b: 2, center: [0.0; 3], radius: 50.0, first_to: 10, loadout: vec![7, 8] };
+        let ev = SessionEvent::DuelStart { a: 1, b: 2, center: [0.0; 3], radius: 50.0, first_to: 10, loadout: vec![7, 8], limit_secs: 1800 };
         assert_eq!(on_event(&ev, &name, now), Feedback::Started);
     }
 
@@ -430,14 +455,29 @@ mod tests {
         let t = Instant::now();
         reset();
         set_local_id(1);
-        assert_eq!(on_event(&SessionEvent::DuelInvite { from: 2, first_to: 10, secs: 20 }, &name, t), Feedback::Invited);
+        assert_eq!(on_event(&SessionEvent::DuelInvite { from: 2, first_to: 10, secs: 20, minutes: 30 }, &name, t), Feedback::Invited);
         assert_eq!(answer(true, false, t), Err("Choose a character (Profile) to duel"));
         assert!(invite(t).is_some(), "still waiting after the refusal");
         assert_eq!(answer(true, true, t), Ok("/duel accept"));
         assert!(invite(t).is_none());
-        let _ = on_event(&SessionEvent::DuelInvite { from: 2, first_to: 10, secs: 20 }, &name, t);
+        let _ = on_event(&SessionEvent::DuelInvite { from: 2, first_to: 10, secs: 20, minutes: 30 }, &name, t);
         assert!(invite(t + Duration::from_secs(21)).is_none(), "expired");
         assert_eq!(answer(false, true, t), Err("Nobody is challenging you"));
+    }
+
+    #[test]
+    fn timer_counts_after_the_countdown_and_a_draw_shows() {
+        let _g = test_lock();
+        let t = Instant::now();
+        start(t);
+        let left = |at| hud(at, "Me", ("Y", "X")).unwrap().score.unwrap().secs_left;
+        assert_eq!(left(t + Duration::from_secs(2)), Some(1800), "full during 3-2-1");
+        assert_eq!(left(t + COUNTDOWN + Duration::from_secs(60)), Some(1740));
+        let ev = SessionEvent::DuelDraw { a: 1, b: 2, kills: 4, reason: "time up".into() };
+        assert_eq!(on_event(&ev, &name, t), Feedback::Draw);
+        assert!(opponent().is_none() && !is_dueling(1));
+        let big = hud(t, "Me", ("Y", "X")).unwrap().big.unwrap();
+        assert_eq!((big.text.as_str(), big.sub.as_str(), big.tone), ("DRAW", "Me  4 - 4  P2", gottwoapples_mp_ui::DuelTone::Cyan));
     }
 
     #[test]
@@ -449,7 +489,7 @@ mod tests {
         assert!(!pvp_with(3, true), "nobody else while we duel");
         assert!(any_pvp(false));
         // Two others duel; we're done with ours.
-        let _ = on_event(&SessionEvent::DuelStart { a: 5, b: 6, center: [0.0; 3], radius: 50.0, first_to: 10, loadout: vec![] }, &name, t);
+        let _ = on_event(&SessionEvent::DuelStart { a: 5, b: 6, center: [0.0; 3], radius: 50.0, first_to: 10, loadout: vec![], limit_secs: 0 }, &name, t);
         let _ = on_event(&SessionEvent::DuelEnd { winner: 2, loser: 1, winner_kills: 10, loser_kills: 4, reason: "x".into() }, &name, t);
         assert!(!pvp_with(5, true), "can't hit someone in their duel");
         assert!(pvp_with(3, true) && !pvp_with(3, false));

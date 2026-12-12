@@ -14,6 +14,7 @@ pub mod world_rules;
 pub mod empty_world;
 pub mod markers;
 pub mod mission_lock;
+pub mod npcs;
 pub mod players;
 pub mod presence;
 pub mod protect;
@@ -133,6 +134,8 @@ pub fn modules() -> Vec<Box<dyn SyncModule>> {
         Box::new(mission_lock::MissionLockModule::new(None)),
         Box::new(world_env::WorldEnvModule::new(None)),
         Box::new(empty_world::EmptyWorldModule::new(None)),
+        // After Empty World: a follower's ped density write must come after its own.
+        Box::new(npcs::NpcModule::new(None)),
         Box::new(story_watch::StoryWatchModule::new(None)),
         Box::new(world_rules::WorldRulesModule::new(None)),
         Box::new(character::CharacterModule::new(None)),

@@ -599,6 +599,7 @@ impl PlayerSyncModule {
     fn remove_remote_player(&mut self, player_id: u16, reason: &'static str, ctx_logger: Option<&LogHandle>) {
         with_world(|w| {
             w.player_copies.remove(&player_id);
+            w.player_copy_handles.remove(&player_id);
             w.player_positions.remove(&player_id);
         });
         self.pending_looks.remove(&player_id);
@@ -849,6 +850,7 @@ impl SyncModule for PlayerSyncModule {
         self.diag_window_start = Some(now);
         with_world(|w| {
             w.player_copies.clear();
+            w.player_copy_handles.clear();
             w.player_positions.clear();
         });
         self.log_info(
@@ -869,6 +871,7 @@ impl SyncModule for PlayerSyncModule {
         if !self.session_active && self.remotes.is_empty() && self.pending_despawns.is_empty() {
             with_world(|w| {
                 w.player_copies.clear();
+            w.player_copy_handles.clear();
                 w.player_positions.clear();
             });
             return;
@@ -882,6 +885,7 @@ impl SyncModule for PlayerSyncModule {
         }
         with_world(|w| {
             w.player_copies.clear();
+            w.player_copy_handles.clear();
             w.player_positions.clear();
         });
 
@@ -1005,6 +1009,9 @@ impl SyncModule for PlayerSyncModule {
                         let name = |id: u16| {
                             names.get(&id).cloned().unwrap_or_else(|| format!("Player {id}"))
                         };
+                        if killer_id != 0 && killer_id == self.local_player_id && ev.sender_id != self.local_player_id {
+                            crate::stats::on_kill();
+                        }
                         let before = self.combat.notice(now).map(str::to_owned);
                         if let Some(line) = self.combat.on_remote_death(ev.sender_id, killer_id, weapon_hash, now, name) {
                             crate::chat::push_line("PvP", &line, now);
@@ -1783,10 +1790,14 @@ impl SyncModule for PlayerSyncModule {
                                     just_spawned_with_outfit = desired_outfit != 0;
                                     preserved_seat_veh = old_seat_veh;
                                     let remote = self.remotes.get_mut(&player_id).unwrap();
+                                    let new_sh = new_handle.script_handle;
                                     remote.copy = CopySlot::Live(new_handle);
                                     with_world(|w| {
                                         w.player_copies
                                             .insert(player_id, PlayerCopy { entity: new_entity });
+                                        if let Some(sh) = new_sh {
+                                            w.player_copy_handles.insert(player_id, (new_entity, sh));
+                                        }
                                     });
                                     self.diag.spawns = self.diag.spawns.saturating_add(1);
                                     self.log_info(
@@ -1919,6 +1930,7 @@ impl SyncModule for PlayerSyncModule {
                         just_spawned = true;
                         just_spawned_with_outfit = desired_outfit != 0;
                         let remote = self.remotes.get_mut(&player_id).unwrap();
+                        let sh = handle.script_handle;
                         remote.copy = CopySlot::Live(handle);
                         remote.prev_target = None;
                         remote.hidden_for_vehicle = false;
@@ -1932,6 +1944,9 @@ impl SyncModule for PlayerSyncModule {
                         self.combat.copy_respawned(player_id);
                         with_world(|w| {
                             w.player_copies.insert(player_id, PlayerCopy { entity });
+                            if let Some(sh) = sh {
+                                w.player_copy_handles.insert(player_id, (entity, sh));
+                            }
                         });
                         self.diag.spawns = self.diag.spawns.saturating_add(1);
                         self.log_info(
@@ -3174,6 +3189,7 @@ fn tick_local_combat(
             killer_id,
             weapon_hash,
         });
+        crate::stats::on_death();
         if killer_id != 0 {
             let line = crate::sync::combat::kill_line(&name(killer_id), "you", weapon_hash);
             crate::chat::push_line("PvP", &line, ctx.now);
