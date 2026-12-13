@@ -52,13 +52,17 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 ### First install (game closed)
 
-1. Open your launcher folder: **LarpCity**, the folder that has `bin\` in it; **VODKA**, the folder that has `vodka.exe` in it.
-2. Copy the `mods` folder from the FULL zip into it.
+1. Unpack the whole FULL zip (right-click, **Extract All**).
+2. Double-click **`Install-ViceLink.cmd`** in the unpacked folder. It finds LarpCity or VODKA by itself, puts every file in the right place, and checks what the mod needs (game build `1.0.2.1`, the Visual C++ runtime, files blocked by Windows).
 3. Start the game and press **F11** (controller: **RB + D-pad Right**).
+
+**Not working?** Play once, close the game, then run `Install-ViceLink.cmd check`: it reads the game's logs and tells you what went wrong.
+
+**By hand** (instead of step 2): copy the `mods` folder from the zip into your launcher folder. For **LarpCity** that's the folder that has `bin\` in it (not `bin\` itself); for **VODKA**, the folder that has `vodka.exe` in it.
 
 ### Update (game closed)
 
-1. Copy the `mods` folder from the UPDATE zip over your launcher folder (replace the files when asked).
+1. Unpack the UPDATE zip and double-click **`Install-ViceLink.cmd`** (or copy its `mods` folder over your launcher folder, replacing the files).
 2. Start the game. Your settings, friends and character stay as they were.
 
 > **Everyone in a session should run the same version.**
