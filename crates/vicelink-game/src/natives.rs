@@ -216,6 +216,14 @@ pub mod rva {
     /// aim mode (ctor `0x017712D0` mode 1), script command `0xC8` (handler read, 0.11.0).
     pub const TASK_VEHICLE_AIM_AT_COORD: u64 = 0x044C_BF90;
     pub const IS_MODEL_A_PED: u64 = 0x0446_04E0;
+    /// `OBJECT::IS_PICKUP_WEAPON_OBJECT_VALID(object) -> bool` (`0xFC9F28BE7220A67E`, 0.15.0):
+    /// one 16-byte handle; inner `0x04C1E9C0` takes the object (`0x0133BBD0`) and checks its
+    /// `+0x9C` id is a weapon pickup (type 4 in bits 17..21) with a table entry.
+    pub const IS_PICKUP_WEAPON_OBJECT_VALID: u64 = 0x04C1_4230;
+    /// `ENTITY::IS_ENTITY_ATTACHED_TO_ANY_PED(entity) -> bool` (`0x12D3576537BEEAC2`, one handle).
+    pub const IS_ENTITY_ATTACHED_TO_ANY_PED: u64 = 0x03C0_DB60;
+    /// `ENTITY::IS_ENTITY_ATTACHED_TO_ANY_VEHICLE(entity) -> bool` (`0xD18C98B6ED2091F2`, one handle).
+    pub const IS_ENTITY_ATTACHED_TO_ANY_VEHICLE: u64 = 0x03C0_DBC0;
     pub const NETWORK_RESURRECT_LOCAL_PLAYER: u64 = 0x04C1_5360;
 }
 

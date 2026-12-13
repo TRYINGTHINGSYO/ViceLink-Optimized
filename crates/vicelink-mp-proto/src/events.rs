@@ -15,8 +15,6 @@ pub const MAX_CHAT_BYTES: usize = 200;
 pub const MAX_LOADOUT_WEAPONS: usize = 16;
 /// Most attachments on one weapon in [`EventPayload::WeaponMods`] (the game's own limit).
 pub const MAX_WEAPON_MODS: usize = 40;
-/// Maximum shots in a single [`EventPayload::WeaponFire`] batch.
-pub const MAX_WEAPON_FIRE_BATCH: usize = 16;
 /// Maximum worn items in a single [`EventPayload::PedLooks`] event.
 pub const MAX_PED_LOOKS_ITEMS: usize = 48;
 /// Maximum serialized byte size of [`PedLooksState`] (excluding the 1-byte event tag).
@@ -78,47 +76,6 @@ pub struct WorldState {
 impl Default for WorldState {
     fn default() -> Self {
         Self { hour: 12, minute: 0, weather: -1, flags: wflag::APPLY_TIME }
-    }
-}
-
-/// One weapon shot inside a [`EventPayload::WeaponFire`] batch (30 bytes on the wire).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WeaponFireEntry {
-    /// Weapon JOAAT hash.
-    pub weapon_hash: u32,
-    /// Muzzle / shot origin in world space.
-    pub origin: [f32; 3],
-    /// Aim / impact target point in world space.
-    pub target: [f32; 3],
-    /// Milliseconds after the first shot in this batch.
-    pub time_offset_ms: u16,
-}
-
-impl WeaponFireEntry {
-    pub const SIZE: usize = 30;
-
-    pub fn is_valid(&self) -> bool {
-        valid_pos(&self.origin) && valid_pos(&self.target)
-    }
-
-    fn write(&self, w: &mut Writer) -> Result<(), EncodeError> {
-        if !self.is_valid() {
-            return Err(EncodeError::InvalidValue("weapon fire entry out of bounds"));
-        }
-        w.u32(self.weapon_hash);
-        w.f32s(&self.origin)?;
-        w.f32s(&self.target)?;
-        w.u16(self.time_offset_ms);
-        Ok(())
-    }
-
-    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            weapon_hash: r.u32()?,
-            origin: r.pos()?,
-            target: r.pos()?,
-            time_offset_ms: r.u16()?,
-        })
     }
 }
 
@@ -432,6 +389,7 @@ mod ev_tag {
     pub const EMOTE: u8 = 8;
     pub const DEATH: u8 = 9;
     pub const RESPAWN: u8 = 10;
+    /// Retired: `WeaponFire` (shot batches) was never sent or used. The number stays taken.
     pub const WEAPON_FIRE: u8 = 11;
     pub const CHAT: u8 = 12;
     pub const WORLD: u8 = 13;
@@ -473,8 +431,6 @@ pub enum EventPayload {
     Death { pos: [f32; 3], killer_id: u16, weapon_hash: u32 },
     /// Player respawned.
     Respawn { pos: [f32; 3], heading_deg: f32 },
-    /// Batched weapon shots (at most [`MAX_WEAPON_FIRE_BATCH`] entries).
-    WeaponFire(Vec<WeaponFireEntry>),
     /// Short UTF-8 chat message (at most [`MAX_CHAT_BYTES`] bytes).
     Chat { text: String },
     /// Authoritative world time and weather update.
@@ -516,7 +472,6 @@ impl EventPayload {
             Self::Melee { .. } => 22,
             Self::Emote { .. } => 9,
             Self::Death { .. } => 18,
-            Self::WeaponFire(shots) => 1 + shots.len() * WeaponFireEntry::SIZE,
             Self::Chat { text } => 1 + text.len(),
             Self::World(_) => 7,
             Self::PedLooks(looks) => looks.payload_size(),
@@ -587,15 +542,6 @@ impl EventPayload {
                     return Err(EncodeError::InvalidValue("invalid respawn event"));
                 }
                 w.u8(ev_tag::RESPAWN).f32s(pos)?.f32(*heading_deg)?;
-            }
-            Self::WeaponFire(shots) => {
-                if shots.len() > MAX_WEAPON_FIRE_BATCH {
-                    return Err(EncodeError::TooManyItems { count: shots.len(), max: MAX_WEAPON_FIRE_BATCH });
-                }
-                w.u8(ev_tag::WEAPON_FIRE).u8(shots.len() as u8);
-                for shot in shots {
-                    shot.write(w)?;
-                }
             }
             Self::Chat { text } => {
                 w.u8(ev_tag::CHAT);
@@ -705,17 +651,7 @@ impl EventPayload {
                 Self::Death { pos: r.pos()?, killer_id: r.u16()?, weapon_hash: r.u32()? }
             }
             ev_tag::RESPAWN => Self::Respawn { pos: r.pos()?, heading_deg: r.f32()? },
-            ev_tag::WEAPON_FIRE => {
-                let n = usize::from(r.u8()?);
-                if n > MAX_WEAPON_FIRE_BATCH {
-                    return Err(DecodeError::Malformed("weapon fire batch too large"));
-                }
-                let mut shots = Vec::with_capacity(n);
-                for _ in 0..n {
-                    shots.push(WeaponFireEntry::read(r)?);
-                }
-                Self::WeaponFire(shots)
-            }
+            ev_tag::WEAPON_FIRE => return Err(DecodeError::Malformed("retired weapon fire event")),
             ev_tag::CHAT => Self::Chat { text: r.str_u8(MAX_CHAT_BYTES)? },
             ev_tag::WORLD => {
                 let hour = r.u8()?;
