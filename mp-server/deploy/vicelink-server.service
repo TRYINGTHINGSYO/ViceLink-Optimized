@@ -1,0 +1,43 @@
+# Vice Link dedicated server as a systemd service (the alternative to Docker).
+#
+#   sudo useradd --system --home-dir /opt/vicelink/data --shell /usr/sbin/nologin vicelink
+#   sudo install -d -o vicelink -g vicelink -m 0750 /opt/vicelink/data
+#   sudo install -m 0755 target/release/vicelink-server /opt/vicelink/bin/vicelink-server
+#   sudo install -m 0600 /dev/null /opt/vicelink/server.env   # MP_* settings, see below
+#   sudo cp vicelink-server.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now vicelink-server
+#
+# server.env (one per line): MP_NAME=..., MP_PUBLIC=true,
+#   MP_MASTER_URL=https://vicelink.vicelink-mp.workers.dev, MP_PUBLIC_ADDRESS=<public ip>:27460
+# Needs curl for https (apt install curl ca-certificates).
+# Console without a terminal: write lines to /opt/vicelink/data/console.cmd (as root or vicelink).
+# Logs: journalctl -u vicelink-server -f, and /opt/vicelink/data/logs/.
+
+[Unit]
+Description=Vice Link dedicated server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=vicelink
+Group=vicelink
+WorkingDirectory=/opt/vicelink/data
+EnvironmentFile=-/opt/vicelink/server.env
+ExecStart=/opt/vicelink/bin/vicelink-server --config /opt/vicelink/data/server.ini --no-tunnel --no-upnp
+# SIGTERM saves, tells players, leaves the server list and exits 0.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+# Comes back after crashes, and after an update countdown ends (exit 0) with the new binary.
+Restart=always
+RestartSec=3
+StandardInput=null
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/opt/vicelink/data
+
+[Install]
+WantedBy=multi-user.target
