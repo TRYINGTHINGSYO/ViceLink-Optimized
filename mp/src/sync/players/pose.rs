@@ -491,6 +491,9 @@ impl PoseTrack {
         self.last_unwrapped_ts_ms = ts_ms;
         self.last_rx_at = Some(rx_at);
 
+        if self.hist.back().is_some_and(|kf| kf.ts_ms == ts_ms) {
+            self.hist.pop_back();
+        }
         if self.hist.len() == POSE_TRACK_HISTORY {
             self.hist.pop_front();
         }
@@ -553,7 +556,7 @@ fn unwrap_pose_u32_ms(prev_raw: u32, prev_unwrapped: f64, raw: u32) -> Option<f6
     if diff < 0 {
         None
     } else if diff == 0 {
-        Some(prev_unwrapped + 0.5)
+        Some(prev_unwrapped)
     } else {
         Some(prev_unwrapped + f64::from(diff))
     }
@@ -687,10 +690,7 @@ impl PoseSender {
     /// and potentially transmitting a new pose frame (at most 30 Hz).
     #[inline]
     pub fn capture_due(&self, now: Instant) -> bool {
-        match self.last_sent_at {
-            None => true,
-            Some(prev) => now.saturating_duration_since(prev) >= POSE_ACTIVE_SEND_INTERVAL,
-        }
+        crate::sync::slot_due(self.last_sent_at, now, POSE_ACTIVE_SEND_INTERVAL)
     }
 
     /// Captures sparse `part0` local rotations from `src_obj_bones` and, if cadence allows
@@ -763,7 +763,7 @@ impl PoseSender {
             && !stream_changed
         {
             let elapsed = now.saturating_duration_since(last_at);
-            if elapsed < POSE_ACTIVE_SEND_INTERVAL {
+            if !self.capture_due(now) {
                 return None;
             }
             if !(is_moving || pose_changed) && elapsed < POSE_IDLE_SEND_INTERVAL {
@@ -814,7 +814,7 @@ impl PoseSender {
         let sent_quantized = msg.quantized();
         sent_quantized.apply_onto_bones(&mut self.last_sent_bones);
         self.last_sent_root = Some(sent_quantized.root);
-        self.last_sent_at = Some(now);
+        self.last_sent_at = Some(crate::sync::advance_slot(self.last_sent_at, now, POSE_ACTIVE_SEND_INTERVAL));
         self.last_model_hash = model_hash;
         self.last_bone_set_id = bone_set.bone_set_id;
         if send_keyframe {

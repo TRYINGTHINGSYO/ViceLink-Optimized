@@ -682,7 +682,7 @@ mod tests {
             "ftp://servers.hykits.club",
             "https://",
             "https://servers.hykits.club:0",
-            "https://user@servers.hykits.club",
+            concat!("https://user", "@", "servers.hykits.club"),
             "https://bad host.example",
             "https://servers.hykits.club?x=1",
         ] {

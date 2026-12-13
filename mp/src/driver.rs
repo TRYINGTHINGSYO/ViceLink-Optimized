@@ -22,7 +22,44 @@ use crate::session::{Session, SessionSnapshot};
 use crate::sync::{SessionStartInfo, SyncRegistry, TickCtx};
 
 const MAX_EVENTS_PER_TICK: usize = 128;
-const MAX_STATES_PER_TICK: usize = 128;
+const MAX_STATES_PER_TICK: usize = crate::net::INBOUND_STATE_CAPACITY;
+
+#[derive(Default)]
+struct StateBatch {
+    // Key by player, or by (owner, vehicle), so a takeover has a fresh sequence space.
+    counts: std::collections::HashMap<(u16, u32), (u16, usize)>,
+}
+
+impl StateBatch {
+    fn compact(&mut self, states: &mut Vec<(Instant, InboundMsg)>) -> usize {
+        if states.len() <= 8 { return 0; }
+        let before = states.len();
+        self.counts.clear();
+        let key = |msg: &InboundMsg| match msg {
+            InboundMsg::PlayerState { seq, msg, .. } => Some(((msg.player_id, 0), *seq)),
+            InboundMsg::VehicleState { seq, state, .. } if state.radio.is_none() =>
+                Some(((state.owner_id, state.net_id), *seq)),
+            // Pose deltas, radio changes, traffic batches and reliable messages are not interchangeable.
+            _ => None,
+        };
+        // Filter reordered tail packets before counting, or a flood of duplicates
+        // could displace the newest state. Always retain original temporal order.
+        states.retain(|(_, msg)| {
+            let Some((k, seq)) = key(msg) else {return true};
+            let stream = self.counts.entry(k).or_default();
+            if stream.1 != 0 && !vicelink_mp_proto::seq_newer(seq, stream.0) {return false;}
+            *stream = (seq, stream.1 + 1);
+            true
+        });
+        states.retain(|(_, msg)| {
+            let Some((k, _)) = key(msg) else {return true};
+            let count = &mut self.counts.get_mut(&k).unwrap().1;
+            *count -= 1;
+            *count < if k.1 == 0 { 8 } else { 2 }
+        });
+        before - states.len()
+    }
+}
 /// Duration a disconnect reason (e.g. kicked by host) remains visible on the corner HUD.
 pub const DISCONNECT_NOTICE_DURATION: Duration = Duration::from_secs(6);
 
@@ -159,10 +196,12 @@ impl SharedSessionBridge {
         (generation, guard.clone())
     }
 
-    fn write_ui_snapshot(&self, snap: UiSessionSnapshot) {
+    fn write_ui_snapshot(&self, snap: UiSessionSnapshot) -> bool {
         if let Ok(mut guard) = self.ui_snap.try_lock() {
             *guard = snap;
+            return true;
         }
+        false
     }
 }
 
@@ -175,12 +214,14 @@ impl Default for SharedSessionBridge {
 /// Exclusive owner of [`Session`] and [`SyncRegistry`] driven from `MainTick` (or headless tests).
 pub struct SessionDriver {
     session: Session,
+    cached: SessionSnapshot,
     registry: SyncRegistry,
     attached_gen: u64,
     queues: Option<Arc<NetQueues>>,
     outbound: Option<OutboundSender>,
     ev_scratch: Vec<NetEvent>,
-    state_scratch: Vec<InboundMsg>,
+    state_scratch: Vec<(Instant, InboundMsg)>,
+    batch: StateBatch,
     last_tick_at: Option<Instant>,
     last_published: UiSessionSnapshot,
     disconnect_notice: Option<(String, Instant)>,
@@ -193,6 +234,7 @@ impl SessionDriver {
     pub fn new(registry: SyncRegistry, logger: Option<LogHandle>) -> Self {
         Self {
             session: Session::new(),
+            cached: SessionSnapshot::default(),
             registry,
             attached_gen: 0,
             queues: None,
@@ -200,6 +242,7 @@ impl SessionDriver {
             idle_outbound: Arc::new(NetQueues::new()).outbound_sender(),
             ev_scratch: Vec::with_capacity(MAX_EVENTS_PER_TICK),
             state_scratch: Vec::with_capacity(MAX_STATES_PER_TICK),
+            batch: StateBatch::default(),
             last_tick_at: None,
             last_published: UiSessionSnapshot::default(),
             disconnect_notice: None,
@@ -337,7 +380,8 @@ impl SessionDriver {
             .drain_into(&mut self.ev_scratch, MAX_EVENTS_PER_TICK);
         let st_count = queues
             .inbound_states
-            .drain_into(&mut self.state_scratch, MAX_STATES_PER_TICK);
+            .drain_timed_into(&mut self.state_scratch, MAX_STATES_PER_TICK);
+        self.batch.compact(&mut self.state_scratch);
 
         if let (Some(prof), Some(t0)) = (profiler, t_xfer)
             && (ev_count > 0 || st_count > 0)
@@ -422,6 +466,13 @@ impl SessionDriver {
                     name,
                     reason,
                 } => {
+                    // A queued pre-leave state must not respawn a departed copy.
+                    self.state_scratch.retain(|(_, m)| match m {
+                        InboundMsg::PlayerState { msg, .. } => msg.player_id != player_id,
+                        InboundMsg::PlayerPose { msg, .. } => msg.player_id != player_id,
+                        InboundMsg::VehicleState { state, .. } => state.owner_id != player_id,
+                        _ => true,
+                    });
                     if let Some(change) = self.session.on_player_left(player_id, name, reason) {
                         self.registry.on_roster_change(&change, &self.session.roster);
                         if let Some(prof) = profiler {
@@ -576,20 +627,20 @@ impl SessionDriver {
 
         // 3. Dispatch unreliable decoded state messages to SyncRegistry.
         if self.session.is_connected() {
-            for msg in self.state_scratch.drain(..) {
-                self.registry.on_message(&msg);
+            for (rx, msg) in self.state_scratch.drain(..) {
+                self.registry.on_timed_message(&msg, rx);
             }
 
             // 4. Drive SyncModule::on_tick within FrameBudget (no shared locks held!).
             if let Some(ref outbound) = self.outbound {
-                let snap = self.session.snapshot();
+                self.session.refresh_snapshot(&mut self.cached);
                 let mut ctx = TickCtx {
                     game,
                     title_base,
                     rvas,
                     budget,
                     outbound,
-                    session: &snap,
+                    session: &self.cached,
                     now,
                     dt_secs,
                     logger: self.logger.as_ref(),
@@ -643,13 +694,10 @@ impl SessionDriver {
             .registry
             .active_hud_notice(now)
             .or_else(|| self.disconnect_notice.as_ref().map(|(text, _)| text.clone()));
-        let current = UiSessionSnapshot {
-            session: self.session.snapshot(),
-            hud_notice,
-        };
-        if current != self.last_published {
-            self.last_published = current.clone();
-            bridge.write_ui_snapshot(current);
+        self.session.refresh_snapshot(&mut self.cached);
+        if self.cached != self.last_published.session || hud_notice != self.last_published.hud_notice {
+            let current = UiSessionSnapshot { session: self.cached.clone(), hud_notice };
+            if bridge.write_ui_snapshot(current.clone()) { self.last_published = current; }
         }
     }
 }

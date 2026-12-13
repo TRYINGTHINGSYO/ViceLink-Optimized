@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Built-in `players` sync module:
-//! - Sends the local player's [`PlayerState`] at 30 Hz on change (and >= 5 Hz when idle),
+//! - Sends the local player's [`PlayerState`] at the negotiated rate on change (and >= 5 Hz when idle),
 //!   populating `vehicle_net_id` / `seat` from `world.local_vehicle` (or sending on-foot-less
 //!   "in vehicle, unknown" flags when seated locally before the vehicle module assigns an id).
 //! - Receives remote [`PlayerState`] packets per peer into a bounded, `seq`/`timestamp_ms`-ordered
@@ -9,7 +9,7 @@
 //!   `vicelink_game::ped`, registers it in `world.player_copies`, respawns it if it dies or
 //!   vanishes, and despawns it on leave, 8-second timeout, or session end.
 //! - Drives each remote copy within `FrameBudget` (friends always prioritized closest-first) using
-//!   ~100 ms Hermite interpolation (`apply_copy_movement` + `apply_discrete_state`), or seats /
+//!   adaptive Hermite interpolation (`apply_copy_movement` + `apply_discrete_state`), or seats /
 //!   hides the copy according to the vehicle seat decision table.
 //! - Publishes each remote player's latest position/posture and copy handle through [`crate::sync::world::SyncWorld`]
 //!   so `markers` can maintain map-wide player blips and simple nameplates.
@@ -140,6 +140,13 @@ pub struct PlayerSyncDiag {
     pub states_in: u64,
     pub states_out: u64,
     pub dropped_old: u64,
+    pub ticks: u64,
+    pub over_budget: u64,
+    pub read_fail: u64,
+    pub invalid: u64,
+    pub switching: u64,
+    pub max_dispatch_ms: u64,
+    pub max_tick_gap_ms: u64,
     pub teleports: u64,
     pub spawns: u64,
     pub despawns: u64,
@@ -307,7 +314,7 @@ struct RemotePlayer {
     /// Last respawn because the copy died on our side (rate-limits a respawn loop).
     died_respawn_at: Option<Instant>,
     /// Last logged `(state_id, flags, weapon, vehicle, seat)` received from this player.
-    last_logged_state: Option<String>,
+    last_logged_state: Option<StateKey>,
     /// Vehicle `net_id` this copy was last warped into (`None` when on foot).
     seated_net_id: Option<u32>,
     /// Live `CVehicle*` on which we set this copy as exclusive driver (`0` = none).
@@ -405,6 +412,8 @@ pub struct PlayerSyncModule {
     local_model_hash: u64,
     local_pos: [f32; 3],
     send_cadence: SendCadence,
+    order_scratch: Vec<(u16, f32)>,
+    aim_scratch: Vec<(u16, [f32; 3])>,
     last_local_jump_flags: Option<LocalJumpFlagsSnapshot>,
     local_looks: LocalLooksTracker,
     // Local player networked pose capture & sparse encoder
@@ -422,7 +431,7 @@ pub struct PlayerSyncModule {
     /// Our `FriendId` went out this session.
     friend_id_sent: bool,
     /// Last logged description of our own outgoing state (`[local]` lines on change).
-    last_logged_local_state: Option<String>,
+    last_logged_local_state: Option<StateKey>,
     /// Our state is held while stepping between bodies (see `character::between_bodies`).
     holding_between_bodies: bool,
     /// Cached `PedLooks` received before a peer's first `PlayerState` creates its `RemotePlayer`.
@@ -470,6 +479,8 @@ impl PlayerSyncModule {
             local_model_hash: 0,
             local_pos: [0.0; 3],
             send_cadence: SendCadence::new(DEFAULT_PLAYER_TICK_HZ),
+            order_scratch: Vec::with_capacity(8),
+            aim_scratch: Vec::with_capacity(8),
             last_local_jump_flags: None,
             local_looks: LocalLooksTracker::default(),
             local_pose_cache: None,
@@ -598,9 +609,12 @@ impl PlayerSyncModule {
 
     #[inline]
     fn local_ms_of(&self, now: Instant) -> f64 {
-        now.saturating_duration_since(self.session_epoch)
-            .as_secs_f64()
-            * 1000.0
+        // Welcome and early states may be in the same drained batch.
+        if now < self.session_epoch {
+            -self.session_epoch.duration_since(now).as_secs_f64() * 1000.0
+        } else {
+            now.duration_since(self.session_epoch).as_secs_f64() * 1000.0
+        }
     }
 
     fn log_info(&self, ctx_logger: Option<&LogHandle>, msg: impl Into<String>) {
@@ -702,9 +716,9 @@ impl PlayerSyncModule {
         }
     }
 
-    fn flush_diag_if_due(&mut self, now: Instant, ctx_logger: Option<&LogHandle>) {
+    fn flush_diag_if_due(&mut self, now: Instant, ctx_logger: Option<&LogHandle>, session: &crate::session::SessionSnapshot) {
         for (id, r) in &mut self.remotes {
-            if let Some(line) = r.smooth.line_due(now, || format!("'{}' (#{id})", r.name), r.track.delay_ms())
+            if let Some(line) = r.smooth.line_due(now, || format!("'{}' (#{id})", r.name), r.track.timing().0)
                 && let Some(log) = ctx_logger.or(self.logger.as_ref())
             {
                 log.info(line);
@@ -721,6 +735,19 @@ impl PlayerSyncModule {
         );
         if let Some(log) = ctx_logger.or(self.logger.as_ref()) {
             log.profile(line);
+            let d = self.diag;
+            log.info(format!(
+                "[sync-game] ticks={} max_tick_gap_ms={} over_budget={} read_fail={} invalid={} switching={} queued={} accepted={} old={} max_dispatch_ms={}",
+                d.ticks, d.max_tick_gap_ms, d.over_budget, d.read_fail, d.invalid, d.switching,
+                d.states_out, d.states_in, d.dropped_old, d.max_dispatch_ms));
+            for (&id, remote) in &self.remotes {
+                let leg = session.roster.iter().find(|p| p.id == id).map(|p| p.ping_ms);
+                let age = remote.track.last_rx_at().map(|t| now.saturating_duration_since(t).as_millis());
+                let (buffer, variation) = remote.track.timing();
+                log.info(format!(
+                    "[sync-peer] id={id} remote_server_rtt_ms={leg:?} local_server_rtt_ms={:?} last_rx_age_ms={age:?} buffer_ms={buffer:.1} jitter_ms={variation:.1}",
+                    session.rtt_ms));
+            }
         }
         self.last_flushed_diag = self.diag;
         self.diag = PlayerSyncDiag::default();
@@ -1006,7 +1033,13 @@ impl SyncModule for PlayerSyncModule {
 
     // 0.5.0: kill notices are notifications and the death screen now, not top-left text.
 
+    fn motion_critical(&self) -> bool { true }
+
     fn on_message(&mut self, msg: &InboundMsg) {
+        self.on_timed_message(msg, self.current_rx_time());
+    }
+
+    fn on_timed_message(&mut self, msg: &InboundMsg, rx_at: Instant) {
         if !self.session_active {
             return;
         }
@@ -1095,7 +1128,6 @@ impl SyncModule for PlayerSyncModule {
                 {
                     return;
                 }
-                let rx_at = self.current_rx_time();
                 let player_id = msg.player_id;
                 if let Some(remote) = self.remotes.get_mut(&player_id) {
                     let anchor = remote.track.timestamp_anchor();
@@ -1128,8 +1160,9 @@ impl SyncModule for PlayerSyncModule {
             return;
         }
 
-        let rx_at = self.current_rx_time();
         let local_now_ms = self.local_ms_of(rx_at);
+        self.diag.max_dispatch_ms = self.diag.max_dispatch_ms.max(
+            Instant::now().saturating_duration_since(rx_at).as_millis() as u64);
         let player_id = msg.player_id;
         let is_new = !self.remotes.contains_key(&player_id);
         let display_name = if is_new {
@@ -1166,10 +1199,11 @@ impl SyncModule for PlayerSyncModule {
             PushOutcome::Added | PushOutcome::Jumped => {
                 self.diag.states_in = self.diag.states_in.saturating_add(1);
                 remote.smooth.on_state(rx_at);
-                let desc = describe_player_state(&msg.state);
-                if remote.last_logged_state.as_deref() != Some(desc.as_str()) {
+                let key = state_key(&msg.state);
+                if remote.last_logged_state != Some(key) {
+                    let desc = describe_player_state(&msg.state);
                     let line = format!("[remote] '{}' (#{player_id}): {desc}", remote.name);
-                    remote.last_logged_state = Some(desc);
+                    remote.last_logged_state = Some(key);
                     if let Some(log) = self.logger.as_ref() {
                         log.info(line);
                     }
@@ -1209,6 +1243,12 @@ impl SyncModule for PlayerSyncModule {
             return;
         }
         self.frame = self.frame.saturating_add(1);
+        self.diag.ticks += 1;
+        self.diag.over_budget += u64::from(ctx.budget.overrun());
+        if let Some(last) = self.last_tick_now {
+            self.diag.max_tick_gap_ms = self.diag.max_tick_gap_ms.max(
+                ctx.now.saturating_duration_since(last).as_millis() as u64);
+        }
         self.last_tick_now = Some(ctx.now);
         let local_now_ms = self.local_ms_of(ctx.now);
         let mut pose_sync_us_total: u64 = 0;
@@ -1232,14 +1272,16 @@ impl SyncModule for PlayerSyncModule {
             self.pending_despawns.clear();
         }
 
-        // 2. Read and send local player state at 30 Hz on change (>= 5 Hz idle).
+        // 2. Read and send local player state at the negotiated rate on change (>= 5 Hz idle).
         if let Some(gt) = ctx.game
             && ctx.title_base != 0
         {
             let ped_slab = self.pools.peds.as_ref().map(|p| &p.slab);
             let veh_slab = self.pools.vehicles.as_ref().map(|v| &v.slab);
             let ped_ctx = PedContext::new(ctx.title_base, ctx.rvas, ped_slab, veh_slab);
-            if let Some(mut local) = self.local_reader.read(gt, &ped_ctx) {
+            let reading = self.local_reader.read(gt, &ped_ctx);
+            self.diag.read_fail += u64::from(reading.is_none());
+            if let Some(mut local) = reading {
                 self.local_pos = local.pos;
                 self.local_entity = local.entity;
                 // The body's own "no weapon" item (0xeba4bbde on MP bodies) is not a weapon to copy.
@@ -1265,8 +1307,10 @@ impl SyncModule for PlayerSyncModule {
                     && local.weapon_hash != 0
                     && let Some(cam) = vicelink_game::camera::read_camera_frame(ctx.title_base, ctx.rvas)
                 {
-                    let peers: Vec<(u16, [f32; 3])> = with_world(|w| w.player_positions.iter().map(|(&id, p)| (id, p.pos)).collect());
-                    let mut at = crate::sync::markers::aim_point(cam.pos, cam.forward, &peers);
+                    let peers = &mut self.aim_scratch;
+                    peers.clear();
+                    with_world(|w| peers.extend(w.player_positions.iter().map(|(&id, p)| (id, p.pos))));
+                    let mut at = crate::sync::markers::aim_point(cam.pos, cam.forward, peers);
                     // 0.13.0: what the crosshair really hits (ground, wall, car) when it is nearer,
                     // instead of a point 50 m down the camera ray behind it.
                     let own = with_world(|w| w.local_vehicle_entity);
@@ -1312,6 +1356,39 @@ impl SyncModule for PlayerSyncModule {
                     );
                 }
                 let log = ctx.logger.or(self.logger.as_ref());
+                let world_local_veh = with_world(|w| w.local_vehicle);
+                let mut out_state = build_outbound_player_state(&local, world_local_veh);
+                if let Some((net_id, seat)) = entering_vehicle_target(gt, &ped_ctx, &local, &out_state) {
+                    // Still on foot, walking to the door: the others' copy starts its own entry now.
+                    out_state.vehicle_net_id = net_id;
+                    out_state.seat = seat;
+                }
+                let clip = vicelink_game::ped::read_ped_clip_ammo(gt, &ped_ctx, local.entity_id);
+                out_state.shots = self.local_shots.step(&out_state, clip, local_now_ms);
+                let key = state_key(&out_state);
+                if self.last_logged_local_state != Some(key) {
+                    let desc = describe_player_state(&out_state);
+                    log_line(log, format!("[local] {desc} health={:.0}/{:.0}", local.health, local.max_health));
+                    self.last_logged_local_state = Some(key);
+                }
+                let stepping = crate::sync::character::between_bodies(ctx.now);
+                if stepping != self.holding_between_bodies {
+                    self.holding_between_bodies = stepping;
+                    log_line(log, if stepping {
+                        "[local] between two bodies: holding our state so copies do not swap twice"
+                    } else {
+                        "[local] in the new body: sending our state again"
+                    });
+                }
+                self.diag.switching += u64::from(stepping);
+                if !out_state.is_valid() {
+                    self.diag.invalid += 1;
+                } else if !stepping && self.send_cadence.should_send(ctx.now, &out_state) {
+                    let _ = ctx.outbound.send_player_state_at(out_state, ctx.now);
+                    self.send_cadence.mark_sent(ctx.now, out_state);
+                    self.diag.states_out = self.diag.states_out.saturating_add(1);
+                }
+
                 if !self.friend_id_sent {
                     let id = crate::friends::my_id();
                     self.friend_id_sent = id == 0 || ctx.outbound.send_reliable_event(EventPayload::FriendId { id });
@@ -1325,34 +1402,6 @@ impl SyncModule for PlayerSyncModule {
                     if ctx.outbound.send_reliable_event(EventPayload::Loadout { weapons }) {
                         self.loadout.sent_at = Some(ctx.now);
                     }
-                }
-                let world_local_veh = with_world(|w| w.local_vehicle);
-                let mut out_state = build_outbound_player_state(&local, world_local_veh);
-                if let Some((net_id, seat)) = entering_vehicle_target(gt, &ped_ctx, &local, &out_state) {
-                    // Still on foot, walking to the door: the others' copy starts its own entry now.
-                    out_state.vehicle_net_id = net_id;
-                    out_state.seat = seat;
-                }
-                let clip = vicelink_game::ped::read_ped_clip_ammo(gt, &ped_ctx, local.entity_id);
-                out_state.shots = self.local_shots.step(&out_state, clip, local_now_ms);
-                let desc = describe_player_state(&out_state);
-                if self.last_logged_local_state.as_deref() != Some(desc.as_str()) {
-                    log_line(log, format!("[local] {desc} health={:.0}/{:.0}", local.health, local.max_health));
-                    self.last_logged_local_state = Some(desc);
-                }
-                let stepping = crate::sync::character::between_bodies(ctx.now);
-                if stepping != self.holding_between_bodies {
-                    self.holding_between_bodies = stepping;
-                    log_line(log, if stepping {
-                        "[local] between two bodies: holding our state so copies do not swap twice"
-                    } else {
-                        "[local] in the new body: sending our state again"
-                    });
-                }
-                if !stepping && self.send_cadence.should_send(ctx.now, &out_state) {
-                    let _ = ctx.outbound.send_player_state(out_state);
-                    self.send_cadence.mark_sent(ctx.now, out_state);
-                    self.diag.states_out = self.diag.states_out.saturating_add(1);
                 }
 
                 // 2b. Poll local MetaPed looks (~500 ms, debounced) and send on join / change / newcomer.
@@ -1484,7 +1533,7 @@ impl SyncModule for PlayerSyncModule {
                                         &self.local_pose_valid_scratch,
                                         root_tilt,
                                     )
-                                    && ctx.outbound.send_player_pose(pose_msg)
+                                    && ctx.outbound.send_player_pose_at(pose_msg, ctx.now)
                                 {
                                     self.diag.poses_out = self.diag.poses_out.saturating_add(1);
                                 }
@@ -1556,8 +1605,9 @@ impl SyncModule for PlayerSyncModule {
                 crate::weapons::class_of(self.combat.last_local_weapon),
                 Some(crate::weapons::WeaponClass::Unarmed | crate::weapons::WeaponClass::Melee)
             );
-        let mut order: Vec<(u16, f32)> = self
-            .remotes
+        let mut order = std::mem::take(&mut self.order_scratch);
+        order.clear();
+        order.extend(self.remotes
             .iter()
             .map(|(&id, r)| {
                 let d = r
@@ -1565,16 +1615,15 @@ impl SyncModule for PlayerSyncModule {
                     .latest()
                     .map_or(f32::MAX, |s| dist_3d(local_pos, s.pos));
                 (id, d)
-            })
-            .collect();
-        order.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            }));
+        order.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
         self.order_budget.begin_frame(self.frame);
         let mut spawned_this_frame = false;
 
         // 6. Advance each remote player's track, copy lifecycle, vehicle seat, and on-foot motion.
-        for (player_id, _) in order {
-            if ctx.budget.overrun() {
+        for (rank, (player_id, _)) in order.drain(..).enumerate() {
+            if rank != 0 && ctx.budget.overrun() {
                 ctx.budget.record_deferred();
                 break;
             }
@@ -3281,6 +3330,7 @@ impl SyncModule for PlayerSyncModule {
             }
         }
 
+        self.order_scratch = order;
         // 7. Publish pose sync telemetry to the shared 5-second profiler and emit `sync_players`.
         let copies_driven = self.active_pose_driven_copies();
         let skin_hits = self
@@ -3292,7 +3342,7 @@ impl SyncModule for PlayerSyncModule {
             copies_driven,
             skin_hits,
         );
-        self.flush_diag_if_due(ctx.now, ctx.logger);
+        self.flush_diag_if_due(ctx.now, ctx.logger, ctx.session);
     }
 }
 
@@ -3579,6 +3629,11 @@ fn entering_vehicle_target(
 }
 
 /// One-line description of a wire state for the `[local]` / `[remote]` change logs.
+type StateKey = (PlayerDiscreteState, u16, u32, u32, u8);
+fn state_key(st: &PlayerState) -> StateKey {
+    (st.state_id, st.flags, st.weapon_hash, st.vehicle_net_id, st.seat)
+}
+
 fn describe_player_state(st: &vicelink_mp_proto::PlayerState) -> String {
     const NAMES: [(u16, &str); 10] = [
         (pflag::ON_FOOT, "on_foot"),
@@ -4268,11 +4323,11 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 2. Seq / timestamp ordering, drop-old, and ~100 ms Hermite interpolation
+    // 2. Seq / timestamp ordering, drop-old, and adaptive Hermite interpolation
     // -----------------------------------------------------------------------
 
     #[test]
-    fn track_orders_by_seq_and_timestamp_drops_old_and_interpolates_100ms_behind() {
+    fn track_orders_by_seq_and_timestamp_drops_old_and_interpolates_at_adaptive_delay() {
         let mut track = PlayerTrack::new();
         let t0 = Instant::now();
 
@@ -4311,12 +4366,13 @@ mod tests {
         );
         assert_eq!(track.last_seq(), Some(14));
 
-        // Sample at local_now = 150 ms -> ~100 ms behind = sender time ~1050 ms -> x ≈ 0.50 m.
-        assert!((track.delay_ms() - MIN_INTERP_DELAY_MS).abs() < 1e-3);
+        // Stable 30 Hz stream: interpolate 16-33 ms behind, never a full 100 ms.
+        assert!((MIN_INTERP_DELAY_MS..=33.0).contains(&track.delay_ms()));
+        let expected_x = (150.0 - track.delay_ms()) as f32 * 0.01;
         let s = track.sample(150.0).expect("sampled");
         assert!(s.snapped, "first sample should mark snapped");
         assert!(!s.extrapolating);
-        assert!((s.state.pos[0] - 0.50).abs() < 0.05, "pos={:?}", s.state.pos);
+        assert!((s.state.pos[0] - expected_x).abs() < 0.05, "pos={:?}", s.state.pos);
         assert!((s.state.vel[0] - 10.0).abs() < 0.2, "vel={:?}", s.state.vel);
 
         // Second sample advances smoothly without snapping.
@@ -4342,7 +4398,7 @@ mod tests {
         assert!(jumped.snapped);
         assert_eq!(jumped.state.pos, [500.0, 500.0, 20.0]);
 
-        // Bounded extrapolation (> 250 ms past newest state holds with zero velocity) + jump edge capture.
+        // Bounded extrapolation (> 160 ms past newest state holds with zero velocity) + jump edge capture.
         let mut jump_track = PlayerTrack::new();
         let run_st = make_on_foot_state([0.0, 0.0, 0.0], [4.0, 0.0, 0.0], 270.0);
         let mut jump_st = make_on_foot_state([0.4, 0.0, 0.0], [4.0, 0.0, 2.0], 270.0);
@@ -4355,7 +4411,7 @@ mod tests {
         let held = jump_track.sample(800.0).expect("extrapolated past cap");
         assert!(held.extrapolating);
         assert_eq!(held.state.vel, [0.0, 0.0, 0.0]);
-        assert!((held.state.pos[0] - (0.4 + 4.0 * 0.25)).abs() < 1e-3);
+        assert!((held.state.pos[0] - (0.4 + 4.0 * 0.12)).abs() < 1e-3);
     }
 
     // -----------------------------------------------------------------------

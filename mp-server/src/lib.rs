@@ -91,14 +91,13 @@ impl Sockets {
         Ok((Self { v4, v6 }, p))
     }
 
-    fn send(&self, (addr, bytes): &Datagram) {
+    fn send(&self, (addr, bytes): &Datagram) -> io::Result<usize> {
         let sock = match addr {
             SocketAddr::V4(_) => self.v4.as_ref().or(self.v6.as_ref()),
             SocketAddr::V6(_) => self.v6.as_ref(),
         };
-        if let Some(s) = sock {
-            let _ = s.send_to(bytes, addr);
-        }
+        sock.ok_or_else(|| io::Error::from(io::ErrorKind::AddrNotAvailable))?
+            .send_to(bytes, addr)
     }
 }
 
@@ -391,6 +390,7 @@ fn serve(
         (None, None)
     };
 
+    let send_errors = std::cell::Cell::new(0u64);
     let send_datagram = |d: &Datagram, socks: &Sockets, ws_hub: Option<&ws::WsHub>| {
         if let Some(ws) = ws_hub
             && ws.send(d.0, &d.1)
@@ -398,7 +398,13 @@ fn serve(
             return;
         }
         if !ws::WsHub::is_ws_addr(d.0) {
-            socks.send(d);
+            if let Err(e) = socks.send(d) {
+                let count = send_errors.get().saturating_add(1);
+                send_errors.set(count);
+                if count.is_power_of_two() {
+                    logger.warn(format!("[join] UDP send failed ({count} total): {e}"));
+                }
+            }
         }
     };
 
@@ -452,8 +458,10 @@ fn serve(
         match pkt_rx.recv_timeout(wait) {
             Ok((src, bytes)) => {
                 let now = Instant::now();
+                let count = server.clients.len();
                 let out = server.on_datagram(src, &bytes, now);
-                sync_snapshots(&server);
+                // Membership changes publish immediately. The maintenance tick refreshes RTT.
+                if count != server.clients.len() { sync_snapshots(&server); }
                 for d in out {
                     send_datagram(&d, &socks, ws_hub.as_ref());
                 }
@@ -462,8 +470,10 @@ fn serve(
                     match pkt_rx.try_recv() {
                         Ok((src, bytes)) => {
                             let now = Instant::now();
+                            let count = server.clients.len();
                             let out = server.on_datagram(src, &bytes, now);
-                            sync_snapshots(&server);
+                            // Membership changes publish immediately. The maintenance tick refreshes RTT.
+                            if count != server.clients.len() { sync_snapshots(&server); }
                             for d in out {
                                 send_datagram(&d, &socks, ws_hub.as_ref());
                             }

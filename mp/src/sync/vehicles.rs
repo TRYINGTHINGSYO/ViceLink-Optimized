@@ -1725,6 +1725,7 @@ pub struct VehiclesModule {
     post_exit_cached_veh: u64,
     post_exit_cached_handle: Option<ScriptHandle>,
     last_send_at: Option<Instant>,
+    live_order: Vec<(u32, bool, f32)>,
     local_cached_veh: u64,
     local_cached_handle: Option<ScriptHandle>,
     local_radio_tracker: RadioSendTracker,
@@ -1776,6 +1777,7 @@ pub struct VehiclesModule {
     last_diag_log_at: Option<Instant>,
     last_diag_snapshot: VehicleSyncCounters,
     last_rtt_ms: u32,
+    peer_rtt_ms: HashMap<u16, u16>,
 }
 
 impl VehiclesModule {
@@ -1795,6 +1797,7 @@ impl VehiclesModule {
             post_exit_cached_veh: 0,
             post_exit_cached_handle: None,
             last_send_at: None,
+            live_order: Vec::with_capacity(8),
             local_cached_veh: 0,
             local_cached_handle: None,
             local_radio_tracker: RadioSendTracker::default(),
@@ -1825,6 +1828,7 @@ impl VehiclesModule {
             last_diag_log_at: None,
             last_diag_snapshot: VehicleSyncCounters::default(),
             last_rtt_ms: 0,
+            peer_rtt_ms: HashMap::new(),
         }
     }
 
@@ -1977,9 +1981,11 @@ impl VehiclesModule {
 
     #[inline]
     fn now_ms(&self, now: Instant) -> f64 {
-        now.saturating_duration_since(self.session_epoch)
-            .as_secs_f64()
-            * 1000.0
+        if now < self.session_epoch {
+            -self.session_epoch.duration_since(now).as_secs_f64() * 1000.0
+        } else {
+            now.duration_since(self.session_epoch).as_secs_f64() * 1000.0
+        }
     }
 
     #[inline]
@@ -1998,8 +2004,7 @@ impl VehiclesModule {
 
     #[inline]
     fn is_send_due(&self, now: Instant) -> bool {
-        self.last_send_at
-            .is_none_or(|t| now.saturating_duration_since(t) >= self.send_interval())
+        super::slot_due(self.last_send_at, now, self.send_interval())
     }
 
     /// Deterministic entry point for ingesting a remote `VehicleState` at explicit timestamp `now`
@@ -2024,7 +2029,9 @@ impl VehiclesModule {
         }
 
         let rx_local_ms = self.now_ms(now);
-        let one_way_ms = f64::from(self.last_rtt_ms) * 0.5;
+        // Both relay legs matter. In a hosted game the host's own RTT is loopback.
+        let remote_leg = self.peer_rtt_ms.get(&state.owner_id).copied().unwrap_or(0);
+        let one_way_ms = ((f64::from(self.last_rtt_ms) + f64::from(remote_leg)) * 0.5).min(100.0);
         let net_id = state.net_id;
         let new_owner = state.owner_id;
         let new_model = state.model;
@@ -2630,8 +2637,8 @@ impl VehiclesModule {
                 }
             }
             if state.is_valid() {
-                let _ = outbound.send_vehicle_state(state);
-                self.last_send_at = Some(now);
+                let _ = outbound.send_vehicle_state_at(state, now);
+                self.last_send_at = Some(super::advance_slot(self.last_send_at, now, self.send_interval()));
                 self.counters.states_out += 1;
             }
         }
@@ -3507,8 +3514,9 @@ impl VehiclesModule {
         }
 
         // 2. Order live copies: passenger copy FIRST, then nearest to local player.
-        let mut live_ids: Vec<(u32, bool, f32)> = self
-            .remotes
+        let mut live_ids = std::mem::take(&mut self.live_order);
+        live_ids.clear();
+        live_ids.extend(self.remotes
             .iter()
             .filter_map(|(&net_id, rv)| {
                 let ent = rv.lifecycle.live_entity();
@@ -3522,9 +3530,8 @@ impl VehiclesModule {
                 let dz = local_pos[2] - latest.state.pos[2];
                 let dist_sq = dx * dx + dy * dy + dz * dz;
                 Some((net_id, is_passenger, dist_sq))
-            })
-            .collect();
-        live_ids.sort_by(|a, b| {
+            }));
+        live_ids.sort_unstable_by(|a, b| {
             b.1.cmp(&a.1)
                 .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
         });
@@ -3532,8 +3539,8 @@ impl VehiclesModule {
         // 3. Apply projected motion & class-gated controls within frame budget (P0).
         let apply_opts = self.apply_opts;
         let veh_slab = self.pools.vehicles.as_ref().map(|p| &p.slab);
-        for (net_id, _, _) in live_ids {
-            if ctx.budget.overrun() {
+        for (rank, (net_id, _, _)) in live_ids.drain(..).enumerate() {
+            if rank != 0 && ctx.budget.overrun() {
                 ctx.budget.record_deferred();
                 break;
             }
@@ -3586,6 +3593,7 @@ impl VehiclesModule {
         }
 
         // 4. P1: Car radio sync (emitter tuning + single-authority station track sync).
+        self.live_order = live_ids;
         if self.radio_enabled && ctx.budget.allow_p1() {
             let server_clock_ms =
                 self.estimated_server_clock_ms(now, ctx.session.clock_offset_ms);
@@ -4372,6 +4380,7 @@ impl SyncModule for VehiclesModule {
         self.last_diag_log_at = None;
         self.last_diag_snapshot = VehicleSyncCounters::default();
         self.last_rtt_ms = 0;
+        self.peer_rtt_ms.clear();
         self.last_local_vehicle_entity = 0;
         Self::clear_world_vehicle_fields();
 
@@ -4453,14 +4462,20 @@ impl SyncModule for VehiclesModule {
         );
     }
 
+    fn motion_critical(&self) -> bool { true }
+
     fn on_message(&mut self, msg: &InboundMsg) {
+        self.on_timed_message(msg, Instant::now());
+    }
+
+    fn on_timed_message(&mut self, msg: &InboundMsg, rx: Instant) {
         match msg {
             InboundMsg::VehicleState {
                 seq,
                 timestamp_ms,
                 state,
             } => {
-                let _ = self.on_vehicle_state_at(*seq, *timestamp_ms, *state, Instant::now());
+                let _ = self.on_vehicle_state_at(*seq, *timestamp_ms, *state, rx);
             }
             InboundMsg::PlayerState { msg, .. } => {
                 if msg.player_id != 0 && msg.player_id != self.local_player_id {
@@ -4486,7 +4501,9 @@ impl SyncModule for VehiclesModule {
         }
     }
 
-    fn on_roster_change(&mut self, change: &RosterChange, _roster: &[RosterPlayer]) {
+    fn on_roster_change(&mut self, change: &RosterChange, roster: &[RosterPlayer]) {
+        self.peer_rtt_ms.clear();
+        self.peer_rtt_ms.extend(roster.iter().map(|p| (p.id, p.ping_ms)));
         match *change {
             RosterChange::Joined { player_id, .. } => {
                 if self.looks_enabled && player_id != 0 && player_id != self.local_player_id {
@@ -4730,6 +4747,7 @@ fn enter_vehicle_button_down() -> bool {
 
 #[cfg(test)]
 mod tests {
+    include!("vehicles/timing_lab.rs");
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU16, Ordering};
