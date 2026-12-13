@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use vicelink_mp_proto::outbox::{PopError, SharedOutbox, stream_key};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -16,8 +17,6 @@ use vicelink_mp_proto::{HEADER_SIZE, MAX_PACKET_SIZE};
 
 /// Minimum bytes accepted in a binary WS frame (5 bytes suffices for `peek_version` on legacy v2).
 const MIN_WS_WIRE_BYTES: usize = 5;
-/// Bounded outbound frame queue depth; excess packets drop cleanly like UDP.
-const CLIENT_TX_QUEUE: usize = 128;
 /// Bounded inbound WS event queue depth fed to `mp-net`.
 const CLIENT_RX_QUEUE: usize = 512;
 
@@ -144,7 +143,8 @@ pub enum WsEvent {
 
 /// Active background WebSocket tunnel connection owned by `mp-net`.
 pub struct WsClient {
-    tx: SyncSender<Vec<u8>>,
+    /// Latest-wins per state stream, so a TCP stall never queues stale movement behind it.
+    tx: Arc<SharedOutbox<Vec<u8>>>,
     stop: Arc<AtomicBool>,
     ws_handle: Arc<AtomicUsize>,
     worker: Option<JoinHandle<()>>,
@@ -158,7 +158,8 @@ impl WsClient {
         connect_timeout_ms: u32,
         on_wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<(Self, Receiver<WsEvent>), String> {
-        let (tx_send, tx_recv) = sync_channel::<Vec<u8>>(CLIENT_TX_QUEUE);
+        let tx_send = Arc::new(SharedOutbox::default());
+        let tx_recv = tx_send.clone();
         let (rx_send, rx_recv) = sync_channel::<WsEvent>(CLIENT_RX_QUEUE);
         let stop = Arc::new(AtomicBool::new(false));
         let ws_handle = Arc::new(AtomicUsize::new(0));
@@ -200,17 +201,19 @@ impl WsClient {
         ))
     }
 
-    /// Non-blocking packet send; returns `true` if queued for transmission.
+    /// Non-blocking packet send; returns `true` if queued for transmission. A state replaces
+    /// the queued older one of the same stream.
     pub fn try_send(&self, bytes: &[u8]) -> bool {
         if self.stop.load(Ordering::Relaxed) {
             return false;
         }
-        self.tx.try_send(bytes.to_vec()).is_ok()
+        self.tx.push(stream_key(bytes), bytes.to_vec())
     }
 
     /// Requests immediate shutdown without blocking (safe under loader lock).
     pub fn signal_stop(&self) {
         self.stop.store(true, Ordering::Release);
+        self.tx.close();
         #[cfg(windows)]
         {
             let raw = self.ws_handle.load(Ordering::Acquire);
@@ -273,7 +276,7 @@ fn is_loopback_host(host: &str) -> bool {
 fn winhttp_worker(
     target: ParsedWsUrl,
     connect_timeout_ms: u32,
-    tx_recv: Receiver<Vec<u8>>,
+    tx_recv: Arc<SharedOutbox<Vec<u8>>>,
     rx_send: SyncSender<WsEvent>,
     stop: Arc<AtomicBool>,
     ws_slot: Arc<AtomicUsize>,
@@ -447,11 +450,17 @@ fn winhttp_worker(
         // Spawn dedicated TX thread so outbound sends never block RX.
         let h_ws_raw = h_ws as usize;
         let stop_tx = stop.clone();
+        let tx_recv_bg = tx_recv.clone();
         let tx_thread = std::thread::Builder::new()
             .name("mp-ws-tx".into())
             .spawn(move || {
+                let tx_recv = tx_recv_bg;
                 while !stop_tx.load(Ordering::Relaxed) {
-                    let Ok(pkt) = tx_recv.recv() else { break };
+                    let pkt = match tx_recv.pop_timeout(std::time::Duration::from_millis(250)) {
+                        Ok(p) => p,
+                        Err(PopError::Timeout) => continue,
+                        Err(PopError::Closed) => break,
+                    };
                     if stop_tx.load(Ordering::Relaxed) {
                         break;
                     }
@@ -537,6 +546,7 @@ fn winhttp_worker(
 
         // Teardown: clear shared handle slot BEFORE closing handles, and wait for TX thread.
         let was_stopped = stop.swap(true, Ordering::AcqRel);
+        tx_recv.close();
         ws_slot.store(0, Ordering::Release);
         let _ = WinHttpWebSocketShutdown(
             h_ws,

@@ -707,7 +707,7 @@ impl PlayerSyncModule {
 
     fn flush_diag_if_due(&mut self, now: Instant, ctx_logger: Option<&LogHandle>) {
         for (id, r) in &mut self.remotes {
-            if let Some(line) = r.smooth.line_due(now, || format!("'{}' (#{id})", r.name), r.track.delay_ms())
+            if let Some(line) = r.smooth.line_due(now, || format!("'{}' (#{id})", r.name), r.track.stats())
                 && let Some(log) = ctx_logger.or(self.logger.as_ref())
             {
                 log.info(line);
@@ -1173,7 +1173,7 @@ impl SyncModule for PlayerSyncModule {
         {
             PushOutcome::Added | PushOutcome::Jumped => {
                 self.diag.states_in = self.diag.states_in.saturating_add(1);
-                remote.smooth.on_state(rx_at);
+                remote.smooth.on_state(rx_at, remote.track.sender_mode());
                 let desc = describe_player_state(&msg.state);
                 if remote.last_logged_state.as_deref() != Some(desc.as_str()) {
                     let line = format!("[remote] '{}' (#{player_id}): {desc}", remote.name);
@@ -4513,7 +4513,7 @@ mod tests {
         assert!(jumped.snapped);
         assert_eq!(jumped.state.pos, [500.0, 500.0, 20.0]);
 
-        // Bounded extrapolation (> 250 ms past newest state holds with zero velocity) + jump edge capture.
+        // Bounded extrapolation (velocity fades out by 400 ms past the newest state, then holds) + jump edge capture.
         let mut jump_track = PlayerTrack::new();
         let run_st = make_on_foot_state([0.0, 0.0, 0.0], [4.0, 0.0, 0.0], 270.0);
         let mut jump_st = make_on_foot_state([0.4, 0.0, 0.0], [4.0, 0.0, 2.0], 270.0);
@@ -4526,7 +4526,8 @@ mod tests {
         let held = jump_track.sample(800.0).expect("extrapolated past cap");
         assert!(held.extrapolating);
         assert_eq!(held.state.vel, [0.0, 0.0, 0.0]);
-        assert!((held.state.pos[0] - (0.4 + 4.0 * 0.25)).abs() < 1e-3);
+        // Full speed for 150 ms, then a linear fade over 250 ms: 0.15 + 0.125 s of travel.
+        assert!((held.state.pos[0] - (0.4 + 4.0 * 0.275)).abs() < 1e-3);
     }
 
     // -----------------------------------------------------------------------

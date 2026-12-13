@@ -76,6 +76,9 @@ pub struct Client {
     pub last_player_seq: Option<u16>,
     pub last_pose_seq: Option<u16>,
     last_pose_relay: HashMap<u16, PoseRelayRecord>,
+    /// When a player state (key = sender id) or vehicle state (key = `1 << 32 | net_id`) was last
+    /// relayed to this client, for the distance-tiered rate ([`crate::config::StateRelayTiers`]).
+    last_state_relay: HashMap<u64, Instant>,
     pub last_vehicle_seq: HashMap<u32, u16>,
     pub last_state: Option<PlayerState>,
     /// Latest versioned [`PedLooksState`] received from this client, replayed to late joiners.
@@ -149,6 +152,10 @@ const STORY_MODELS: [u64; 2] = [0x6B13_B6B4_3F95_9856, 0xFBF1_DAE4_1545_B75D];
 /// A vehicle may change driver only after its owner sent no state for this long. Kept below the
 /// client's `TAKEOVER_OWNER_SILENCE` (350 ms) so a takeover the client allows is never refused.
 const VEHICLE_TAKEOVER_SILENCE: Duration = Duration::from_millis(300);
+/// While the owner's own `PlayerState` still shows them in the driver seat, the car changes hands
+/// only after this much silence: a tunnel stall (gaps up to 1.6 s) no longer hands it to someone
+/// else and back (ping-pong).
+const VEHICLE_OWNER_LOST: Duration = Duration::from_secs(3);
 
 /// Voice volume at `dist` metres: 255 up to 4 m, `(1 - t)^2` falloff, `None` past `range`.
 pub fn voice_gain(dist: f32, range: f32) -> Option<u8> {
@@ -587,6 +594,7 @@ impl Server {
             last_player_seq: None,
             last_pose_seq: None,
             last_pose_relay: HashMap::new(),
+            last_state_relay: HashMap::new(),
             last_vehicle_seq: HashMap::new(),
             last_state: None,
             last_looks: None,
@@ -836,6 +844,7 @@ impl Server {
     ) -> Vec<Datagram> {
         let Some(idx) = self.client_by_addr(src) else { return Vec::new() };
         let now_ms = self.server_time_ms_u64(now);
+        let urgent;
         let sender_id = {
             let c = &mut self.clients[idx];
             c.last_rx = now;
@@ -846,6 +855,11 @@ impl Server {
                 return Vec::new();
             }
             c.last_player_seq = Some(header.seq);
+            // A new action (state, car, seat, model) reaches far observers at once, not on their next slot.
+            urgent = c.last_state.is_none_or(|p| {
+                (p.state_id, p.vehicle_net_id, p.seat, p.model_hash)
+                    != (msg.state.state_id, msg.state.vehicle_net_id, msg.state.seat, msg.state.model_hash)
+            });
             c.last_state = Some(msg.state);
             if STORY_MODELS.contains(&msg.state.model_hash) {
                 c.story_since.get_or_insert(now);
@@ -876,7 +890,7 @@ impl Server {
             return Vec::new();
         };
 
-        self.relay_state_bytes(sender_id, msg.state.pos, &base_bytes)
+        self.relay_state_bytes(sender_id, msg.state.pos, &base_bytes, u64::from(sender_id), urgent, now)
     }
 
     /// Relays one voice frame to every `VOICE` peer within `voice_range_m`, with the volume set
@@ -1111,7 +1125,7 @@ impl Server {
             return Vec::new();
         };
 
-        self.relay_state_bytes(sender_id, vstate.pos, &base_bytes)
+        self.relay_state_bytes(sender_id, vstate.pos, &base_bytes, (1 << 32) | u64::from(vstate.net_id), false, now)
     }
 
     /// `true` while the session host's latest `World` event has [`wflag::PVP`] set.
@@ -1151,13 +1165,27 @@ impl Server {
             .collect()
     }
 
-    /// Whether `sender` may publish state for vehicle `net_id`: it already drives it, the current
-    /// driver went quiet (last-driver-wins takeover), or the id is new and carries the sender's own
-    /// `(player_id << 16)` prefix or that of a player who is no longer connected.
+    /// Whether `sender` may publish state for vehicle `net_id`: it already drives it; the owner
+    /// left the driver seat (by its `PlayerState`) and the sender sits there now, or the owner went
+    /// quiet ([`VEHICLE_TAKEOVER_SILENCE`]); the owner still sits there but went silent for
+    /// [`VEHICLE_OWNER_LOST`]; or the id is new and carries the sender's own `(player_id << 16)`
+    /// prefix or that of a player who is no longer connected.
     fn may_drive(&self, sender: u16, net_id: u32, now: Instant) -> bool {
+        let drives = |id: u16| {
+            self.client(id)
+                .and_then(|c| c.last_state)
+                .is_some_and(|s| s.in_vehicle() && s.vehicle_net_id == net_id && s.seat == 0)
+        };
         match self.vehicle_owners.get(&net_id) {
             Some(&(owner, last)) => {
-                owner == sender || now.saturating_duration_since(last) >= VEHICLE_TAKEOVER_SILENCE
+                let silent = now.saturating_duration_since(last);
+                owner == sender
+                    || self.client(owner).is_none()
+                    || if drives(owner) {
+                        silent >= VEHICLE_OWNER_LOST
+                    } else {
+                        drives(sender) || silent >= VEHICLE_TAKEOVER_SILENCE
+                    }
             }
             None => {
                 let prefix = (net_id >> 16) as u16;
@@ -1167,24 +1195,32 @@ impl Server {
     }
 
     /// Fans out an already-encoded state datagram to all other clients that pass the optional
-    /// distance culling hook, patching each recipient's `(ack, ack_bits)` into header bytes `8..14`.
+    /// distance culling hook, at most as often as their distance tier allows for `stream` (unless
+    /// `urgent`), patching each recipient's `(ack, ack_bits)` into header bytes `8..14`.
     fn relay_state_bytes(
-        &self,
+        &mut self,
         sender_id: u16,
         subject_pos: [f32; 3],
         base_bytes: &[u8],
+        stream: u64,
+        urgent: bool,
+        now: Instant,
     ) -> Vec<Datagram> {
+        let cfg = &self.cfg;
         let mut out = Vec::with_capacity(self.clients.len().saturating_sub(1));
-        for other in &self.clients {
+        for other in &mut self.clients {
             if other.id == sender_id {
                 continue;
             }
-            if !self
-                .cfg
-                .should_relay(sender_id, other.id, subject_pos, other.pos())
-            {
+            if !cfg.should_relay(sender_id, other.id, subject_pos, other.pos()) {
                 continue;
             }
+            // Recipients with no position yet get everything.
+            let gap = other.pos().map_or(Duration::ZERO, |p| cfg.state_tiers.min_interval(vec3_dist(subject_pos, p)));
+            if !urgent && other.last_state_relay.get(&stream).is_some_and(|&t| now.saturating_duration_since(t) < gap) {
+                continue;
+            }
+            other.last_state_relay.insert(stream, now);
             let mut bytes = base_bytes.to_vec();
             let (ack, ack_bits) = other.reliable.ack_state();
             bytes[8..10].copy_from_slice(&ack.to_le_bytes());
@@ -1476,6 +1512,7 @@ impl Server {
         let leave_ev = encode_player_left(leaving.id, &leaving.name, reason);
         for i in 0..self.clients.len() {
             self.clients[i].last_pose_relay.remove(&leaving.id);
+            self.clients[i].last_state_relay.remove(&u64::from(leaving.id));
             self.clients[i].reliable.forget_sender(leaving.id);
             self.clients[i].reliable.enqueue(0, leave_ev.clone());
             out.extend(self.flush_reliable_for(i, now));
@@ -1642,7 +1679,14 @@ impl Server {
             out.extend(self.flush_reliable_for(i, now));
         }
 
-        // 5. Prune stale refusal timestamps occasionally.
+        // 5. Forget relay slots of vehicles nobody drives any more.
+        for c in &mut self.clients {
+            if c.last_state_relay.len() > 256 {
+                c.last_state_relay.retain(|_, &mut t| now.saturating_duration_since(t) < Duration::from_secs(10));
+            }
+        }
+
+        // 6. Prune stale refusal timestamps occasionally.
         if self.refused_at.len() > 256 {
             self.refused_at
                 .retain(|_, &mut t| now.saturating_duration_since(t) < Duration::from_secs(60));
@@ -1804,6 +1848,51 @@ mod tests {
         assert_eq!(srv.vehicle_owners.get(&car).map(|o| o.0), Some(bob));
         // Now Alice is the one who must wait.
         assert!(send(&mut srv, 1, 2, car, t2 + Duration::from_millis(50)).is_empty());
+    }
+
+    #[test]
+    fn vehicle_hand_off_follows_the_driver_seat_without_ping_pong() {
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config::default(), t0);
+        let _ = srv.on_datagram(addr(1), &hello_bytes(1, "Alice"), t0);
+        let _ = srv.on_datagram(addr(2), &hello_bytes(2, "Bob"), t0);
+        let (alice, bob) = (srv.clients[0].id, srv.clients[1].id);
+        let car = (u32::from(alice) << 16) | 1;
+        let mut seq = [0u16; 3];
+        let mut veh = |srv: &mut Server, from: u8, at: Instant| {
+            seq[usize::from(from)] += 1;
+            let pkt = Packet::new(seq[usize::from(from)], 0, 0, 0, Payload::VehicleState(VehicleState { net_id: car, ..VehicleState::default() }));
+            !srv.on_datagram(addr(from), &pkt.encode().unwrap(), at).is_empty()
+        };
+        let seat = |srv: &mut Server, from: u8, s: u16, in_car: bool, at: Instant| {
+            let state = if in_car {
+                PlayerState { flags: vicelink_mp_proto::pflag::IN_VEHICLE, vehicle_net_id: car, seat: 0, ..PlayerState::default() }
+            } else {
+                PlayerState { flags: vicelink_mp_proto::pflag::ON_FOOT, ..PlayerState::default() }
+            };
+            let pkt = Packet::new(s, 0, 0, 0, Payload::PlayerState(PlayerStateMsg { player_id: 0, state }));
+            let _ = srv.on_datagram(addr(from), &pkt.encode().unwrap(), at);
+        };
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        seat(&mut srv, 1, 100, true, t0);
+        seat(&mut srv, 2, 100, false, t0);
+        assert!(veh(&mut srv, 1, t0));
+        // Alice still at the wheel but stalled 1 s (tunnel): Bob cannot grab it.
+        assert!(!veh(&mut srv, 2, ms(1_000)));
+        assert!(veh(&mut srv, 1, ms(1_100)), "Alice's burst still counts");
+        // Alice gets out, Bob gets in: the car is Bob's at once, even with Alice's
+        // post-exit updates still coming every 250 ms.
+        seat(&mut srv, 1, 101, false, ms(1_200));
+        assert!(veh(&mut srv, 1, ms(1_250)), "post-exit update, nobody else drives yet");
+        seat(&mut srv, 2, 101, true, ms(1_300));
+        assert!(veh(&mut srv, 2, ms(1_310)));
+        assert_eq!(srv.vehicle_owners.get(&car).map(|o| o.0), Some(bob));
+        // Alice's next post-exit update and a Bob stall do not hand it back.
+        assert!(!veh(&mut srv, 1, ms(1_500)));
+        assert!(!veh(&mut srv, 1, ms(2_500)), "Bob silent 1.2 s but still in the seat");
+        assert!(veh(&mut srv, 2, ms(2_600)));
+        // Bob gone silent for good while seated: after VEHICLE_OWNER_LOST anyone may take it.
+        assert!(veh(&mut srv, 1, ms(2_600) + VEHICLE_OWNER_LOST));
     }
 
     #[test]
@@ -2086,6 +2175,46 @@ mod tests {
         }))
         .encode()
         .unwrap()
+    }
+
+    #[test]
+    fn far_observers_get_states_thinned_by_distance_but_never_cut() {
+        let t0 = Instant::now();
+        let mut srv = Server::new(Config::default(), t0);
+        for (n, x) in [(1u8, 0.0f32), (2, 10.0), (3, 100.0), (4, 250.0), (5, 1_000.0)] {
+            let _ = srv.on_datagram(addr(n), &hello_bytes(u32::from(n), &format!("P{n}")), t0);
+            let _ = srv.on_datagram(addr(n), &pos_pkt(1, x), t0);
+        }
+        let car = (u32::from(srv.clients[0].id) << 16) | 7;
+        let mut got = [0usize; 6];
+        let mut cars = [0usize; 6];
+        // P1 runs for 3 s at 30 Hz and drives a car beside it.
+        for i in 0..90u16 {
+            let at = t0 + Duration::from_millis(u64::from(i) * 33);
+            let out = srv.on_datagram(addr(1), &pos_pkt(2 + i, f32::from(i) * 0.1), at);
+            let veh = Packet::new(1_000 + i, 0, 0, 0, Payload::VehicleState(VehicleState { net_id: car, ..VehicleState::default() }));
+            let vout = srv.on_datagram(addr(1), &veh.encode().unwrap(), at);
+            for n in 2..=5u8 {
+                got[usize::from(n)] += decode_for(&out, addr(n)).len();
+                cars[usize::from(n)] += decode_for(&vout, addr(n)).len();
+            }
+        }
+        // First state is urgent (new player); the rest follow the tier.
+        assert_eq!(got[2], 90, "within 60 m: every update");
+        assert!((28..=35).contains(&got[3]), "100 m: ~10 Hz, got {}", got[3]);
+        assert!((14..=18).contains(&got[4]), "250 m: ~5 Hz, got {}", got[4]);
+        assert!((3..=5).contains(&got[5]), "1 km: ~1 Hz (blips keep moving), got {}", got[5]);
+        assert_eq!(cars[2], 90);
+        assert!((3..=4).contains(&cars[5]), "far cars ~1 Hz, got {}", cars[5]);
+
+        // A new action reaches even the farthest observer at once.
+        let at = t0 + Duration::from_millis(90 * 33 + 5);
+        let jump = Packet::new(500, 0, 0, 20, Payload::PlayerState(PlayerStateMsg {
+            player_id: 0,
+            state: PlayerState { pos: [9.0, 0.0, 0.0], state_id: vicelink_mp_proto::PlayerDiscreteState::Jumping, ..PlayerState::default() },
+        }));
+        let out = srv.on_datagram(addr(1), &jump.encode().unwrap(), at);
+        assert_eq!(decode_for(&out, addr(5)).len(), 1);
     }
 
     #[test]
