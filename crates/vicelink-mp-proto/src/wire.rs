@@ -62,8 +62,9 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
-    pub(crate) fn with_capacity(cap: usize) -> Self {
-        Self { buf: Vec::with_capacity(cap.min(MAX_PACKET_SIZE)) }
+    pub(crate) fn reuse(mut buf: Vec<u8>) -> Self {
+        buf.clear();
+        Self { buf }
     }
 
     pub(crate) fn into_bytes(self) -> Result<Vec<u8>, EncodeError> {

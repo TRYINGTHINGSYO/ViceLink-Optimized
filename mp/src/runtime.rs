@@ -221,7 +221,7 @@ fn init_main() {
     }
     crate::logger::install_panic_hook(logger.clone());
     logger.important(format!(
-        "Vice Link {MP_VERSION} (proto v{PROTO_VERSION}) starting"
+        "Vice Link {MP_VERSION} (proto v{PROTO_VERSION}) starting [modified Sync build 1]"
     ));
     logger.info(format!("DLL path: {}", paths.display_load_path()));
     logger.info(format!("Data dir: {}", paths.data_dir.display()));

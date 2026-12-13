@@ -94,6 +94,8 @@ pub struct Client {
     pub ping_ms: u16,
     srtt_ms: Option<f64>,
     pending_ping: Option<(u32, Instant)>,
+    peer_probe: Option<(Ping, Instant)>,
+    next_probe: Instant,
     next_ping_at: Instant,
     pub packets_rx: u64,
 }
@@ -306,7 +308,7 @@ impl Server {
 
     fn alloc_ping_nonce(&mut self) -> u32 {
         let n = self.next_ping_nonce;
-        self.next_ping_nonce = self.next_ping_nonce.wrapping_add(1).max(1);
+        self.next_ping_nonce = (self.next_ping_nonce.wrapping_add(1) & 0x7fff_ffff).max(1);
         n
     }
 
@@ -351,10 +353,14 @@ impl Server {
         match pkt.payload {
             Payload::InfoRequest(req) => self.on_info_request(src, req, now),
             Payload::Hello(hello) => self.on_hello(src, header, hello, now),
-            Payload::Ping(ping) => self.on_ping(src, header, ping, now),
+            Payload::Ping(ping) => {
+                let mut out = self.on_ping(src, header, ping, now);
+                if let Some(probe) = self.start_peer_probe(src, ping, now) { out.push(probe); }
+                out
+            }
             Payload::Pong(pong) => {
                 self.on_pong(src, header, pong, now);
-                Vec::new()
+                self.finish_peer_probe(src, pong, now).into_iter().collect()
             }
             Payload::Bye(bye) => self.on_bye(src, header, bye, now),
             Payload::PlayerState(msg) => self.on_player_state(src, header, msg, now),
@@ -587,6 +593,8 @@ impl Server {
             ping_ms: 0,
             srtt_ms: None,
             pending_ping: None,
+            peer_probe: None,
+            next_probe: now,
             next_ping_at: now + self.cfg.ping_interval,
             packets_rx: 1,
         });
@@ -712,6 +720,50 @@ impl Server {
             payload: Payload::Ping(Ping { client_time_ms: now_ms as u32, nonce }),
         };
         pkt.encode().ok().map(|b| (c.addr, b))
+    }
+
+    // The ordinary RTT is just the host's loopback for an embedded server. Echo a
+    // second, tagged copy through the other network worker; never affect clock sync.
+    // Limit to one outstanding probe per origin, one per second, and no fan-out.
+    fn start_peer_probe(&mut self, src: SocketAddr, ping: Ping, now: Instant) -> Option<Datagram> {
+        if self.clients.len() != 2 || self.clients.iter().any(|c| c.caps & caps::PEER_ECHO == 0) {
+            return None;
+        }
+        let from = self.client_by_addr(src)?;
+        if now < self.clients[from].next_probe { return None; }
+        let to = 1 - from;
+        let probe = Ping {
+            client_time_ms: ping.client_time_ms,
+            nonce: vicelink_mp_proto::PEER_ECHO_TAG | u32::from(self.clients[to].id),
+        };
+        self.clients[from].peer_probe = Some((probe, now));
+        self.clients[from].next_probe = now + Duration::from_secs(1);
+        let ms = self.server_time_ms_u64(now);
+        let peer = &mut self.clients[to];
+        let header = peer.reliable.build_header(PacketType::Ping, ms);
+        let bytes = Packet { header, payload: Payload::Ping(probe) }.encode().ok()?;
+        Some((peer.addr, bytes))
+    }
+
+    fn finish_peer_probe(&mut self, src: SocketAddr, pong: Pong, now: Instant) -> Option<Datagram> {
+        if self.clients.len() != 2 || pong.nonce & 0xffff_0000 != vicelink_mp_proto::PEER_ECHO_TAG {
+            return None;
+        }
+        let from = self.client_by_addr(src)?;
+        if self.clients[from].id != pong.nonce as u16 || self.clients[from].caps & caps::PEER_ECHO == 0 {
+            return None;
+        }
+        let ms = self.server_time_ms_u64(now);
+        let origin = &mut self.clients[1 - from];
+        let (expected, at) = origin.peer_probe?;
+        if expected.nonce != pong.nonce || expected.client_time_ms != pong.client_time_ms
+            || now.saturating_duration_since(at) >= Duration::from_secs(2) {
+            return None;
+        }
+        origin.peer_probe = None;
+        let header = origin.reliable.build_header(PacketType::Pong, ms);
+        let bytes = Packet { header, payload: Payload::Pong(pong) }.encode().ok()?;
+        Some((origin.addr, bytes))
     }
 
     fn on_ping(&mut self, src: SocketAddr, header: Header, ping: Ping, now: Instant) -> Vec<Datagram> {
@@ -855,7 +907,7 @@ impl Server {
             return Vec::new();
         };
 
-        self.relay_state_bytes(sender_id, msg.state.pos, &base_bytes)
+        self.relay_state_bytes(sender_id, msg.state.pos, base_bytes)
     }
 
     /// Relays one voice frame to every `VOICE` peer within `voice_range_m`, with the volume set
@@ -1090,7 +1142,7 @@ impl Server {
             return Vec::new();
         };
 
-        self.relay_state_bytes(sender_id, vstate.pos, &base_bytes)
+        self.relay_state_bytes(sender_id, vstate.pos, base_bytes)
     }
 
     /// `true` while the session host's latest `World` event has [`wflag::PVP`] set.
@@ -1151,7 +1203,7 @@ impl Server {
         &self,
         sender_id: u16,
         subject_pos: [f32; 3],
-        base_bytes: &[u8],
+        mut base_bytes: Vec<u8>,
     ) -> Vec<Datagram> {
         let mut out = Vec::with_capacity(self.clients.len().saturating_sub(1));
         for other in &self.clients {
@@ -1164,7 +1216,13 @@ impl Server {
             {
                 continue;
             }
-            let mut bytes = base_bytes.to_vec();
+            // The common two-player case can move the encoded Vec straight to
+            // its only recipient. Each extra recipient still has independent ACKs.
+            let mut bytes = if self.clients.len() == 2 {
+                std::mem::take(&mut base_bytes)
+            } else {
+                base_bytes.clone()
+            };
             let (ack, ack_bits) = other.reliable.ack_state();
             bytes[8..10].copy_from_slice(&ack.to_le_bytes());
             bytes[10..14].copy_from_slice(&ack_bits.to_le_bytes());
@@ -1677,6 +1735,29 @@ mod tests {
         )
         .encode()
         .unwrap()
+    }
+
+    #[test]
+    fn peer_echo_requires_mutual_support_and_rejects_duplicates() {
+        let t = Instant::now();
+        let mut srv = Server::new(Config::default(), t);
+        srv.on_datagram(addr(1), &hello_bytes(1, "Host"), t);
+        srv.on_datagram(addr(2), &hello_bytes(2, "Guest"), t);
+        let probe = Ping { client_time_ms: 37, nonce: 1 };
+        srv.clients[1].caps &= !caps::PEER_ECHO;
+        assert!(srv.start_peer_probe(addr(1), probe, t).is_none());
+        srv.clients[1].caps |= caps::PEER_ECHO;
+        let (to, packet) = srv.start_peer_probe(addr(1), probe, t).unwrap();
+        assert_eq!(to, addr(2));
+        assert!(srv.start_peer_probe(addr(1), probe, t).is_none());
+        let Payload::Ping(request) = Packet::decode(&packet).unwrap().payload else { panic!() };
+        let reply = Pong { client_time_ms: 37, nonce:request.nonce, server_rx_ms:4, server_tx_ms:4 };
+        assert!(srv.finish_peer_probe(addr(1), reply, t).is_none());
+        assert!(srv.finish_peer_probe(addr(2), Pong{client_time_ms:61, ..reply}, t).is_none());
+        assert_eq!(srv.finish_peer_probe(addr(2), reply, t).unwrap().0, addr(1));
+        assert!(srv.finish_peer_probe(addr(2), reply, t).is_none());
+        srv.on_datagram(addr(3), &hello_bytes(3, "Third"), t);
+        assert!(srv.start_peer_probe(addr(1), probe, t + Duration::from_secs(3)).is_none());
     }
 
     #[test]

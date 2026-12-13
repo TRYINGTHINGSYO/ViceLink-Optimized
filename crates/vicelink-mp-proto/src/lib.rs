@@ -163,6 +163,8 @@ pub mod caps {
     /// `EntityState` only between a zone owner and its followers, and client `EntityDespawn`.
     /// The mod always offers it; a server grants it only when its host turned `npc_sync` on.
     pub const NPC_SYNC: u32 = 1 << 15;
+    /// In a two-player session, allow the server to echo a regular ping via the other client.
+    pub const PEER_ECHO: u32 = 1 << 16;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -179,8 +181,13 @@ pub mod caps {
         | SERVER_EXTRAS
         | VOICE
         | DUEL
-        | NPC_SYNC;
+        | NPC_SYNC
+        | PEER_ECHO;
 }
+
+/// Reserved Ping/Pong nonce prefix. Low 16 bits identify the responding peer.
+/// Only used when both endpoints and the relay negotiated PEER_ECHO.
+pub const PEER_ECHO_TAG: u32 = 0xB710_0000;
 
 /// Returns `true` if wrapping 16-bit sequence `a` is strictly newer than `b`.
 #[inline]
@@ -487,10 +494,18 @@ impl Packet {
     /// Encodes the packet into little-endian wire bytes, verifying all invariants and enforcing
     /// `bytes.len() <= MAX_PACKET_SIZE` (1200 bytes).
     pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
+        let mut buf = Vec::with_capacity(128);
+        self.encode_into(&mut buf)?;
+        Ok(buf)
+    }
+
+    /// Same wire validation as encode(). Reuse storage on the networking hot path.
+    /// On error, no partial packet remains available to the caller.
+    pub fn encode_into(&self, buf: &mut Vec<u8>) -> Result<(), EncodeError> {
+        let mut w = wire::Writer::reuse(std::mem::take(buf));
         if self.header.packet_type != self.payload.packet_type() {
             return Err(EncodeError::InvalidValue("header packet_type does not match payload"));
         }
-        let mut w = wire::Writer::with_capacity(128);
         self.header.write(&mut w)?;
         match &self.payload {
             Payload::Hello(m) => m.write(&mut w)?,
@@ -514,7 +529,8 @@ impl Packet {
             Payload::PlayerPose(m) => m.write(&mut w)?,
             Payload::Voice(m) => m.write(&mut w)?,
         }
-        w.into_bytes()
+        *buf = w.into_bytes()?;
+        Ok(())
     }
 
     /// Decodes a protocol v3 packet from raw datagram bytes. Never panics on untrusted input.

@@ -43,6 +43,10 @@ pub mod weapons;
 
 #[cfg(test)]
 mod e2e_tests;
+#[cfg(test)]
+mod sync_bench;
+#[cfg(test)]
+mod sync_guards;
 
 use core::ffi::c_void;
 use std::sync::atomic::Ordering;

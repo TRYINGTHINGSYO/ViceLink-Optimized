@@ -452,8 +452,10 @@ fn serve(
         match pkt_rx.recv_timeout(wait) {
             Ok((src, bytes)) => {
                 let now = Instant::now();
+                let count = server.clients.len();
                 let out = server.on_datagram(src, &bytes, now);
-                sync_snapshots(&server);
+                // Membership changes publish immediately. The maintenance tick refreshes RTT.
+                if count != server.clients.len() { sync_snapshots(&server); }
                 for d in out {
                     send_datagram(&d, &socks, ws_hub.as_ref());
                 }
@@ -462,8 +464,10 @@ fn serve(
                     match pkt_rx.try_recv() {
                         Ok((src, bytes)) => {
                             let now = Instant::now();
+                            let count = server.clients.len();
                             let out = server.on_datagram(src, &bytes, now);
-                            sync_snapshots(&server);
+                            // Membership changes publish immediately. The maintenance tick refreshes RTT.
+                            if count != server.clients.len() { sync_snapshots(&server); }
                             for d in out {
                                 send_datagram(&d, &socks, ws_hub.as_ref());
                             }

@@ -430,6 +430,18 @@ impl Session {
         Some(RosterChange::Synced)
     }
 
+    /// Keep buffers across ticks. Refresh only when session data or the roster changes.
+    pub fn refresh_snapshot(&self, out: &mut SessionSnapshot) {
+        if out.state != self.state || out.local_player_id != self.local_player_id
+            || out.local_player_name != self.local_player_name || out.server_name != self.server_name
+            || out.host_name != self.host_name || out.max_players != self.max_players
+            || out.player_count != self.player_count() || out.rtt_ms != self.rtt_ms
+            || out.clock_offset_ms != self.clock_offset_ms || out.is_hosting != self.is_hosting
+            || out.target_display != self.target_display || out.roster != self.roster {
+            *out = self.snapshot();
+        }
+    }
+
     /// Builds a snapshot suitable for UI/HUD and `TickCtx`.
     pub fn snapshot(&self) -> SessionSnapshot {
         SessionSnapshot {

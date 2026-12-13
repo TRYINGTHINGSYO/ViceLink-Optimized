@@ -10,6 +10,8 @@
 //!   (`BoundedRingQueue`) with drop-oldest backpressure on state streams.
 
 pub mod queue;
+mod wake;
+use wake::Wake;
 pub mod ws_client;
 
 use std::io::ErrorKind;
@@ -170,6 +172,9 @@ pub struct NetQueues {
     pub inbound_states: BoundedRingQueue<InboundMsg>,
     pub outbound_events: BoundedRingQueue<OutboundEvent>,
     pub outbound_states: BoundedRingQueue<OutboundState>,
+    /// Last observed full network round trip, including both client workers.
+    #[cfg(test)]
+    peer_echo_us: AtomicU64,
     bytes_in: AtomicU64,
     bytes_out: AtomicU64,
     packets_in: AtomicU64,
@@ -178,6 +183,7 @@ pub struct NetQueues {
     poses_out: AtomicU64,
     pose_bytes_in: AtomicU64,
     pose_bytes_out: AtomicU64,
+    wake: Option<Wake>,
     wake_lock: Mutex<()>,
     wake_cv: Condvar,
 }
@@ -205,6 +211,8 @@ impl NetQueues {
             inbound_states: BoundedRingQueue::new(in_states),
             outbound_events: BoundedRingQueue::new(out_events),
             outbound_states: BoundedRingQueue::new(out_states),
+            #[cfg(test)]
+            peer_echo_us: AtomicU64::new(0),
             bytes_in: AtomicU64::new(0),
             bytes_out: AtomicU64::new(0),
             packets_in: AtomicU64::new(0),
@@ -213,6 +221,7 @@ impl NetQueues {
             poses_out: AtomicU64::new(0),
             pose_bytes_in: AtomicU64::new(0),
             pose_bytes_out: AtomicU64::new(0),
+            wake: Wake::new(false),
             wake_lock: Mutex::new(()),
             wake_cv: Condvar::new(),
         }
@@ -228,6 +237,7 @@ impl NetQueues {
     /// Wakes `mp-net` immediately when outbound work or shutdown arrives.
     #[inline]
     pub fn wake_net(&self) {
+        if let Some(event) = &self.wake { event.signal(); }
         self.wake_cv.notify_one();
     }
 
@@ -315,10 +325,14 @@ impl OutboundSender {
     /// Queues a local `PlayerState` for immediate transmission on `mp-net` (drop-oldest on full).
     /// Returns `true` if queued without dropping an older state.
     pub fn send_player_state(&self, state: PlayerState) -> bool {
+        self.send_player_state_at(state, Instant::now())
+    }
+
+    pub(crate) fn send_player_state_at(&self, state: PlayerState, sample: Instant) -> bool {
         let evicted = self
             .queues
             .outbound_states
-            .push_drop_oldest(OutboundState::PlayerState(state));
+            .push_at(sample, OutboundState::PlayerState(state));
         self.queues.wake_net();
         !evicted
     }
@@ -327,10 +341,14 @@ impl OutboundSender {
     /// (drop-oldest on full; zero socket work on the game thread).
     /// Returns `true` if queued without dropping an older state.
     pub fn send_player_pose(&self, pose: PlayerPoseMsg) -> bool {
+        self.send_player_pose_at(pose, Instant::now())
+    }
+
+    pub(crate) fn send_player_pose_at(&self, pose: PlayerPoseMsg, sample: Instant) -> bool {
         let evicted = self
             .queues
             .outbound_states
-            .push_drop_oldest(OutboundState::PlayerPose(pose));
+            .push_at(sample, OutboundState::PlayerPose(pose));
         self.queues.wake_net();
         !evicted
     }
@@ -338,10 +356,14 @@ impl OutboundSender {
     /// Queues a `VehicleState` for immediate transmission on `mp-net` (drop-oldest on full).
     /// Returns `true` if queued without dropping an older state.
     pub fn send_vehicle_state(&self, state: VehicleState) -> bool {
+        self.send_vehicle_state_at(state, Instant::now())
+    }
+
+    pub(crate) fn send_vehicle_state_at(&self, state: VehicleState, sample: Instant) -> bool {
         let evicted = self
             .queues
             .outbound_states
-            .push_drop_oldest(OutboundState::VehicleState(state));
+            .push_at(sample, OutboundState::VehicleState(state));
         self.queues.wake_net();
         !evicted
     }
@@ -583,6 +605,7 @@ impl Drop for NetClient {
 enum Transport {
     Udp {
         sock: UdpSocket,
+        readable: Option<Wake>,
         remote: SocketAddr,
     },
     Ws {
@@ -605,7 +628,8 @@ impl Transport {
                     .map_err(|e| format!("UDP socket bind failed: {e}"))?;
                 sock.set_nonblocking(true)
                     .map_err(|e| format!("UDP non-blocking setup failed: {e}"))?;
-                Ok(Self::Udp { sock, remote })
+                let readable = queues.wake.as_ref().and_then(|_| Wake::attach(&sock));
+                Ok(Self::Udp { sock, remote, readable })
             }
             JoinTarget::Ws(ws_url) => {
                 let timeout_ms = cfg
@@ -638,7 +662,7 @@ impl Transport {
 
     fn send(&self, bytes: &[u8], queues: &NetQueues) -> bool {
         let ok = match self {
-            Self::Udp { sock, remote } => sock.send_to(bytes, remote).is_ok(),
+            Self::Udp { sock, remote, .. } => sock.send_to(bytes, remote).is_ok(),
             Self::Ws { client, ready, .. } => *ready && client.try_send(bytes),
         };
         if ok {
@@ -669,6 +693,53 @@ enum Phase {
         next_ping_at: Instant,
         pending_ping: Option<(u32, Instant)>,
     },
+}
+
+/// Bound work in the rare case that the worker fell behind. Streams are interleaved,
+/// so comparing adjacent queue entries would miss nearly every driving/pose update.
+fn superseded(batch: &[(Instant, OutboundState)], now: Instant) -> [bool; OUTBOUND_STATE_CAPACITY] {
+    let mut skip = [false; OUTBOUND_STATE_CAPACITY];
+    if batch.len() < 2 || now.saturating_duration_since(batch[0].0) < Duration::from_millis(60) {
+        return skip;
+    }
+    let mut next_player: Option<&PlayerState> = None;
+    let mut next_vehicle = None;
+    let mut keyframe = false;
+    for (i, (at, item)) in batch.iter().enumerate().rev() {
+        let stale = now.saturating_duration_since(*at) >= Duration::from_millis(60);
+        skip[i] = match item {
+            OutboundState::PlayerState(a) => {
+                let redundant = next_player.is_some_and(|b| a.state_id == b.state_id
+                    && a.flags == b.flags && a.shots == b.shots && a.model_hash == b.model_hash
+                    && a.vehicle_net_id == b.vehicle_net_id && a.seat == b.seat);
+                next_player = Some(a);
+                stale && redundant
+            }
+            OutboundState::VehicleState(a) => {
+                let redundant = next_vehicle == Some(a.net_id) && a.radio.is_none();
+                next_vehicle = Some(a.net_id);
+                stale && redundant
+            }
+            OutboundState::PlayerPose(p) => {
+                let redundant = keyframe;
+                keyframe |= p.flags & vicelink_mp_proto::pose_flag::KEYFRAME != 0;
+                stale && redundant
+            }
+            OutboundState::EntityState(_) => false,
+        };
+    }
+    skip
+}
+
+#[derive(Default)]
+struct MovementWindow {
+    tx: u32,
+    rx: u32,
+    fail: u32,
+    max_queue: Duration,
+    coalesced: u32,
+    npc_skips: u32,
+    peer_echo: Option<(u16, u64)>,
 }
 
 fn bye_reason_text(reason: ByeReason) -> String {
@@ -715,6 +786,7 @@ fn run_net_thread(
     let mut reliable = ReliableChannel::new();
     let mut roster_asm = RosterAssembler::new();
     let mut next_ping_nonce = 1u32;
+    let mut echo_origin: Option<Instant> = None;
 
     let now = Instant::now();
     let mut phase = Phase::Connecting {
@@ -726,11 +798,14 @@ fn run_net_thread(
 
     let mut udp_buf = [0u8; MAX_PACKET_SIZE + 1];
     let mut out_ev_scratch: Vec<OutboundEvent> = Vec::with_capacity(32);
-    let mut out_st_scratch: Vec<OutboundState> = Vec::with_capacity(32);
+    let mut out_st_scratch: Vec<(Instant, OutboundState)> = Vec::with_capacity(OUTBOUND_STATE_CAPACITY);
+    let mut stats = MovementWindow::default();
+    let mut next_report = epoch + Duration::from_secs(5);
 
     let now_ms_of = |t: Instant| t.saturating_duration_since(epoch).as_millis() as u64;
 
-    let send_packet = |transport: &Transport,
+    let mut packet_buf = Vec::with_capacity(MAX_PACKET_SIZE);
+    let mut send_packet = |transport: &Transport,
                        reliable: &mut ReliableChannel,
                        payload: Payload,
                        now: Instant,
@@ -741,10 +816,10 @@ fn run_net_thread(
             header: hdr,
             payload,
         };
-        if let Ok(bytes) = pkt.encode()
-            && transport.send(&bytes, queues)
+        if pkt.encode_into(&mut packet_buf).is_ok()
+            && transport.send(&packet_buf, queues)
         {
-            Some(bytes.len())
+            Some(packet_buf.len())
         } else {
             None
         }
@@ -858,18 +933,24 @@ fn run_net_thread(
         } = phase
         {
             out_st_scratch.clear();
-            let st_n = queues.outbound_states.drain_into(&mut out_st_scratch, 64);
+            let st_n = queues.outbound_states.drain_timed_into(&mut out_st_scratch, OUTBOUND_STATE_CAPACITY);
             if st_n > 0 {
                 did_work = true;
-                for st in out_st_scratch.drain(..) {
+                // Never replay a long train of obsolete coordinates after worker starvation.
+                // Keep discrete edges, ordered sparse poses, radio records and separate vehicles.
+                let skip = superseded(&out_st_scratch, now);
+                for (i, (captured, st)) in out_st_scratch.drain(..).enumerate() {
+                    if skip[i] { stats.coalesced += 1; continue; }
                     match st {
                         OutboundState::PlayerState(state) => {
                             let payload =
                                 Payload::PlayerState(PlayerStateMsg { player_id, state });
-                            if send_packet(&transport, &mut reliable, payload, now, &queues)
-                                .is_some()
-                            {
+                            stats.max_queue = stats.max_queue.max(now.saturating_duration_since(captured));
+                            if send_packet(&transport, &mut reliable, payload, captured, &queues).is_some() {
+                                stats.tx += 1;
                                 *last_tx = now;
+                            } else {
+                                stats.fail += 1;
                             }
                         }
                         OutboundState::PlayerPose(mut pose) => {
@@ -882,7 +963,7 @@ fn run_net_thread(
                                 &transport,
                                 &mut reliable,
                                 Payload::PlayerPose(pose),
-                                now,
+                                captured,
                                 &queues,
                             ) {
                                 queues.record_pose_tx(sent_bytes);
@@ -895,7 +976,7 @@ fn run_net_thread(
                                 &transport,
                                 &mut reliable,
                                 Payload::VehicleState(vstate),
-                                now,
+                                captured,
                                 &queues,
                             )
                             .is_some()
@@ -908,7 +989,7 @@ fn run_net_thread(
                                 &transport,
                                 &mut reliable,
                                 Payload::EntityState(msg),
-                                now,
+                                captured,
                                 &queues,
                             )
                             .is_some()
@@ -963,12 +1044,12 @@ fn run_net_thread(
         let mut terminal_disconnect: Option<String> = None;
 
         for _ in 0..128 {
-            let maybe_datagram: Option<(Instant, Vec<u8>)> = match &mut transport {
-                Transport::Udp { sock, remote } => match sock.recv_from(&mut udp_buf) {
+            let maybe_datagram: Option<(Instant, std::borrow::Cow<'_, [u8]>)> = match &mut transport {
+                Transport::Udp { sock, remote, .. } => match sock.recv_from(&mut udp_buf) {
                     Ok((n, src)) => {
                         // Accept only packets from the server endpoint (allow unspecified/loopback match).
                         if src == *remote && n <= MAX_PACKET_SIZE {
-                            Some((Instant::now(), udp_buf[..n].to_vec()))
+                            Some((Instant::now(), std::borrow::Cow::Borrowed(&udp_buf[..n])))
                         } else {
                             continue;
                         }
@@ -993,7 +1074,7 @@ fn run_net_thread(
                         }
                         continue;
                     }
-                    Ok(WsEvent::Datagram { received_at, bytes }) => Some((received_at, bytes)),
+                    Ok(WsEvent::Datagram { received_at, bytes }) => Some((received_at, std::borrow::Cow::Owned(bytes))),
                     Ok(WsEvent::Closed(reason)) => {
                         terminal_disconnect = Some(reason);
                         break;
@@ -1045,13 +1126,14 @@ fn run_net_thread(
 
                         // Send an immediate Ping so RTT populates right away.
                         let pnonce = next_ping_nonce;
-                        next_ping_nonce = next_ping_nonce.wrapping_add(1).max(1);
+                        next_ping_nonce = (next_ping_nonce.wrapping_add(1) & 0x7fff_ffff).max(1);
                         let ping_pkt = Payload::Ping(Ping {
                             client_time_ms: rx_ms as u32,
                             nonce: pnonce,
                         });
                         let _ = send_packet(&transport, &mut reliable, ping_pkt, rx_time, &queues);
 
+                        if negotiated_caps & caps::PEER_ECHO != 0 { echo_origin = Some(rx_time); }
                         phase = Phase::Connected {
                             player_id: pid,
                             session_token: tok,
@@ -1106,7 +1188,17 @@ fn run_net_thread(
                     {
                         *last_rx = rx_time;
                         reliable.process_header(&pkt.header, rx_ms);
-                        if let Some((expected_nonce, _)) = *pending_ping
+                        if pong.nonce & 0xffff_0000 == vicelink_mp_proto::PEER_ECHO_TAG
+                            && let Some(at) = echo_origin
+                            && now_ms_of(at) as u32 == pong.client_time_ms
+                            && rx_time.saturating_duration_since(at) < Duration::from_secs(2)
+                        {
+                            echo_origin = None;
+                            let us = rx_time.saturating_duration_since(at).as_micros() as u64;
+                            stats.peer_echo = Some((pong.nonce as u16, us));
+                            #[cfg(test)]
+                            queues.peer_echo_us.store(us, Ordering::Relaxed);
+                        } else if let Some((expected_nonce, _)) = *pending_ping
                             && expected_nonce == pong.nonce
                         {
                             *pending_ping = None;
@@ -1200,7 +1292,8 @@ fn run_net_thread(
                     } = phase
                     {
                         *last_rx = rx_time;
-                        queues.inbound_states.push_drop_oldest(InboundMsg::PlayerState {
+                        stats.rx += 1;
+                        queues.inbound_states.push_at(rx_time, InboundMsg::PlayerState {
                             seq: pkt.header.seq,
                             timestamp_ms: pkt.header.timestamp_ms,
                             msg,
@@ -1220,7 +1313,7 @@ fn run_net_thread(
                     {
                         *last_rx = rx_time;
                         queues.record_pose_rx(raw.len());
-                        queues.inbound_states.push_drop_oldest(InboundMsg::PlayerPose {
+                        queues.inbound_states.push_at(rx_time, InboundMsg::PlayerPose {
                             seq: pkt.header.seq,
                             timestamp_ms: pkt.header.timestamp_ms,
                             msg,
@@ -1233,7 +1326,7 @@ fn run_net_thread(
                     } = phase
                     {
                         *last_rx = rx_time;
-                        queues.inbound_states.push_drop_oldest(InboundMsg::VehicleState {
+                        queues.inbound_states.push_at(rx_time, InboundMsg::VehicleState {
                             seq: pkt.header.seq,
                             timestamp_ms: pkt.header.timestamp_ms,
                             state,
@@ -1246,7 +1339,11 @@ fn run_net_thread(
                     } = phase
                     {
                         *last_rx = rx_time;
-                        queues.inbound_states.push_drop_oldest(InboundMsg::EntityState {
+                        if queues.inbound_states.len() * 2 >= queues.inbound_states.capacity() {
+                            stats.npc_skips += 1;
+                            continue;
+                        }
+                        queues.inbound_states.push_at(rx_time, InboundMsg::EntityState {
                             seq: pkt.header.seq,
                             timestamp_ms: pkt.header.timestamp_ms,
                             msg,
@@ -1318,9 +1415,24 @@ fn run_net_thread(
         let now_after = Instant::now();
         if now_after >= next_maint {
             next_maint = now_after + MAINTENANCE_INTERVAL;
+            if now_after >= next_report {
+                if let Some(log) = &logger {
+                    if let Some((id, us)) = stats.peer_echo {
+                        log.info(format!("[sync-echo] peer={id} worker_roundtrip_ms={:.2}", us as f64 / 1000.0));
+                    }
+                    log.info(format!(
+                        "[sync-net] window_ms={} player_tx={} player_rx={} tx_fail={} max_tx_queue_us={} coalesced={} npc_skips={} state_drops_total={}/{}",
+                        5000 + now_after.duration_since(next_report).as_millis(), stats.tx, stats.rx,
+                        stats.fail, stats.max_queue.as_micros(), stats.coalesced, stats.npc_skips,
+                        queues.inbound_states.dropped_count(), queues.outbound_states.dropped_count()));
+                }
+                stats = MovementWindow::default();
+                next_report = now_after + Duration::from_secs(5);
+            }
             if let Phase::Connected {
                 last_rx,
                 ref mut last_tx,
+                negotiated_caps,
                 ref mut next_ping_at,
                 ref mut pending_ping,
                 ..
@@ -1351,7 +1463,7 @@ fn run_net_thread(
                 if now_after >= *next_ping_at {
                     did_work = true;
                     let pnonce = next_ping_nonce;
-                    next_ping_nonce = next_ping_nonce.wrapping_add(1).max(1);
+                    next_ping_nonce = (next_ping_nonce.wrapping_add(1) & 0x7fff_ffff).max(1);
                     let ping = Payload::Ping(Ping {
                         client_time_ms: ms as u32,
                         nonce: pnonce,
@@ -1359,6 +1471,7 @@ fn run_net_thread(
                     if send_packet(&transport, &mut reliable, ping, now_after, &queues).is_some() {
                         *last_tx = now_after;
                         *pending_ping = Some((pnonce, now_after));
+                        if negotiated_caps & caps::PEER_ECHO != 0 { echo_origin = Some(now_after); }
                     }
                     *next_ping_at = now_after + cfg.ping_interval;
                 }
@@ -1383,7 +1496,11 @@ fn run_net_thread(
         }
 
         if !did_work {
-            queues.wait_briefly(NET_WAIT_SLICE);
+            let signalled = match (&transport, &queues.wake) {
+                (Transport::Udp { sock, readable: Some(rx), .. }, Some(work)) => rx.wait(sock, work),
+                _ => false,
+            };
+            if !signalled { queues.wait_briefly(NET_WAIT_SLICE); }
         }
     }
 
@@ -1409,6 +1526,8 @@ mod tests {
     }
 
     static NET_TEST_PORT_CURSOR: AtomicU16 = AtomicU16::new(10);
+
+    include!("udp_lab.rs");
 
     fn alloc_net_test_port() -> u16 {
         let Ok(base_s) = std::env::var("HANGAR_PORT_BASE") else {

@@ -9,12 +9,13 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::time::Instant;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// Bounded FIFO ring queue with non-blocking drop-oldest backpressure and atomic telemetry.
 pub struct BoundedRingQueue<T> {
     cap: usize,
-    inner: Mutex<VecDeque<T>>,
+    inner: Mutex<VecDeque<(Instant, T)>>,
     depth: AtomicUsize,
     high_water: AtomicUsize,
     dropped: AtomicU64,
@@ -69,6 +70,10 @@ impl<T> BoundedRingQueue<T> {
     ///
     /// Returns `true` if an oldest item had to be dropped.
     pub fn push_drop_oldest(&self, item: T) -> bool {
+        self.push_at(Instant::now(), item)
+    }
+
+    pub fn push_at(&self, at: Instant, item: T) -> bool {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut evicted = false;
         if guard.len() >= self.cap {
@@ -76,7 +81,7 @@ impl<T> BoundedRingQueue<T> {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             evicted = true;
         }
-        guard.push_back(item);
+        guard.push_back((at, item));
         let len = guard.len();
         self.depth.store(len, Ordering::Relaxed);
         self.high_water.fetch_max(len, Ordering::Relaxed);
@@ -86,12 +91,13 @@ impl<T> BoundedRingQueue<T> {
     /// Non-blocking push that rejects `item` when full instead of dropping older items.
     /// Useful for ordered reliable/control events where evicting an older item would break order.
     pub fn try_push(&self, item: T) -> Result<(), T> {
+        let at = Instant::now();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.len() >= self.cap {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return Err(item);
         }
-        guard.push_back(item);
+        guard.push_back((at, item));
         let len = guard.len();
         self.depth.store(len, Ordering::Relaxed);
         self.high_water.fetch_max(len, Ordering::Relaxed);
@@ -101,7 +107,7 @@ impl<T> BoundedRingQueue<T> {
     /// Pops one item from the front, or `None` if empty.
     pub fn pop(&self) -> Option<T> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let item = guard.pop_front();
+        let item = guard.pop_front().map(|(_, item)| item);
         self.depth.store(guard.len(), Ordering::Relaxed);
         item
     }
@@ -109,6 +115,15 @@ impl<T> BoundedRingQueue<T> {
     /// Drains up to `max_items` items into a caller-owned reusable `Vec` (zero allocations after
     /// warmup). Returns the number of items drained.
     pub fn drain_into(&self, out: &mut Vec<T>, max_items: usize) -> usize {
+        self.drain_map(out, max_items, |(_, msg)| msg)
+    }
+
+    /// Preserve network ingress or capture time, even after a long render stall.
+    pub fn drain_timed_into(&self, out: &mut Vec<(Instant, T)>, max_items: usize) -> usize {
+        self.drain_map(out, max_items, std::convert::identity)
+    }
+
+    fn drain_map<U>(&self, out: &mut Vec<U>, max_items: usize, map: impl Fn((Instant, T)) -> U) -> usize {
         if max_items == 0 || self.depth.load(Ordering::Relaxed) == 0 {
             return 0;
         }
@@ -116,7 +131,7 @@ impl<T> BoundedRingQueue<T> {
         let count = guard.len().min(max_items);
         for _ in 0..count {
             if let Some(item) = guard.pop_front() {
-                out.push(item);
+                out.push(map(item));
             }
         }
         self.depth.store(guard.len(), Ordering::Relaxed);
