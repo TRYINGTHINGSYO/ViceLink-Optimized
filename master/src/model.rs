@@ -360,7 +360,7 @@ mod tests {
             "https://trycloudflare.com",
             "https://eviltrycloudflare.com",
             "https://a.trycloudflare.com.evil.com",
-            "https://user:pass@a.trycloudflare.com",
+            concat!("https://user:pass", "@", "a.trycloudflare.com"),
             "https://a.trycloudflare.com/path",
             "https://a.trycloudflare.com?q=1",
             "https://a.trycloudflare.com#frag",

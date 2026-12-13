@@ -2,7 +2,7 @@
 //! Send-rate cadence and per-remote-player packet ordering + interpolation tracks.
 //!
 //! Pure Rust logic with zero game-memory dependencies so send cadence, seq/timestamp
-//! ordering, drop-old, Hermite interpolation (~100 ms behind), bounded extrapolation,
+//! ordering, drop-old, Hermite interpolation (adaptive delay), bounded extrapolation,
 //! jump/teleport detection, and takeoff edge capture are exhaustively unit-tested headlessly.
 
 use std::collections::VecDeque;
@@ -17,16 +17,16 @@ use vicelink_mp_proto::{
 };
 
 /// Minimum interpolation playback delay behind estimated sender time (ms).
-pub const MIN_INTERP_DELAY_MS: f64 = 100.0;
+pub const MIN_INTERP_DELAY_MS: f64 = 16.0;
 /// Maximum interpolation playback delay under heavy jitter (ms).
-pub const MAX_INTERP_DELAY_MS: f64 = 400.0;
+pub const MAX_INTERP_DELAY_MS: f64 = 125.0;
 /// Maximum extrapolation window past the newest received state (ms).
-pub const MAX_EXTRAPOLATE_MS: f64 = 250.0;
-/// Maximum buffered states retained per remote player (~1.06 s at 30 Hz).
+pub const MAX_EXTRAPOLATE_MS: f64 = 160.0;
+/// Maximum buffered states retained per remote player (~1.06 s at 60 Hz).
 /// Holds ~2 s at 30 Hz: tunnel stalls deliver 50+ states in one burst (1.0.2 test).
 pub const TRACK_HISTORY: usize = 64;
 /// Maximum segment gap (ms) for cubic Hermite curving; wider gaps use linear interpolation.
-const CURVE_MAX_GAP_MS: f64 = 1000.0;
+const CURVE_MAX_GAP_MS: f64 = 150.0;
 /// Idle heartbeat interval (5 Hz = 200 ms) when local player state has not changed.
 pub const IDLE_SEND_INTERVAL: Duration = Duration::from_millis(200);
 /// Default active send interval (30 Hz ≈ 33.33 ms).
@@ -138,7 +138,13 @@ pub fn build_outbound_player_state(
         }
     };
 
-    // Guard non-finite readings before wire serialization.
+    // An invalid optional camera or velocity reading must not suppress every
+    // movement packet. Still reject invalid world coordinates, never warp to zero.
+    if !state.vel.iter().all(|v| v.is_finite() && v.abs() <= vicelink_mp_proto::MAX_SPEED) {
+        state.vel = [0.0; 3];
+    }
+    state.aim_target = state.aim_target.filter(|p| p.iter()
+        .all(|v| v.is_finite() && v.abs() <= vicelink_mp_proto::MAX_COORD));
     if !state.heading_deg.is_finite() {
         state.heading_deg = 0.0;
     } else {
@@ -166,6 +172,8 @@ pub struct SendCadence {
     idle_interval: Duration,
     last_sent_at: Option<Instant>,
     last_sent_state: Option<PlayerState>,
+    active_slot: Option<Instant>,
+    idle_heartbeat: bool,
 }
 
 impl Default for SendCadence {
@@ -188,6 +196,8 @@ impl SendCadence {
             idle_interval: IDLE_SEND_INTERVAL.max(active_interval),
             last_sent_at: None,
             last_sent_state: None,
+            active_slot: None,
+            idle_heartbeat: false,
         }
     }
 
@@ -209,9 +219,9 @@ impl SendCadence {
     /// Returns `true` if `candidate` should be sent at `now` (does not advance internal state
     /// until [`Self::mark_sent`] is called).
     ///
-    /// Jump / climb / vault rising edges bypass the 30 Hz interval once so the exact
+    /// Jump / climb / vault rising edges bypass the active interval once so the exact
     /// take-off pose and discrete state are transmitted immediately without dropping
-    /// short pulses between 30 Hz ticks.
+    /// short pulses between scheduled ticks.
     pub fn should_send(&self, now: Instant, candidate: &PlayerState) -> bool {
         let (Some(last_at), Some(last_state)) = (self.last_sent_at, self.last_sent_state.as_ref())
         else {
@@ -224,11 +234,20 @@ impl SendCadence {
         if is_takeoff_rising_edge(last_state, candidate) {
             return true;
         }
-        elapsed >= self.active_interval && player_state_changed(last_state, candidate)
+        let changed = player_state_changed(last_state, candidate);
+        // Capture the first movement after an idle heartbeat and short discrete edges.
+        let edge = (last_state.flags ^ candidate.flags)
+            & (pflag::AIMING | pflag::IN_VEHICLE | pflag::DEAD | pflag::RAGDOLL) != 0
+            || last_state.vehicle_net_id != candidate.vehicle_net_id || last_state.seat != candidate.seat;
+        edge || (changed && (self.idle_heartbeat
+            || crate::sync::slot_due(self.active_slot, now, self.active_interval)))
     }
 
     /// Records that `state` was transmitted at `now`.
     pub fn mark_sent(&mut self, now: Instant, state: PlayerState) {
+        self.idle_heartbeat = self.last_sent_state.as_ref()
+            .is_some_and(|prev| !player_state_changed(prev, &state));
+        self.active_slot = Some(crate::sync::advance_slot(self.active_slot, now, self.active_interval));
         self.last_sent_at = Some(now);
         self.last_sent_state = Some(state);
     }
@@ -244,7 +263,7 @@ pub fn is_takeoff_rising_edge(prev: &PlayerState, next: &PlayerState) -> bool {
 /// Returns `true` when `next` differs meaningfully from `prev` (position, velocity, heading,
 /// gait/MBR, flags, discrete state, vehicle/seat, weapon, model, or aim target).
 pub fn player_state_changed(prev: &PlayerState, next: &PlayerState) -> bool {
-    if prev.flags != next.flags
+    if prev.shots != next.shots || prev.flags != next.flags
         || prev.state_id != next.state_id
         || prev.vehicle_net_id != next.vehicle_net_id
         || prev.seat != next.seat
@@ -273,7 +292,7 @@ pub fn player_state_changed(prev: &PlayerState, next: &PlayerState) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Inbound packet ordering + ~100 ms Hermite interpolation track
+// Inbound packet ordering + adaptive Hermite interpolation track
 // ---------------------------------------------------------------------------
 
 /// Result of pushing one decoded inbound `PlayerState` into [`PlayerTrack`].
@@ -318,7 +337,7 @@ impl SampledPlayerState {
     }
 }
 
-/// Ordered state buffer and ~100 ms Hermite interpolator for one remote player.
+/// Ordered state buffer and adaptive Hermite interpolator for one remote player.
 #[derive(Clone, Debug)]
 pub struct PlayerTrack {
     last_seq: Option<u16>,
@@ -327,6 +346,8 @@ pub struct PlayerTrack {
     hist: VecDeque<(f64, PlayerState)>,
     interval_ms: f64,
     late_ms: f64,
+    previous: Option<(SampledPlayerState, u16)>,
+    correction: [f32; 3],
     /// Estimated `local_ms - sender_unwrapped_ts_ms` anchoring sender timestamps onto our clock.
     peer_clock_offset_ms: Option<f64>,
     snap: bool,
@@ -490,6 +511,8 @@ impl PlayerTrack {
             hist: VecDeque::with_capacity(TRACK_HISTORY),
             interval_ms: 1000.0 / f64::from(DEFAULT_PLAYER_TICK_HZ),
             late_ms: 0.0,
+            previous: None,
+            correction: [0.0; 3],
             peer_clock_offset_ms: None,
             snap: true,
             last_target_ms: None,
@@ -538,12 +561,16 @@ impl PlayerTrack {
     }
 
     /// Current adaptive playback delay behind estimated sender time (ms), clamped to
-    /// `[MIN_INTERP_DELAY_MS, MAX_INTERP_DELAY_MS]` (`100..=400 ms`).
+    /// `[MIN_INTERP_DELAY_MS, MAX_INTERP_DELAY_MS]` (`16..=125 ms`).
     #[inline]
     pub fn delay_ms(&self) -> f64 {
-        (2.0 * self.interval_ms)
-            .max(self.interval_ms + 2.0 * self.late_ms)
+        // A slow renderer or 5 Hz idle sender must not inflate the jitter buffer.
+        (0.8 * self.interval_ms.min(40.0) + 1.75 * self.late_ms)
             .clamp(MIN_INTERP_DELAY_MS, MAX_INTERP_DELAY_MS)
+    }
+
+    pub fn timing(&self) -> (f64, f64) {
+        (self.delay_used.map_or_else(|| self.delay_ms(), |d| d.0), self.late_ms)
     }
 
     /// Pushes one decoded `PlayerState` packet with its wire `seq` and `timestamp_ms`, stamped
@@ -595,31 +622,29 @@ impl PlayerTrack {
                     }
                     self.takeoffs.push_back(ev);
                 }
-                if gap > 0.0 && gap < 500.0 {
-                    self.interval_ms += (gap - self.interval_ms) * 0.1;
+                if let Some(last_rx) = self.last_rx_at {
+                    let spacing = rx_at.saturating_duration_since(last_rx).as_secs_f64() * 1000.0;
+                    // Transit variation, independent of sender FPS and clock origin.
+                    // Ignore idle and discontinuities; a loss gap isn't sustained jitter.
+                    if (2.0..=100.0).contains(&gap) && spacing < 200.0 {
+                        let variation = (spacing - gap).abs().min(80.0);
+                        let gain = if variation > self.late_ms { 0.18 } else { 0.075 };
+                        self.late_ms += (variation - self.late_ms) * gain;
+                        let observed = (0.75 * gap + 0.25 * spacing).clamp(12.0, 65.0);
+                        self.interval_ms += (observed - self.interval_ms) * 0.125;
+                    }
                 }
             }
         }
 
-        // Anchor / gently track the per-peer clock offset (`local_now_ms - ts_ms`).
+        // Estimate minimum transit plus clock skew. Do not chase a burst of late packets.
         let sample_offset = local_now_ms - ts_ms;
-        match self.peer_clock_offset_ms {
-            None => {
-                self.peer_clock_offset_ms = Some(sample_offset);
-            }
-            Some(ref mut offset) => {
-                let late = sample_offset - *offset;
-                if late < 0.0 {
-                    // Faster packet arrived (less network delay than baseline): pull baseline down.
-                    *offset += late * 0.5;
-                } else {
-                    let clamped_late = late.clamp(0.0, 500.0);
-                    let k = if clamped_late > self.late_ms { 0.25 } else { 0.02 };
-                    self.late_ms += (clamped_late - self.late_ms) * k;
-                    // Slowly follow clock skew so drift never accumulates over long sessions.
-                    *offset += late.min(50.0) * 0.005;
-                }
-            }
+        let offset = self.peer_clock_offset_ms.get_or_insert(sample_offset);
+        let delta = sample_offset - *offset;
+        if delta < 0.0 {
+            *offset += delta * 0.5;
+        } else {
+            *offset += delta.min(20.0) * 0.005;
         }
 
         self.last_seq = Some(seq);
@@ -627,6 +652,10 @@ impl PlayerTrack {
         self.last_unwrapped_ts_ms = ts_ms;
         self.last_rx_at = Some(rx_at);
 
+        // A newer sequence at the same clock value supersedes the old curve endpoint.
+        if self.hist.back().is_some_and(|(ms, _)| *ms == ts_ms) {
+            self.hist.pop_back();
+        }
         if self.hist.len() == TRACK_HISTORY {
             self.hist.pop_front();
         }
@@ -636,9 +665,42 @@ impl PlayerTrack {
     }
 
     /// Samples the track at local monotonic time `local_now_ms`, playing back `delay_ms()`
-    /// (~100 ms) behind estimated sender time with cubic Hermite position/velocity curves
+    /// behind estimated sender time with cubic Hermite position/velocity curves
     /// and bounded extrapolation.
     pub fn sample(&mut self, local_now_ms: f64) -> Option<SampledPlayerState> {
+        let mut out = self.sample_raw(local_now_ms)?;
+        let seq = self.last_seq?;
+        if let Some((prev, old_seq)) = self.previous {
+            let dt = ((out.at_ms - prev.at_ms) * 0.001) as f32;
+            if out.snapped || !(0.0..=0.12).contains(&dt)
+                || prev.state.vehicle_net_id != out.state.vehicle_net_id
+                || prev.state.in_vehicle() != out.state.in_vehicle()
+                || prev.state.model_hash != out.state.model_hash {
+                self.correction = [0.0; 3];
+            } else {
+                // Blend only revisions to a predicted path. A constant-speed stream
+                // requires zero correction, so this introduces no extra trailing filter.
+                if prev.extrapolating && seq != old_seq && prev.state_age_s < 0.20 {
+                    let residual = core::array::from_fn(|i| {
+                        prev.state.pos[i] + prev.state.vel[i] * dt - out.state.pos[i]
+                    });
+                    let len = vec3_len(residual);
+                    self.correction = if (0.012..2.5).contains(&len) {
+                        residual.map(|v| v * (0.55 / len).min(1.0))
+                    } else { [0.0; 3] };
+                }
+                let decay = (-dt / 0.045).exp();
+                for (x, c) in out.state.pos.iter_mut().zip(&mut self.correction) {
+                    *c *= decay;
+                    *x += *c;
+                }
+            }
+        }
+        self.previous = Some((out, seq));
+        Some(out)
+    }
+
+    fn sample_raw(&mut self, local_now_ms: f64) -> Option<SampledPlayerState> {
         let offset = self.peer_clock_offset_ms?;
         let sender_now_ms = local_now_ms - offset;
         let delay = slew_delay(self.delay_used, self.delay_ms(), local_now_ms);
@@ -683,7 +745,7 @@ impl PlayerTrack {
                 .copied()
         };
 
-        if self.hist.len() == 1 || target_ms <= first_ms {
+        if target_ms <= first_ms {
             let takeoff = takeoff_at(first_ms);
             return Some(SampledPlayerState {
                 state: first,
@@ -708,6 +770,13 @@ impl PlayerTrack {
             let vehicle_switch =
                 a.in_vehicle() != b.in_vehicle() || a.vehicle_net_id != b.vehicle_net_id;
 
+            // Never sweep across a long outage or feed a stale idle tangent into a restart.
+            if gap > 350.0 {
+                return Some(SampledPlayerState {
+                    state: b, snapped, extrapolating: false, at_ms: target_ms,
+                    state_age_s: age_s, takeoff: takeoff_at(tb), shot_count: self.shot_count,
+                });
+            }
             let (pos, vel) = if vehicle_switch || gap > CURVE_MAX_GAP_MS || dt_s < 1e-3 {
                 let pos = core::array::from_fn(|k| a.pos[k] + (b.pos[k] - a.pos[k]) * t);
                 let vel = if vehicle_switch {
@@ -737,6 +806,11 @@ impl PlayerTrack {
                 vel,
                 heading_deg,
                 move_blend_ratio,
+                aim_target: match (a.aim_target, b.aim_target) {
+                    (Some(x), Some(y)) if dist_3d(x, y) < 30.0 =>
+                        Some(core::array::from_fn(|i| x[i] + (y[i] - x[i]) * t)),
+                    _ => near.aim_target,
+                },
                 ..near
             };
             return Some(SampledPlayerState {
@@ -753,26 +827,41 @@ impl PlayerTrack {
         // Past the newest sample: extrapolate along velocity up to `MAX_EXTRAPOLATE_MS`, then hold.
         let takeoff = takeoff_at(last_ms);
         let ahead_ms = (target_ms - last_ms).max(0.0);
-        let (pos, vel, mbr) = if ahead_ms <= MAX_EXTRAPOLATE_MS {
-            let s = (ahead_ms / 1000.0) as f32;
-            (
-                core::array::from_fn(|k| last.pos[k] + last.vel[k] * s),
-                last.vel,
-                last.move_blend_ratio,
-            )
-        } else {
-            let s = (MAX_EXTRAPOLATE_MS / 1000.0) as f32;
-            (
-                core::array::from_fn(|k| last.pos[k] + last.vel[k] * s),
-                [0.0; 3],
-                0.0,
-            )
-        };
+        // Project only a short way. Integrate a linear velocity fade after 80 ms,
+        // then hold the endpoint until fresh data arrives. Do not integrate stale turns.
+        let extra = (ahead_ms - 80.0).clamp(0.0, MAX_EXTRAPOLATE_MS - 80.0);
+        let fade = (1.0 - extra / (MAX_EXTRAPOLATE_MS - 80.0)) as f32;
+        let seconds = (ahead_ms.min(80.0) as f32 + extra as f32 * (1.0 + fade) * 0.5) * 0.001;
+        let mut velocity = last.vel;
+        let mut heading_deg = last.heading_deg;
+        if self.hist.len() >= 2 {
+            let (then, prior) = self.hist[self.hist.len() - 2];
+            let dt = ((last_ms - then) / 1000.0) as f32;
+            if (0.008..=0.1).contains(&dt) && prior.in_vehicle() == last.in_vehicle()
+                && prior.vehicle_net_id == last.vehicle_net_id {
+                // The native velocity may be missing during streaming. Only use a
+                // consistent moving chord; a genuine stop takes priority immediately.
+                let chord = core::array::from_fn(|i| (last.pos[i] - prior.pos[i]) / dt);
+                if vec3_len(velocity) < 0.01 && vec3_len(prior.vel) < 0.01
+                    && (0.3..15.0).contains(&vec3_len(chord))
+                    && matches!(last.state_id, PlayerDiscreteState::Walk | PlayerDiscreteState::Run | PlayerDiscreteState::Sprint) {
+                    velocity = chord;
+                }
+                let yaw = heading_delta_deg(prior.heading_deg, last.heading_deg);
+                if yaw.abs() < 45.0 {
+                    heading_deg = (heading_deg + (yaw / dt).clamp(-360.0,360.0) * seconds.min(0.050)).rem_euclid(360.0);
+                }
+            }
+        }
+        let pos = core::array::from_fn(|i| last.pos[i] + velocity[i] * seconds);
+        let vel = velocity.map(|v| v * fade);
+        let mbr = last.move_blend_ratio * fade;
         Some(SampledPlayerState {
             state: PlayerState {
                 pos,
                 vel,
                 move_blend_ratio: mbr,
+                heading_deg,
                 ..last
             },
             snapped,
@@ -796,9 +885,8 @@ fn unwrap_u32_ms(prev_raw: u32, prev_unwrapped: f64, raw: u32) -> Option<f64> {
     if diff < 0 {
         None
     } else if diff == 0 {
-        // Two packets within the same millisecond with strictly newer `seq`: advance slightly
-        // so consecutive Hermite segments keep positive `dt`.
-        Some(prev_unwrapped + 0.5)
+        // Keep the same clock origin. A sub-ms burst cannot advance simulation time.
+        Some(prev_unwrapped)
     } else {
         Some(prev_unwrapped + f64::from(diff))
     }

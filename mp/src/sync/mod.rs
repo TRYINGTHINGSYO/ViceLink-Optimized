@@ -22,7 +22,7 @@ pub mod vehicles;
 pub mod world;
 pub mod world_env;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use vicelink_game::budget::FrameBudget;
 use vicelink_game::entity::GameThread;
@@ -91,6 +91,20 @@ pub struct TickCtx<'a> {
     pub logger: Option<&'a LogHandle>,
 }
 
+/// Advance from the previous ideal slot, skipping every missed slot in O(1).
+/// A sub-millisecond tolerance covers Instant clock rounding at e.g. 60 FPS.
+pub(crate) fn slot_due(anchor: Option<Instant>, now: Instant, step: Duration) -> bool {
+    anchor.is_none_or(|t| now + Duration::from_micros(500) >= t + step)
+}
+
+pub(crate) fn advance_slot(anchor: Option<Instant>, now: Instant, step: Duration) -> Instant {
+    let Some(t) = anchor else { return now };
+    let elapsed = now.saturating_duration_since(t) + Duration::from_micros(500);
+    if elapsed < step { return now; } // immediate transition, restart the phase
+    let remainder = (elapsed.as_nanos() % step.as_nanos()) as u64;
+    now + Duration::from_micros(500) - Duration::from_nanos(remainder)
+}
+
 /// Extension trait implemented by every multiplayer sync subsystem (presence, player, vehicle,
 /// radio, mission lock, traffic).
 pub trait SyncModule: Send {
@@ -111,6 +125,12 @@ pub trait SyncModule: Send {
 
     /// Called on the game thread for each decoded inbound gameplay message from `mp-net`.
     fn on_message(&mut self, _msg: &InboundMsg) {}
+
+    /// Ingress timestamp from the worker. The default preserves untimed gameplay modules.
+    fn on_timed_message(&mut self, msg: &InboundMsg, _rx: Instant) { self.on_message(msg); }
+
+    /// Local capture and the closest live copy must not be starved by prior optional work.
+    fn motion_critical(&self) -> bool { false }
 
     /// Called when a player joins, leaves, or the authoritative roster updates.
     fn on_roster_change(&mut self, _change: &RosterChange, _roster: &[RosterPlayer]) {}
@@ -219,6 +239,12 @@ impl SyncRegistry {
         }
     }
 
+    pub fn on_timed_message(&mut self, msg: &InboundMsg, rx: Instant) {
+        if self.session_active {
+            for m in &mut self.modules { m.on_timed_message(msg, rx); }
+        }
+    }
+
     pub fn on_roster_change(&mut self, change: &RosterChange, roster: &[RosterPlayer]) {
         if !self.session_active {
             return;
@@ -236,9 +262,9 @@ impl SyncRegistry {
         }
         let prof_on = profiler.is_some_and(MpProfiler::is_enabled);
         for m in &mut self.modules {
-            if ctx.budget.overrun() {
+            if ctx.budget.overrun() && !m.motion_critical() {
                 ctx.budget.record_deferred();
-                break;
+                continue;
             }
             let t0 = prof_on.then(Instant::now);
             m.on_tick(ctx);

@@ -603,6 +603,9 @@ impl HostManager {
             max_players: config.max_players,
             public: config.public,
             tunnel: config.use_tunnel,
+            // Advertise a ceiling, not a demand for duplicate states between MainTicks.
+            player_tick_hz: if config.use_tunnel { 30 } else { 60 },
+            vehicle_tick_hz: if config.use_tunnel { 30 } else { 60 },
             upnp: !config.use_tunnel,
             cloudflared_path,
             data_dir: Some(paths.data_dir.clone()),

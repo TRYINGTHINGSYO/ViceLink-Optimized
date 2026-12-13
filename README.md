@@ -1,3 +1,28 @@
+# ViceLink Optimized Sync Build 2 · 1.0.2 beta.10
+
+This is a modified source fork of [NextMP/ViceLink](https://git.gtahub.st/NextMP/ViceLink) based on `9093ad3`. For the other version, see [the 0.14.0 port](https://github.com/TRYINGTHINGSYO/ViceLink-Optimized/tree/main). Use matching multiplayer versions across the session. The upstream download links below point to stock releases.
+
+- Keep reliable commands queued until the server accepts the join. Retry the first UDP handshake packets at 100 ms intervals, then return to the regular retry interval.
+- Wake the network worker when UDP data or local work arrives. Preserve capture times and discard superseded movement samples when queues back up.
+- Measure round-trip time through the other player when both clients and the server support it.
+
+This branch preserves the original Build 2 code. Its join diagnostics can include network addresses. Redact logs before sharing.
+
+## Build and test on Windows x64
+
+Use the stable Rust MSVC toolchain and Visual Studio C++ build tools. From the repository root, run
+
+```powershell
+cargo build --release --locked -p vicelink-mp
+cargo test --release --locked --workspace -- --test-threads=1
+```
+
+The direct UDP tests run two clients and a server locally. The loss test drops the first HELLO and WELCOME and checks that queued chat and movement still arrive.
+
+Based on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/GotTwoApples
+
+---
+
 <p align="center"><img src="docs/brand/vice-link-banner.png" alt="Vice Link" width="100%"></p>
 
 <h1 align="center">Vice Link</h1>
