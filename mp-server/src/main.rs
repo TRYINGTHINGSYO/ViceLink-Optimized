@@ -1,18 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Standalone dedicated server executable `vicelink-mp-server` for GotTwoApples MP v3.
 //!
-//! Logs to `stdout` without opening files per line. Supports both CLI flags and an optional
-//! `vicelink-mp-server.ini` configuration file beside the executable.
+//! Logs to `stdout` and to a daily file in `logs/` next to the INI. Supports both CLI flags and
+//! an optional `vicelink-mp-server.ini` configuration file beside the executable. The console
+//! (stdin, or lines dropped into `console.cmd` next to the INI) runs every owner command.
 
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use vicelink_mp_proto::{MP_VERSION, PROTO_VERSION};
 use vicelink_mp_server::config::{self, Config};
 use vicelink_mp_server::heartbeat::{
-    Heartbeat, HeartbeatConfig, ListingAddress, parse_master_url, parse_public_address,
+    Heartbeat, HeartbeatConfig, IDENTITY_FILE_NAME, Identity, ListingAddress, parse_master_url, parse_public_address,
 };
-use vicelink_mp_server::{LogLevel, Logger, local_addresses, start, tunnel};
+use vicelink_mp_server::logging::{DailyFileLog, unix_now, utc_parts};
+use vicelink_mp_server::server::CONSOLE_SERVER_COMMANDS;
+use vicelink_mp_server::{LogLevel, Logger, ServerHandle, local_addresses, start, tunnel};
+
+/// Lines written to this file (next to the INI) run as console commands, then it is deleted.
+/// Each line ends with a line break (`echo "say hi" > console.cmd`).
+const COMMAND_FILE_NAME: &str = "console.cmd";
+/// Backups kept by the `backup` command.
+const BACKUPS_KEPT: usize = 14;
 
 const USAGE: &str = "\
 vicelink-mp-server: GotTwoApples MP v3 dedicated server
@@ -21,7 +33,9 @@ Usage:
   vicelink-mp-server [OPTIONS]
 
 Options:
-  --config, -c <FILE>        Path to INI config file (default: vicelink-mp-server.ini next to exe)
+  --config, -c <FILE>        Path to INI config file (default: vicelink-mp-server.ini next to exe;
+                             a given path is created with defaults if missing). Its folder also
+                             holds bans.txt, economy.txt, server.id, logs/ and backups/
   --port, -p <PORT>          UDP port to listen on (default: 27460)
   --name, -n <NAME>          Public server name
   --host-name <NAME>         Fixed host player display name
@@ -30,15 +44,25 @@ Options:
   --tunnel / --no-tunnel     Enable or disable Cloudflare Tunnel + WSS bridge
   --cloudflared <PATH>       Explicit path to cloudflared binary
   --upnp / --no-upnp         Enable or disable optional UPnP UDP port mapping
-  --master-url <URL>         Server list to announce to when public (plain http://, e.g. http://master:8080)
+  --master-url <URL>         Server list to announce to when public, e.g.
+                             https://vicelink.vicelink-mp.workers.dev (https uses curl off Windows)
   --public-address <IP:PORT> Address players connect to, sent to the server list (direct UDP only)
   --help, -h                 Show this help message
 
 Environment variables (overridden by flags): MP_NAME, MP_HOST_NAME, MP_PORT, MP_MAX_PLAYERS,
   MP_PUBLIC, MP_MASTER_URL, MP_PUBLIC_ADDRESS.
 
-Interactive commands while running:
-  status | players | kick <id|name> [reason] | stop | help";
+Console commands while running: type 'help' (also read from console.cmd next to the INI).";
+
+const CONSOLE_HELP: &str = "\
+Console (every command runs as admin, no /login):
+  status | players | who | invite | help
+  say <text> | announce <text>
+  kick <player> [reason] | ban <player|name> [reason] | unban <name> | bans
+  money <player> | inv <player> | give/take <player> cash|bank <amount> | give/take <player> weapon <name>
+  save | backup
+  update-notice <seconds> <reason>   (countdown for every player, then a clean stop)
+  update-cancel | stop";
 
 fn main() {
     let mut ini_path: Option<PathBuf> = None;
@@ -92,8 +116,13 @@ fn main() {
         }
     }
 
+    let explicit_ini = ini_path.is_some();
     let ini = ini_path.unwrap_or_else(config::default_ini_path);
-    let (mut cfg, problems) = if ini.is_file() {
+    let data_dir = ini.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let (mut cfg, problems) = if ini.is_file() || explicit_ini {
+        if !ini.is_file() {
+            println!("[INFO] Writing default settings to {}", ini.display());
+        }
         Config::load_or_create(&ini)
     } else {
         (Config::default(), Vec::new())
@@ -109,13 +138,34 @@ fn main() {
         }
     }
 
+    let file_log = if cfg.log_days > 0 {
+        match DailyFileLog::new(&data_dir.join("logs"), cfg.log_days) {
+            Ok(f) => Some(Arc::new(f)),
+            Err(e) => {
+                println!("[WARN] cannot create {}: {e} (logging to the console only)", data_dir.join("logs").display());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    cfg.logger = Logger::with_callback(move |level, msg| {
+        if level != LogLevel::Debug {
+            println!("[{}] {msg}", level.as_str());
+            if let Some(f) = &file_log {
+                f.write(level, msg);
+            }
+        }
+    });
+    let log = cfg.logger.clone();
+
     if cfg.accounts_url.is_empty()
         && let Some(url) = master_url.as_deref().filter(|u| u.trim().starts_with("https://"))
     {
         cfg.accounts_url = url.trim().trim_end_matches('/').to_owned();
     }
     if !cfg.accounts_url.is_empty() {
-        println!("[INFO] Fluxer sign-ins are checked with {}", cfg.accounts_url);
+        log.info(format!("Fluxer sign-ins are checked with {}", cfg.accounts_url));
     }
 
     if cfg.tunnel && cfg.tunnel_url_file.is_none() {
@@ -127,13 +177,21 @@ fn main() {
         cfg.tunnel_url_file = Some(url_file);
     }
 
-    cfg.logger = Logger::with_callback(|level, msg| {
-        if level != LogLevel::Debug {
-            println!("[{}] {msg}", level.as_str());
-        }
-    });
-
     // Server-list heartbeat settings are checked before starting so mistakes fail fast.
+    shutdown::install();
+    let public_addr = public_address.as_deref().and_then(|a| parse_public_address(a).ok());
+    let facts = JoinFacts {
+        join_password: !cfg.password.is_empty(),
+        admins: !cfg.admin_password.is_empty(),
+        strict_version: cfg.strict_mp_version,
+        accounts: !cfg.accounts_url.is_empty(),
+        listed: cfg.public && master_url.is_some(),
+        public_addr,
+    };
+    let saved_files: Vec<PathBuf> = [Some(ini.clone()), cfg.bans_file.clone(), cfg.economy_file.clone(), Some(data_dir.join(IDENTITY_FILE_NAME))]
+        .into_iter()
+        .flatten()
+        .collect();
     let listing = match (cfg.public, master_url.as_deref()) {
         (true, Some(url)) => {
             let master = parse_master_url(url).unwrap_or_else(|e| {
@@ -158,10 +216,21 @@ fn main() {
                     }
                 }
             };
-            Some(HeartbeatConfig { master, address })
+            let identity = match Identity::load_or_create(&data_dir.join(IDENTITY_FILE_NAME)) {
+                Ok((id, true)) => {
+                    log.info(format!("Server list: new identity saved in {IDENTITY_FILE_NAME} (keep it private, back it up)"));
+                    id
+                }
+                Ok((id, false)) => id,
+                Err(e) => {
+                    log.warn(format!("Server list: {e}; using a temporary identity for this run"));
+                    Identity::random()
+                }
+            };
+            Some(HeartbeatConfig { master, address, identity })
         }
         (true, None) => {
-            println!("[INFO] public = true but no master URL: not listed in the server browser");
+            log.info("public = true but no master URL: not listed in the server browser");
             None
         }
         _ => None,
@@ -170,7 +239,7 @@ fn main() {
     let handle = match start(cfg) {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("Failed to start Vice Link server: {e}");
+            log.error(format!("Failed to start Vice Link server: {e}"));
             std::process::exit(1);
         }
     };
@@ -196,80 +265,354 @@ fn main() {
         println!("  Tunnel:      {}", handle.tunnel_status().describe());
     }
     let heartbeat = listing.map(|cfg| {
-        Heartbeat::spawn(cfg, handle.info_reader(), |line| println!("[INFO] {line}"))
+        let hb_log = log.clone();
+        Heartbeat::spawn(cfg, handle.info_reader(), move |line| hb_log.info(line))
     });
     println!("Type 'help' for commands, 'stop' to shut down.");
 
-    let mut stop_requested = false;
-
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+    let console = Console { handle: &handle, log: &log, facts, lan4, data_dir: &data_dir, saved_files };
+    let (tx, rx) = mpsc::channel::<String>();
+    let _ = std::thread::Builder::new().name("console-stdin".into()).spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let command_file = data_dir.join(COMMAND_FILE_NAME);
+    let mut stdin_open = true;
+    let mut next_file_check = Instant::now();
+    let mut exit_code = 0;
+    'run: loop {
+        if shutdown::requested() {
+            log.info("Stop signal received");
+            break;
+        }
+        if handle.exit_requested() {
+            break;
+        }
+        if !handle.is_running() {
+            log.error("The server loop ended unexpectedly");
+            exit_code = 1;
+            break;
+        }
+        if Instant::now() >= next_file_check {
+            next_file_check = Instant::now() + Duration::from_secs(1);
+            for line in take_command_file(&command_file) {
+                log.info(format!("[console] {COMMAND_FILE_NAME}: {line}"));
+                if console.run(&line, &|reply| log.info(format!("[console] {reply}"))) {
+                    break 'run;
+                }
+            }
+        }
+        if !stdin_open {
+            std::thread::sleep(Duration::from_millis(250));
             continue;
         }
-        let mut parts = trimmed.splitn(3, char::is_whitespace);
-        let cmd = parts.next().unwrap_or("").to_ascii_lowercase();
-        match cmd.as_str() {
-            "help" | "?" => {
-                println!("Commands: status, players, kick <id|name> [reason], stop");
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(line) => {
+                if console.run(&line, &|reply| println!("{reply}")) {
+                    break;
+                }
             }
-            "status" => {
-                let info = handle.info();
-                println!(
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // No console (a service, or a container without stdin): keep serving.
+                stdin_open = false;
+                log.info(format!(
+                    "Console input closed; running until stopped (a stop signal, or 'stop' in {COMMAND_FILE_NAME})"
+                ));
+            }
+        }
+    }
+
+    log.info("Shutting down: saving, telling players, leaving the server list");
+    for line in handle.console("save") {
+        log.info(format!("[console] {line}"));
+    }
+    if let Err(e) = handle.stop() {
+        log.error(format!("Error stopping server: {e}"));
+        exit_code = 1;
+    }
+    if let Some(hb) = heartbeat {
+        hb.stop();
+    }
+    log.info(format!("Shut down cleanly (exit code {exit_code})"));
+    std::process::exit(exit_code);
+}
+
+/// What `who` and `invite` say, fixed at start.
+struct JoinFacts {
+    join_password: bool,
+    admins: bool,
+    strict_version: bool,
+    accounts: bool,
+    listed: bool,
+    public_addr: Option<SocketAddr>,
+}
+
+/// Where a console line goes.
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    Empty,
+    Help,
+    Status,
+    Players,
+    Who,
+    Invite,
+    Backup,
+    Stop,
+    /// Run on the server thread as admin ([`CONSOLE_SERVER_COMMANDS`]).
+    Server,
+    Unknown,
+}
+
+fn route(line: &str) -> Route {
+    let cmd = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    match cmd.as_str() {
+        "" => Route::Empty,
+        "help" | "?" => Route::Help,
+        "status" => Route::Status,
+        "players" | "list" => Route::Players,
+        "who" => Route::Who,
+        "invite" => Route::Invite,
+        "backup" => Route::Backup,
+        "stop" | "quit" | "exit" => Route::Stop,
+        c if CONSOLE_SERVER_COMMANDS.contains(&c) => Route::Server,
+        _ => Route::Unknown,
+    }
+}
+
+/// The address a friend should type, and a note when it only works nearby.
+fn invite_address(public: Option<SocketAddr>, tunnel_url: Option<String>, lan: Option<IpAddr>, port: u16) -> (String, &'static str) {
+    if let Some(a) = public {
+        (a.to_string(), "")
+    } else if let Some(url) = tunnel_url {
+        (url, "")
+    } else if let Some(ip) = lan {
+        (format!("{ip}:{port}"), " (only works on your own network: set --public-address or MP_PUBLIC_ADDRESS)")
+    } else {
+        (format!("127.0.0.1:{port}"), " (this machine only)")
+    }
+}
+
+/// Reads and deletes the command file; its non-empty lines. A file not ending in a line break
+/// is still being written and is left for the next look.
+fn take_command_file(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    if !text.ends_with('\n') {
+        return Vec::new();
+    }
+    let _ = std::fs::remove_file(path);
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect()
+}
+
+struct Console<'a> {
+    handle: &'a ServerHandle,
+    log: &'a Logger,
+    facts: JoinFacts,
+    lan4: Option<IpAddr>,
+    data_dir: &'a Path,
+    saved_files: Vec<PathBuf>,
+}
+
+impl Console<'_> {
+    /// Runs one line; `true` means stop the server.
+    fn run(&self, line: &str, out: &dyn Fn(&str)) -> bool {
+        let line = line.trim();
+        match route(line) {
+            Route::Empty => {}
+            Route::Help => out(CONSOLE_HELP),
+            Route::Status => {
+                let info = self.handle.info();
+                out(&format!(
                     "Server \"{}\" | host=\"{}\" | {}/{} players | port={} | tunnel={}",
                     info.name,
                     info.host_name,
                     info.players,
                     info.max_players,
                     info.port,
-                    handle.tunnel_status().describe()
-                );
+                    self.handle.tunnel_status().describe()
+                ));
             }
-            "players" | "list" => {
-                let roster = handle.roster();
+            Route::Players => {
+                let roster = self.handle.roster();
                 if roster.is_empty() {
-                    println!("No players connected.");
-                } else {
-                    for p in roster {
-                        println!("  #{} {} ({} ms)", p.player_id, p.name, p.ping_ms);
+                    out("No players connected.");
+                }
+                for p in roster {
+                    out(&format!("  #{} {} ({} ms)", p.player_id, p.name, p.ping_ms));
+                }
+            }
+            Route::Who => {
+                let info = self.handle.info();
+                let f = &self.facts;
+                out(&format!(
+                    "Who can join now: {} ({}/{} players, {} free slots)",
+                    if f.join_password { "players who have the address AND the join password" } else { "anyone who has the address (no join password)" },
+                    info.players,
+                    info.max_players,
+                    info.max_players.saturating_sub(info.players)
+                ));
+                out(if f.listed { "  Listed in the public server browser, so anyone can find it." } else { "  Not in the public server browser: only people you give the address to." });
+                out(&format!(
+                    "  Mod version: {}.",
+                    if f.strict_version { format!("exactly {MP_VERSION}") } else { format!("same major version as {MP_VERSION}") }
+                ));
+                out("  Banned names and IPs are refused ('bans' lists them).");
+                if f.accounts {
+                    out("  Fluxer sign-ins are verified; unsigned players can still join.");
+                }
+                if !f.admins {
+                    out("  No admin_password: nobody can /login in chat (the console still works).");
+                }
+            }
+            Route::Invite => {
+                let info = self.handle.info();
+                let (addr, note) = invite_address(self.facts.public_addr, self.handle.tunnel_url(), self.lan4, info.port);
+                out(&format!(
+                    "Send this: Join my Vice Link server \"{}\": in the Vice Link menu open Join by Link and enter {addr}{}{note}",
+                    info.name,
+                    if self.facts.join_password { " (I'll tell you the password)" } else { "" }
+                ));
+            }
+            Route::Backup => {
+                for l in self.handle.console("save") {
+                    out(&l);
+                }
+                let (y, mo, d, h, mi, _) = utc_parts(unix_now());
+                let stamp = format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}");
+                match vicelink_mp_server::fsutil::backup(self.data_dir, &self.saved_files, &stamp, BACKUPS_KEPT) {
+                    Ok((dir, n)) => {
+                        self.log.info(format!("[console] backup: {n} files in {}", dir.display()));
+                        out(&format!("Backed up {n} files to {} (the last {BACKUPS_KEPT} are kept)", dir.display()));
+                    }
+                    Err(e) => {
+                        self.log.error(format!("[console] backup failed: {e}"));
+                        out(&format!("Backup failed: {e}"));
                     }
                 }
             }
-            "kick" => {
-                let Some(target) = parts.next() else {
-                    println!("Usage: kick <id|name> [reason]");
-                    continue;
-                };
-                let reason = parts.next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-                if let Ok(id) = target.parse::<u16>() {
-                    handle.kick(id, reason);
-                } else {
-                    handle.kick_by_name(target, reason);
+            Route::Stop => return true,
+            Route::Server => {
+                let replies = self.handle.console(line);
+                if replies.is_empty() {
+                    out("(no answer from the server)");
+                }
+                for r in replies {
+                    out(&r);
                 }
             }
-            "stop" | "quit" | "exit" => {
-                stop_requested = true;
-                break;
+            Route::Unknown => out(&format!("Unknown command: {} (type 'help')", line.split_whitespace().next().unwrap_or(""))),
+        }
+        false
+    }
+}
+
+/// Clean shutdown on Ctrl+C / SIGINT / SIGTERM (`docker stop`, systemd) using only the C
+/// runtime std already links. A second signal ends the process at once.
+mod shutdown {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
+
+    pub fn requested() -> bool {
+        REQUESTED.load(Ordering::SeqCst)
+    }
+
+    #[cfg(unix)]
+    pub fn install() {
+        unsafe extern "C" {
+            fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
+            fn _exit(code: i32) -> !;
+        }
+        extern "C" fn on_signal(_: i32) {
+            // Only async-signal-safe work here: an atomic store, or _exit.
+            if REQUESTED.swap(true, Ordering::SeqCst) {
+                unsafe { _exit(130) }
             }
-            other => println!("Unknown command: {other} (type 'help')"),
+        }
+        const SIGINT: i32 = 2;
+        const SIGTERM: i32 = 15;
+        unsafe {
+            signal(SIGINT, on_signal);
+            signal(SIGTERM, on_signal);
         }
     }
 
-    if !stop_requested {
-        // No console (e.g. a container without stdin): keep serving until the process is
-        // terminated (`docker stop`, Ctrl+C, systemd).
-        println!("Console input closed; running until the process is stopped.");
-        loop {
-            std::thread::park();
+    #[cfg(windows)]
+    pub fn install() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+        }
+        unsafe extern "system" fn on_ctrl(kind: u32) -> i32 {
+            const CTRL_CLOSE: u32 = 2;
+            const CTRL_LOGOFF: u32 = 5;
+            if kind == CTRL_LOGOFF {
+                return 1; // Someone logging off must not stop a server started at boot.
+            }
+            if REQUESTED.swap(true, Ordering::SeqCst) {
+                return 0; // Second Ctrl+C: let Windows end the process.
+            }
+            if kind >= CTRL_CLOSE {
+                // Window closed / shutdown: Windows ends the process when this returns.
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+            1
+        }
+        unsafe {
+            SetConsoleCtrlHandler(Some(on_ctrl), 1);
         }
     }
 
-    if let Some(hb) = heartbeat {
-        hb.stop();
+    #[cfg(not(any(unix, windows)))]
+    pub fn install() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn console_routing() {
+        assert_eq!(route("  "), Route::Empty);
+        assert_eq!(route("HELP"), Route::Help);
+        assert_eq!(route("who"), Route::Who);
+        assert_eq!(route("invite"), Route::Invite);
+        assert_eq!(route("backup"), Route::Backup);
+        assert_eq!(route("stop"), Route::Stop);
+        for cmd in ["ban Bob", "unban bob", "bans", "say hi", "announce hi", "give Bob cash 5", "take Bob bank 5", "inv Bob", "money Bob", "kick Bob", "save", "update-notice 60 New version", "update-cancel"] {
+            assert_eq!(route(cmd), Route::Server, "{cmd}");
+        }
+        assert_eq!(route("w Bob hi"), Route::Unknown);
+        assert_eq!(route("login pw"), Route::Unknown);
     }
-    if let Err(e) = handle.stop() {
-        eprintln!("Error stopping server: {e}");
-        std::process::exit(1);
+
+    #[test]
+    fn invite_prefers_public_then_tunnel_then_lan() {
+        let public: SocketAddr = "203.0.113.7:27460".parse().unwrap();
+        let lan: IpAddr = "192.168.1.5".parse().unwrap();
+        assert_eq!(invite_address(Some(public), Some("https://x".into()), Some(lan), 27460).0, "203.0.113.7:27460");
+        assert_eq!(invite_address(None, Some("https://x".into()), Some(lan), 27460), ("https://x".into(), ""));
+        let (a, note) = invite_address(None, None, Some(lan), 27460);
+        assert_eq!(a, "192.168.1.5:27460");
+        assert!(!note.is_empty());
+    }
+
+    #[test]
+    fn command_file_is_read_once() {
+        let dir = std::env::temp_dir().join(format!("g2mp_cmdfile_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join(COMMAND_FILE_NAME);
+        std::fs::write(&f, "update-notice 60 New").unwrap();
+        assert!(take_command_file(&f).is_empty(), "half-written: wait");
+        assert!(f.exists());
+        std::fs::write(&f, "update-notice 60 New version\n\n  say hi \n").unwrap();
+        assert_eq!(take_command_file(&f), vec!["update-notice 60 New version".to_owned(), "say hi".to_owned()]);
+        assert!(!f.exists());
+        assert!(take_command_file(&f).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

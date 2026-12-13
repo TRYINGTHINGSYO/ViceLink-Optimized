@@ -1,59 +1,29 @@
-# 24/7 Dedicated Server in Docker
+# 24/7 Dedicated Server on Linux
 
-Runs `vicelink-mp-server` on a Linux server around the clock and lists it in the in-game **Server Browser**.
+Runs `vicelink-server` around the clock and lists it in the in-game **Server Browser** through the live list service (`https://vicelink.vicelink-mp.workers.dev`).
 
-It needs the server list from [`master/deploy`](../../master/deploy/README.md) running on the **same machine**: the game server joins its Docker network and announces itself to it at `http://master:8080`.
+The full guide (Windows too, security, updates, backups) is [docs/HOSTING.md](../../docs/HOSTING.md) ([Arabic](../../docs/HOSTING.ar.md)).
 
-## Setup
+| File | What it is |
+| --- | --- |
+| `setup-vps.sh` | Run once as root on a fresh Debian/Ubuntu VPS: admin user, SSH keys only, firewall, security updates, Docker, `/opt/vicelink` |
+| `deploy.sh <tag> ["reason"]` | Build a tag, 60 s countdown for players, clean stop, backup, swap, start, health check, automatic rollback |
+| `Dockerfile`, `docker-compose.yml`, `.env.example` | The container (host networking, `restart: unless-stopped`, data in `DATA_DIR`) |
+| `vicelink-server.service` | systemd unit, the alternative to Docker |
 
-1. Open the game port for UDP in the firewall (Docker opens it in iptables, but a cloud or host firewall may still block it):
+## Quick start (after `setup-vps.sh`)
 
-   ```bash
-   ufw allow 27460/udp
-   ```
-
-2. Configure:
-
-   ```bash
-   cd GotTwoApples/mp-server/deploy
-   cp .env.example .env
-   curl -4 https://ifconfig.me      # this server's public IPv4
-   nano .env                        # set PUBLIC_ADDRESS=<that IP>:27460, SERVER_NAME, MAX_PLAYERS
-   ```
-
-3. Start:
-
-   ```bash
-   docker compose up -d --build
-   docker compose logs -f           # wait for "Server list: listed in the public server browser"
-   ```
-
-Players then find it in **Server Browser**, or join by address with `<IP>:27460`. Any hostname whose DNS points at this server also works, e.g. `servers.hykits.club:27460`.
+```bash
+sudo nano /opt/vicelink/src/mp-server/deploy/.env     # PUBLIC_ADDRESS=<public IP>:27460, SERVER_NAME
+sudo /opt/vicelink/src/mp-server/deploy/deploy.sh <tag>
+```
 
 ## Day to day
 
 | What | Command |
 | --- | --- |
-| Logs | `docker compose logs -f` |
-| Console (`status`, `players`, `kick <name> [reason]`, `help`) | `docker attach vicelink-mp`, then detach with **Ctrl+P, Ctrl+Q** (Ctrl+C stops the server) |
-| Restart | `docker compose restart` |
-| Stop | `docker compose down` |
-| Update | `git pull --ff-only && docker compose up -d --build` |
-
-It restarts by itself after crashes and reboots (`restart: unless-stopped`).
-
-## How it behaves
-
-- **Host role:** there is no in-game host. The longest-connected player drives time of day and weather, and this passes on automatically when they leave.
-- **Kicking:** players can't kick each other. Only the console can.
-- **Unlisting:** set `LISTED=false` in `.env` and run `docker compose up -d`. The server is then reachable only by address. A stopped server also drops out of the list, after at most 90 s.
-
-## Settings (`.env`)
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `PUBLIC_ADDRESS` | (required) | `ip:port` players connect to, as shown in the Server Browser |
-| `SERVER_NAME` | `Vice Link 24/7` | Name in the Server Browser (32 characters max) |
-| `MAX_PLAYERS` | `16` | 1 to 64 |
-| `LISTED` | `true` | Show in the Server Browser |
-| `GAME_PORT` | `27460` | UDP port opened on this machine (keep it equal to the port in `PUBLIC_ADDRESS`) |
+| Logs | `docker logs -f vicelink-mp`, or files in `/opt/vicelink/data/logs/` |
+| Console | `docker attach vicelink-mp`, detach with **Ctrl+P, Ctrl+Q** (Ctrl+C stops the server) |
+| One command without attaching | `echo "say Back in 5 minutes" \| sudo tee /opt/vicelink/data/console.cmd` |
+| Update | `sudo /opt/vicelink/src/mp-server/deploy/deploy.sh <tag> "reason"` |
+| Stop / start | `cd /opt/vicelink/src/mp-server/deploy && sudo docker compose stop` / `sudo docker compose up -d` |

@@ -304,6 +304,8 @@ pub struct Config {
     pub state_tiers: StateRelayTiers,
     /// Logger sink (always emits via [`log`]; optional in-process callback).
     pub logger: Logger,
+    /// Dedicated server: days of daily log files kept in `logs/` next to the INI (0 = no files).
+    pub log_days: u32,
 }
 
 impl Default for Config {
@@ -354,6 +356,7 @@ impl Default for Config {
             pose_tiers: PoseRelayTiers::default(),
             state_tiers: StateRelayTiers::default(),
             logger: Logger::new(),
+            log_days: 14,
         }
     }
 }
@@ -419,6 +422,10 @@ teleport = ask
 ; Players signed in with Fluxer show as verified. The dedicated server uses its https master URL;
 ; set this to use another list service, e.g. https://gottwoapples.example.workers.dev
 ; accounts_url =
+
+; Dedicated server: keep a log file per day in logs/ next to this file, for this many days
+; (0 = no log files, only the console).
+log_days = 14
 
 [network]
 ; Host through a bundled Cloudflare Tunnel (cloudflared) so friends join a trycloudflare.com URL
@@ -619,6 +626,9 @@ impl Config {
             }
             "upnp" => {
                 self.upnp = parse_bool(v).ok_or_else(|| format!("upnp: true or false, not {v}"))?;
+            }
+            "log_days" => {
+                self.log_days = v.trim().parse().ok().filter(|d| *d <= 3650).ok_or_else(|| format!("log_days: 0 to 3650, not {v}"))?;
             }
             "max_relay_distance_m" | "stream_radius" => {
                 let trimmed = v.trim();
