@@ -14,6 +14,7 @@
 //!   returning a [`ServerHandle`].
 
 pub mod config;
+pub mod fsutil;
 pub mod heartbeat;
 pub mod logging;
 pub mod registry;
@@ -61,6 +62,8 @@ const UDP_READ_TIMEOUT: Duration = Duration::from_millis(50);
 enum Control {
     KickId { player_id: u16, reason: Option<String> },
     KickName { name: String, reason: Option<String> },
+    /// A console line run as admin; the replies go back on `reply`.
+    Console { line: String, reply: Sender<Vec<String>> },
     Stop,
 }
 
@@ -119,6 +122,8 @@ pub struct ServerHandle {
     upnp: UpnpState,
     info_snapshot: Arc<Mutex<ServerInfo>>,
     roster_snapshot: Arc<Mutex<Vec<RosterEntry>>>,
+    /// Set when an update countdown ran out: the host should shut down.
+    exit_requested: Arc<AtomicBool>,
     thread: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -159,6 +164,7 @@ pub fn start(cfg: Config) -> io::Result<ServerHandle> {
     };
     let info_snapshot = Arc::new(Mutex::new(initial_info));
     let roster_snapshot = Arc::new(Mutex::new(Vec::new()));
+    let exit_requested = Arc::new(AtomicBool::new(false));
 
     let thread = {
         let stop = stop.clone();
@@ -166,6 +172,7 @@ pub fn start(cfg: Config) -> io::Result<ServerHandle> {
         let upnp = upnp.clone();
         let info_snapshot = info_snapshot.clone();
         let roster_snapshot = roster_snapshot.clone();
+        let exit_requested = exit_requested.clone();
         std::thread::Builder::new()
             .name("g2a-mp-server".into())
             .spawn(move || {
@@ -179,6 +186,7 @@ pub fn start(cfg: Config) -> io::Result<ServerHandle> {
                     upnp,
                     info_snapshot,
                     roster_snapshot,
+                    exit_requested,
                     Some(ws_tx),
                 )
             })?
@@ -200,6 +208,7 @@ pub fn start(cfg: Config) -> io::Result<ServerHandle> {
         upnp,
         info_snapshot,
         roster_snapshot,
+        exit_requested,
         thread: Some(thread),
     })
 }
@@ -279,6 +288,21 @@ impl ServerHandle {
             .send(Control::KickName { name: name.into(), reason });
     }
 
+    /// Runs a console line (`ban Bob`, `give Bob cash 500`, `update-notice 60 New version`) as
+    /// an admin on the server thread and returns its replies (empty if the server is gone).
+    pub fn console(&self, line: &str) -> Vec<String> {
+        let (reply, rx) = mpsc::channel();
+        if self.ctrl_tx.send(Control::Console { line: line.to_owned(), reply }).is_err() {
+            return Vec::new();
+        }
+        rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default()
+    }
+
+    /// `true` after an `update-notice` countdown reached 0: shut down like `stop`.
+    pub fn exit_requested(&self) -> bool {
+        self.exit_requested.load(Ordering::Relaxed)
+    }
+
     /// Returns `true` while the server loop thread is alive.
     pub fn is_running(&self) -> bool {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())
@@ -318,6 +342,7 @@ fn serve(
     upnp: UpnpState,
     info_snapshot: Arc<Mutex<ServerInfo>>,
     roster_snapshot: Arc<Mutex<Vec<RosterEntry>>>,
+    exit_requested: Arc<AtomicBool>,
     ws_port_out: Option<Sender<Option<u16>>>,
 ) -> io::Result<()> {
     let logger = cfg.logger.clone();
@@ -494,6 +519,14 @@ fn serve(
                         send_datagram(&d, &socks, ws_hub.as_ref());
                     }
                 }
+                Control::Console { line, reply } => {
+                    let out = server.console_command(&line, now);
+                    let _ = reply.send(server.take_console_out());
+                    sync_snapshots(&server);
+                    for d in out {
+                        send_datagram(&d, &socks, ws_hub.as_ref());
+                    }
+                }
                 Control::Stop => {
                     stop.store(true, Ordering::Relaxed);
                 }
@@ -508,6 +541,9 @@ fn serve(
             }
             server.set_transport_meta(port, ws_port_val, tunnel.url());
             let out = server.tick(now);
+            if server.take_shutdown_request() {
+                exit_requested.store(true, Ordering::Relaxed);
+            }
             sync_snapshots(&server);
             for d in out {
                 send_datagram(&d, &socks, ws_hub.as_ref());

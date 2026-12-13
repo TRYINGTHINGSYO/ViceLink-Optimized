@@ -3,9 +3,10 @@
 //!
 //! Sends `POST /v1/heartbeat` to a `vicelink-master` list service every 30 s (sooner when
 //! the player count changes, never closer than 11 s) and `DELETE /v1/heartbeat/{id}` on a clean
-//! stop. Speaks plain HTTP only (`http://host[:port]`): it is meant to reach the list service
-//! over a private network such as the Docker network the deploy files set up, so it needs no TLS
-//! stack. Uses only `std`.
+//! stop. `http://` is spoken directly; `https://` (the live Cloudflare list service) goes through
+//! [`crate::winhttp::request`] (WinHTTP on Windows, the system `curl` elsewhere). The server's
+//! listing identity is kept in `server.id` ([`Identity`]) so a restart updates the same entry.
+//! Uses only `std`.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -92,11 +93,67 @@ pub enum ListingAddress {
     Tunnel,
 }
 
+/// The server's entry in the list: `server_id` and the `secret` that proves it owns it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub server_id: String,
+    pub secret: String,
+}
+
+impl std::fmt::Debug for Identity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Identity").field("server_id", &self.server_id).finish_non_exhaustive()
+    }
+}
+
+/// File name of the saved [`Identity`], next to the INI file.
+pub const IDENTITY_FILE_NAME: &str = "server.id";
+
+impl Identity {
+    /// A fresh 128-bit id and secret.
+    pub fn random() -> Self {
+        Self { server_id: random_hex(2), secret: random_hex(2) }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let field = |key: &str| {
+            text.lines()
+                .filter_map(|l| l.split_once('='))
+                .find(|(k, _)| k.trim() == key)
+                .map(|(_, v)| v.trim().to_ascii_lowercase())
+                .filter(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        Some(Self { server_id: field("server_id")?, secret: field("secret")? })
+    }
+
+    /// Reads `path`, or creates it with a new identity. `Ok((identity, created))`. A file that
+    /// exists but can't be read is an error (it is never overwritten).
+    pub fn load_or_create(path: &std::path::Path) -> Result<(Self, bool), String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text)
+                .map(|id| (id, false))
+                .ok_or_else(|| format!("{} is damaged (fix or delete it to get a new listing)", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let id = Self::random();
+                let text = format!(
+                    "; Vice Link server identity in the public server list. Keep it private and back it up.\n\
+                     server_id = {}\nsecret = {}\n",
+                    id.server_id, id.secret
+                );
+                crate::fsutil::write_atomic(path, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                Ok((id, true))
+            }
+            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        }
+    }
+}
+
 /// Settings for [`Heartbeat::spawn`].
 #[derive(Clone, Debug)]
 pub struct HeartbeatConfig {
     pub master: MasterUrl,
     pub address: ListingAddress,
+    pub identity: Identity,
 }
 
 /// Pure scheduling state: when the next heartbeat is due.
@@ -181,8 +238,16 @@ pub fn heartbeat_body(
     ))
 }
 
-/// `count` × 16 random hex characters (std `RandomState` keys are seeded from the OS).
+/// `count` × 16 random hex characters: from `/dev/urandom` on Unix, otherwise from std
+/// `RandomState` keys (seeded from the OS random source).
 pub fn random_hex(count: usize) -> String {
+    #[cfg(unix)]
+    {
+        let mut buf = vec![0u8; count * 8];
+        if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_ok() {
+            return buf.iter().map(|b| format!("{b:02x}")).collect();
+        }
+    }
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     (0..count)
         .map(|i| {
@@ -343,8 +408,7 @@ fn run(
     log: impl Fn(&str),
     stop: &AtomicBool,
 ) {
-    let server_id = random_hex(2);
-    let secret = random_hex(2);
+    let Identity { server_id, secret } = cfg.identity.clone();
     let mut schedule = Schedule::default();
     let mut listed = false;
     let mut last_error = String::new();
@@ -547,6 +611,7 @@ mod tests {
         let cfg = HeartbeatConfig {
             master,
             address: ListingAddress::Direct("203.0.113.7:27460".parse().unwrap()),
+            identity: Identity::random(),
         };
         let (log_tx, log_rx) = mpsc::channel::<String>();
         let hb = Heartbeat::spawn(cfg, || info(2), move |l| {
@@ -579,6 +644,7 @@ mod tests {
         let cfg = HeartbeatConfig {
             master,
             address: ListingAddress::Direct("203.0.113.7:27460".parse().unwrap()),
+            identity: Identity::random(),
         };
         let (log_tx, log_rx) = mpsc::channel::<String>();
         let hb = Heartbeat::spawn(cfg, || info(1), move |l| {
@@ -589,5 +655,36 @@ mod tests {
         assert!(line.starts_with("Server list: heartbeat failed: HTTP 400"), "{line}");
         hb.stop();
         assert!(rx.recv_timeout(Duration::from_millis(500)).is_err(), "never listed, so no DELETE");
+    }
+
+    #[test]
+    fn identity_is_created_once_then_reused() {
+        let dir = std::env::temp_dir().join(format!("g2mp_identity_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(IDENTITY_FILE_NAME);
+        let (a, created) = Identity::load_or_create(&path).unwrap();
+        assert!(created);
+        assert_eq!((a.server_id.len(), a.secret.len()), (32, 32));
+        assert_ne!(a.server_id, a.secret);
+        let (b, created) = Identity::load_or_create(&path).unwrap();
+        assert!(!created);
+        assert_eq!(a, b);
+        assert!(!format!("{a:?}").contains(&a.secret), "Debug never shows the secret");
+        std::fs::write(&path, "server_id = xyz\n").unwrap();
+        assert!(Identity::load_or_create(&path).is_err(), "a damaged file is reported, not replaced");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "server_id = xyz\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn heartbeat_uses_the_given_identity() {
+        let (master, rx) = fake_master("201 Created");
+        let identity = Identity { server_id: "0123456789abcdef0123456789abcdef".into(), secret: "f".repeat(32) };
+        let cfg = HeartbeatConfig { master, address: ListingAddress::Direct("203.0.113.7:27460".parse().unwrap()), identity };
+        let hb = Heartbeat::spawn(cfg, || info(0), |_| {});
+        let post = rx.recv_timeout(Duration::from_secs(5)).expect("heartbeat POST");
+        assert!(post.contains("\"server_id\":\"0123456789abcdef0123456789abcdef\""), "{post}");
+        hb.stop();
     }
 }

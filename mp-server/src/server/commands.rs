@@ -77,7 +77,74 @@ fn json_str_field(json: &str, key: &str) -> Option<String> {
     }
     None
 }
-const ADMIN_HELP: &str = "Admin: /kick <player> [reason]   /ban <player> [reason]   /unban <name>   /announce <text>   /give <player> cash|bank <amount>   /give <player> weapon <name>   /take <player> cash|bank|weapon ...   /inv <player>";
+const ADMIN_HELP: &str = "Admin: /kick <player> [reason]   /ban <player> [reason]   /unban <name>   /announce <text>   /give <player> cash|bank <amount>   /give <player> weapon <name>   /take <player> cash|bank|weapon ...   /inv <player>   /update-notice <seconds> <reason>   /update-cancel";
+
+/// The sender id of commands typed in the server console. Never given to a player.
+pub const CONSOLE_ID: u16 = 0;
+
+/// Console commands run on the server thread (the rest are handled by the executable).
+pub const CONSOLE_SERVER_COMMANDS: [&str; 13] =
+    ["ban", "unban", "bans", "announce", "say", "give", "take", "inv", "money", "kick", "save", "update-notice", "update-cancel"];
+
+/// Seconds left at which an update countdown tells everyone.
+const NOTICE_MARKS: [u32; 8] = [60, 30, 10, 5, 4, 3, 2, 1];
+
+/// A running `update-notice` countdown.
+#[derive(Clone, Debug)]
+pub struct RestartCountdown {
+    pub ends: Instant,
+    pub reason: String,
+    /// First entry of [`NOTICE_MARKS`] not told yet.
+    next: usize,
+}
+
+/// What a countdown wants at a tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CountdownStep {
+    Wait,
+    Notice(u32),
+    Done,
+}
+
+impl RestartCountdown {
+    /// Starts at `seconds` (1..=3600); the first notice goes out at once.
+    pub fn new(now: Instant, seconds: u32, reason: &str) -> Self {
+        let secs = seconds.clamp(1, 3600);
+        Self { ends: now + std::time::Duration::from_secs(u64::from(secs)), reason: reason.to_owned(), next: 0 }
+    }
+
+    pub fn step(&mut self, now: Instant) -> CountdownStep {
+        let left = self.ends.saturating_duration_since(now);
+        if left.is_zero() {
+            return CountdownStep::Done;
+        }
+        let left = left.as_secs() as u32 + u32::from(left.subsec_nanos() > 0);
+        if self.next == 0 {
+            // The opening notice, then only marks below it.
+            while self.next < NOTICE_MARKS.len() && NOTICE_MARKS[self.next] >= left {
+                self.next += 1;
+            }
+            return CountdownStep::Notice(left);
+        }
+        if self.next < NOTICE_MARKS.len() && left <= NOTICE_MARKS[self.next] {
+            while self.next < NOTICE_MARKS.len() && NOTICE_MARKS[self.next] >= left {
+                self.next += 1;
+            }
+            return CountdownStep::Notice(left);
+        }
+        CountdownStep::Wait
+    }
+}
+
+/// Console replies and the update countdown.
+#[derive(Debug, Default)]
+pub struct Ops {
+    /// Replies to the console command being run ([`CONSOLE_ID`]).
+    console_out: Vec<String>,
+    restart: Option<RestartCountdown>,
+    /// The countdown reached 0: the executable shuts down like `stop`.
+    shutdown_requested: bool,
+}
 
 /// Names (lowercase) and IPs refused at the door, kept in `bans.txt` (`name` or `ip:<addr>` lines).
 #[derive(Clone, Debug, Default)]
@@ -119,25 +186,31 @@ impl Bans {
         self.names.contains(&name.to_lowercase()) || (!ip.is_loopback() && self.ips.contains(&ip))
     }
 
-    fn add(&mut self, name: &str, ip: IpAddr) {
+    fn add(&mut self, name: &str, ip: Option<IpAddr>) -> std::io::Result<()> {
         self.names.insert(name.to_lowercase());
-        if !ip.is_loopback() {
+        if let Some(ip) = ip.filter(|ip| !ip.is_loopback()) {
             self.ips.insert(ip);
         }
-        self.save();
+        self.save()
     }
 
     /// Removes `name` (and the IP banned with it is kept: unban by IP by editing the file).
-    fn remove(&mut self, name: &str) -> bool {
+    fn remove(&mut self, name: &str) -> std::io::Result<bool> {
         let gone = self.names.remove(&name.to_lowercase());
         if gone {
-            self.save();
+            self.save()?;
         }
-        gone
+        Ok(gone)
     }
 
-    fn save(&self) {
-        let Some(f) = &self.file else { return };
+    /// Every entry as written in the file.
+    pub fn entries(&self) -> Vec<String> {
+        self.names.iter().cloned().chain(self.ips.iter().map(|ip| format!("ip:{ip}"))).collect()
+    }
+
+    /// Writes the file (crash-safe).
+    pub fn save(&self) -> std::io::Result<()> {
+        let Some(f) = &self.file else { return Ok(()) };
         let mut text = String::from("; Vice Link bans: one player name or ip:<address> per line\n");
         for n in &self.names {
             text.push_str(n);
@@ -146,7 +219,7 @@ impl Bans {
         for ip in &self.ips {
             text.push_str(&format!("ip:{ip}\n"));
         }
-        let _ = std::fs::write(f, text);
+        crate::fsutil::write_atomic(f, text.as_bytes())
     }
 }
 
@@ -198,6 +271,9 @@ impl Server {
     }
 
     pub(super) fn name_of(&self, id: u16) -> String {
+        if id == CONSOLE_ID {
+            return "Server".to_owned();
+        }
         self.clients.iter().find(|c| c.id == id).map_or_else(|| format!("Player {id}"), |c| c.name.clone())
     }
 
@@ -246,6 +322,10 @@ impl Server {
     }
 
     pub(super) fn tell(&mut self, id: u16, text: &str, now: Instant) -> Vec<Datagram> {
+        if id == CONSOLE_ID {
+            self.ops.console_out.push(text.to_owned());
+            return Vec::new();
+        }
         self.send_event(id, 0, encode_info(text), now)
     }
 
@@ -260,7 +340,7 @@ impl Server {
             Some((c, r)) => (c.to_lowercase(), r.trim().to_owned()),
             None => (raw.to_lowercase(), String::new()),
         };
-        let admin = self.clients.iter().any(|c| c.id == sender && c.is_admin);
+        let admin = sender == CONSOLE_ID || self.clients.iter().any(|c| c.id == sender && c.is_admin);
         let me = self.name_of(sender);
         if let Some(out) = self.econ_command(sender, &cmd, &rest, admin, now) {
             return out;
@@ -462,8 +542,11 @@ impl Server {
                     (false, true) => "Kicked by an admin".to_owned(),
                     (false, false) => format!("Kicked: {reason}"),
                 };
-                if ban && let Some(ip) = self.clients.iter().find(|c| c.id == target).map(|c| c.addr.ip()) {
-                    self.bans.add(&name, ip);
+                if ban {
+                    let ip = self.clients.iter().find(|c| c.id == target).map(|c| c.addr.ip());
+                    if let Err(e) = self.bans.add(&name, ip) {
+                        self.cfg.logger.error(format!("[admin] cannot save bans: {e}"));
+                    }
                 }
                 self.cfg.logger.info(format!("[admin] {me} {} {name} (id={target}){}", if ban { "banned" } else { "kicked" }, if reason.is_empty() { String::new() } else { format!(": {reason}") }));
                 out.extend(self.kick(target, Some(&note), now));
@@ -475,7 +558,14 @@ impl Server {
             }
             "/unban" if admin => {
                 let (who, _) = split_target(&rest);
-                let text = if self.bans.remove(&who) { format!("{who} can join again") } else { format!("'{who}' is not banned") };
+                let text = match self.bans.remove(&who) {
+                    Ok(true) => format!("{who} can join again"),
+                    Ok(false) => format!("'{who}' is not banned"),
+                    Err(e) => {
+                        self.cfg.logger.error(format!("[admin] cannot save bans: {e}"));
+                        format!("{who} can join again (not saved: {e})")
+                    }
+                };
                 self.cfg.logger.info(format!("[admin] {me} /unban {who}"));
                 out.extend(self.tell(sender, &text, now));
             }
@@ -489,7 +579,29 @@ impl Server {
                     out.extend(self.tell(id, &format!("[Server] {rest}"), now));
                 }
             }
-            "/kick" | "/ban" | "/unban" | "/announce" => {
+            "/update-notice" if admin => {
+                let (secs, reason) = split_target(&rest);
+                let Ok(secs) = secs.parse::<u32>() else {
+                    return self.tell(sender, "Usage: /update-notice <seconds> <reason>", now);
+                };
+                let reason = if reason.is_empty() { "Server update".to_owned() } else { reason };
+                self.cfg.logger.info(format!("[admin] {me} started an update countdown: {secs} s, {reason}"));
+                self.ops.restart = Some(RestartCountdown::new(now, secs, &reason));
+                out.extend(self.restart_tick(now));
+                out.extend(self.tell(sender, "Countdown started (/update-cancel stops it)", now));
+            }
+            "/update-cancel" if admin => {
+                if self.ops.restart.take().is_none() {
+                    return self.tell(sender, "No update countdown is running", now);
+                }
+                self.cfg.logger.info(format!("[admin] {me} cancelled the update countdown"));
+                let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
+                for id in ids {
+                    out.extend(self.tell(id, "[Server] Update cancelled", now));
+                }
+                out.extend(self.tell(sender, "Update countdown cancelled", now));
+            }
+            "/kick" | "/ban" | "/unban" | "/announce" | "/update-notice" | "/update-cancel" => {
                 out.extend(self.tell(sender, "Admins only (/login <password>)", now));
             }
             _ => {
@@ -497,6 +609,101 @@ impl Server {
             }
         }
         out
+    }
+}
+
+impl Server {
+    /// Tells everyone a restart is coming. The single place restart notices go out (a later
+    /// version may send a countdown event here instead of a chat line).
+    pub fn broadcast_restart_notice(&mut self, seconds_left: u32, reason: &str, now: Instant) -> Vec<Datagram> {
+        let text = format!("[Server] Server update in {seconds_left} s: {reason}");
+        let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
+        let mut out = Vec::new();
+        for id in ids {
+            out.extend(self.tell(id, &text, now));
+        }
+        out
+    }
+
+    /// Runs the update countdown (called from `tick`).
+    pub(super) fn restart_tick(&mut self, now: Instant) -> Vec<Datagram> {
+        let Some(mut cd) = self.ops.restart.take() else { return Vec::new() };
+        match cd.step(now) {
+            CountdownStep::Wait => {
+                self.ops.restart = Some(cd);
+                Vec::new()
+            }
+            CountdownStep::Notice(left) => {
+                let out = self.broadcast_restart_notice(left, &cd.reason, now);
+                self.ops.restart = Some(cd);
+                out
+            }
+            CountdownStep::Done => {
+                self.cfg.logger.info(format!("[admin] update countdown finished, shutting down: {}", cd.reason));
+                self.ops.shutdown_requested = true;
+                Vec::new()
+            }
+        }
+    }
+
+    /// `true` once (after an update countdown ended): the host should shut down like `stop`.
+    pub fn take_shutdown_request(&mut self) -> bool {
+        std::mem::take(&mut self.ops.shutdown_requested)
+    }
+
+    /// Runs one console line (`ban Bob cheating`) as an admin. Replies come from
+    /// [`Server::take_console_out`].
+    pub fn console_command(&mut self, line: &str, now: Instant) -> Vec<Datagram> {
+        let line = clean(line);
+        let (cmd, rest) = match line.split_once(char::is_whitespace) {
+            Some((c, r)) => (c.to_lowercase(), r.trim().to_owned()),
+            None => (line.to_lowercase(), String::new()),
+        };
+        match cmd.as_str() {
+            "bans" => {
+                let list = self.bans.entries();
+                let text = if list.is_empty() { "Nobody is banned".to_owned() } else { format!("Banned ({}): {}", list.len(), list.join(", ")) };
+                self.tell(CONSOLE_ID, &text, now)
+            }
+            "save" => {
+                self.economy.ledger.save();
+                let text = match self.bans.save() {
+                    Ok(()) => format!("Saved bans and economy ({} players)", self.economy.ledger.len()),
+                    Err(e) => {
+                        self.cfg.logger.error(format!("[admin] cannot save bans: {e}"));
+                        format!("Could not save bans: {e}")
+                    }
+                };
+                self.tell(CONSOLE_ID, &text, now)
+            }
+            "say" if !rest.is_empty() => {
+                let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
+                let mut out = Vec::new();
+                for id in ids {
+                    out.extend(self.tell(id, &format!("Server: {rest}"), now));
+                }
+                self.cfg.logger.info("[admin] Server said something in chat");
+                out.extend(self.tell(CONSOLE_ID, &format!("Said to {} players", self.clients.len()), now));
+                out
+            }
+            "ban" if !rest.is_empty() && self.find_player(&split_target(&rest).0).is_none() => {
+                // Not here: ban the name so they can't come back.
+                let (who, _) = split_target(&rest);
+                if let Err(e) = self.bans.add(&who, None) {
+                    self.cfg.logger.error(format!("[admin] cannot save bans: {e}"));
+                }
+                self.cfg.logger.info(format!("[admin] Server banned {who} (not online)"));
+                self.tell(CONSOLE_ID, &format!("{who} is not online; the name is banned"), now)
+            }
+            "money" => self.run_command(CONSOLE_ID, &format!("/inv {rest}"), now),
+            c if CONSOLE_SERVER_COMMANDS.contains(&c) => self.run_command(CONSOLE_ID, &format!("/{cmd} {rest}"), now),
+            _ => self.tell(CONSOLE_ID, &format!("Unknown command: {cmd} (type 'help')"), now),
+        }
+    }
+
+    /// Replies collected for the console since the last call.
+    pub fn take_console_out(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.ops.console_out)
     }
 }
 
@@ -539,15 +746,68 @@ mod tests {
         let mut b = Bans::load(Some(f.clone()));
         let lo: IpAddr = "127.0.0.1".parse().unwrap();
         let ext: IpAddr = "8.8.4.4".parse().unwrap();
-        b.add("Griefer", lo);
-        b.add("Other", ext);
+        b.add("Griefer", Some(lo)).unwrap();
+        b.add("Other", Some(ext)).unwrap();
         assert!(b.is_banned("griefer", "1.2.3.4".parse().unwrap()));
         assert!(!b.is_banned("Someone", lo), "loopback is never banned");
         assert!(b.is_banned("Someone", ext));
         let again = Bans::load(Some(f.clone()));
         assert_eq!(again.len(), 3);
         let mut again = again;
-        assert!(again.remove("GRIEFER"));
+        assert!(again.remove("GRIEFER").unwrap());
         assert!(!Bans::load(Some(f)).is_banned("griefer", lo));
+    }
+
+    #[test]
+    fn countdown_notices_then_done() {
+        let t0 = Instant::now();
+        let s = std::time::Duration::from_secs;
+        let mut cd = RestartCountdown::new(t0, 60, "New version");
+        assert_eq!(cd.step(t0), CountdownStep::Notice(60));
+        assert_eq!(cd.step(t0 + s(1)), CountdownStep::Wait);
+        assert_eq!(cd.step(t0 + s(30)), CountdownStep::Notice(30));
+        assert_eq!(cd.step(t0 + s(31)), CountdownStep::Wait);
+        assert_eq!(cd.step(t0 + s(50)), CountdownStep::Notice(10));
+        // A late tick skips the marks it missed.
+        assert_eq!(cd.step(t0 + s(57)), CountdownStep::Notice(3));
+        assert_eq!(cd.step(t0 + s(57) + std::time::Duration::from_millis(500)), CountdownStep::Wait);
+        assert_eq!(cd.step(t0 + s(58)), CountdownStep::Notice(2));
+        assert_eq!(cd.step(t0 + s(59)), CountdownStep::Notice(1));
+        assert_eq!(cd.step(t0 + s(60)), CountdownStep::Done);
+        let mut short = RestartCountdown::new(t0, 7, "x");
+        assert_eq!(short.step(t0), CountdownStep::Notice(7));
+        assert_eq!(short.step(t0 + s(2)), CountdownStep::Notice(5));
+    }
+
+    #[test]
+    fn console_runs_admin_commands_and_the_countdown() {
+        let t0 = Instant::now();
+        let mut srv = Server::new(crate::Config::default(), t0);
+        srv.console_command("ban Ghost", t0);
+        assert!(srv.bans.is_banned("ghost", "203.0.113.9".parse().unwrap()));
+        srv.console_command("bans", t0);
+        assert_eq!(srv.take_console_out().last().map(String::as_str), Some("Banned (1): ghost"));
+        srv.console_command("unban ghost", t0);
+        assert_eq!(srv.take_console_out(), vec!["ghost can join again".to_owned()]);
+        srv.console_command("kick Nobody", t0);
+        assert_eq!(srv.take_console_out(), vec!["No player called 'Nobody' here".to_owned()]);
+        srv.console_command("w Bob hi", t0);
+        assert_eq!(srv.take_console_out(), vec!["Unknown command: w (type 'help')".to_owned()]);
+
+        srv.console_command("update-cancel", t0);
+        assert_eq!(srv.take_console_out(), vec!["No update countdown is running".to_owned()]);
+        srv.console_command("update-notice 2 New version", t0);
+        assert!(srv.take_console_out()[0].starts_with("Countdown started"));
+        srv.console_command("update-cancel", t0);
+        assert_eq!(srv.take_console_out(), vec!["Update countdown cancelled".to_owned()]);
+        let _ = srv.tick(t0 + std::time::Duration::from_secs(3));
+        assert!(!srv.take_shutdown_request(), "cancelled");
+
+        srv.console_command("update-notice 2 New version", t0);
+        let _ = srv.tick(t0 + std::time::Duration::from_secs(1));
+        assert!(!srv.take_shutdown_request());
+        let _ = srv.tick(t0 + std::time::Duration::from_secs(2));
+        assert!(srv.take_shutdown_request());
+        assert!(!srv.take_shutdown_request(), "only once");
     }
 }

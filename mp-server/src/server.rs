@@ -26,7 +26,7 @@ mod duel;
 mod economy;
 mod npc;
 mod weapon_names;
-pub use commands::Bans;
+pub use commands::{Bans, CONSOLE_ID, CONSOLE_SERVER_COMMANDS, RestartCountdown};
 use crate::session_events::{
     RosterEntry, encode_player_joined, encode_player_left, encode_roster_events,
 };
@@ -132,6 +132,8 @@ pub struct Server {
     pub bans: Bans,
     /// `/auth` checks running on their own threads: `(player id, name at ask time, result)`.
     account_checks: commands::AccountChecks,
+    /// Console replies and the update countdown (`commands.rs`).
+    ops: commands::Ops,
     /// Open `/tp` asks: target id → (who asked, when).
     teleport_asks: HashMap<u16, (u16, Instant)>,
     /// 1v1 duels and their invites (0.7.0).
@@ -176,6 +178,7 @@ impl Server {
             economy,
             bans,
             account_checks: commands::AccountChecks::default(),
+            ops: commands::Ops::default(),
             teleport_asks: HashMap::new(),
             duels: duel::Duels::default(),
             zones: npc::Zones::default(),
@@ -1588,6 +1591,7 @@ impl Server {
         out.extend(self.econ_tick(now));
         out.extend(self.duel_tick(now));
         out.extend(self.npc_tick(now));
+        out.extend(self.restart_tick(now));
         let now_ms = self.server_time_ms_u64(now);
 
         // 1. Check client timeouts.

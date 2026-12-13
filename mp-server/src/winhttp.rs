@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Blocking HTTP(S) client on WinHTTP (system proxy settings and certificate store), shared by
 //! the mod's server browser and the dedicated server's list heartbeat and account checks
-//! (0.5.0: the Cloudflare list service is https-only). Not for the game thread.
+//! (0.5.0: the Cloudflare list service is https-only). Not for the game thread. Off Windows the
+//! same [`request`] runs the system `curl` instead.
 
 /// One request. `headers` are `(name, value)` pairs.
 pub struct Request<'a> {
@@ -228,8 +229,143 @@ pub fn request(req: &Request<'_>) -> Result<(u32, Vec<u8>), String> {
     }
 }
 
+/// Arguments for the system `curl` (off Windows). Nothing secret is here: headers and body go
+/// through stdin ([`curl_stdin`]), so they never show in the process list.
+pub fn curl_args(req: &Request<'_>) -> Vec<String> {
+    let secs = (req.timeout_ms.max(1000) as u32).div_ceil(1000).to_string();
+    let host = if req.host.contains(':') { format!("[{}]", req.host) } else { req.host.to_owned() };
+    let url = format!("{}://{host}:{}{}", if req.secure { "https" } else { "http" }, req.port, req.path);
+    [
+        "-sS", "--max-time", &secs, "--connect-timeout", &secs, "-X", req.method, "-A", req.user_agent,
+        "-K", "-", "-o", "-", "-w", "\n%{http_code}", "--url", &url,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// A quoted value in a curl config file.
+fn curl_quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The curl config fed on stdin (`-K -`): headers and the body.
+pub fn curl_stdin(req: &Request<'_>) -> Result<String, String> {
+    let mut cfg = String::new();
+    for (k, v) in req.headers {
+        if format!("{k}{v}").contains(['\r', '\n']) {
+            return Err("header contains a line break".to_owned());
+        }
+        cfg.push_str(&format!("header = {}\n", curl_quote(&format!("{k}: {v}"))));
+    }
+    if let Some(b) = req.body {
+        let text = std::str::from_utf8(b).map_err(|_| "request body is not UTF-8".to_owned())?;
+        // data-raw never reads a file, even if the body starts with '@'.
+        cfg.push_str(&format!("data-raw = {}\n", curl_quote(text)));
+    }
+    Ok(cfg)
+}
+
+/// Splits curl's stdout (`body` + `\n` + status code, from `-w`) into `(status, body)`.
+pub fn parse_curl_output(out: &[u8]) -> Result<(u32, Vec<u8>), String> {
+    let at = out.iter().rposition(|&b| b == b'\n').ok_or("curl sent no status")?;
+    let status = std::str::from_utf8(&out[at + 1..])
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|s| *s > 0)
+        .ok_or("no HTTP response")?;
+    Ok((status, out[..at].to_vec()))
+}
+
+/// Off Windows: runs the system `curl` (no TLS library is linked into the server).
 #[cfg(not(windows))]
-pub fn request(_req: &Request<'_>) -> Result<(u32, Vec<u8>), String> {
-    // shortcut: no TLS client off Windows; a Linux build needs rustls or a proxy for https.
-    Err("https needs the Windows build (WinHTTP)".to_owned())
+pub fn request(req: &Request<'_>) -> Result<(u32, Vec<u8>), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let stdin = curl_stdin(req)?;
+    let mut child = Command::new("curl")
+        .args(curl_args(req))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                "the curl program is missing: install it (e.g. apt install curl) to reach https:// list services".to_owned()
+            }
+            _ => format!("cannot run curl: {e}"),
+        })?;
+    if let Some(mut pipe) = child.stdin.take() {
+        pipe.write_all(stdin.as_bytes()).map_err(|e| format!("cannot talk to curl: {e}"))?;
+    }
+    let out = child.wait_with_output().map_err(|e| format!("curl failed: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let line = err.lines().next().unwrap_or("").trim().trim_start_matches("curl: ");
+        return Err(if line.is_empty() { format!("curl failed ({})", out.status) } else { line.to_owned() });
+    }
+    if out.stdout.len() > req.max_body + 8 {
+        return Err(format!("response exceeded {} KiB limit", req.max_body / 1024));
+    }
+    parse_curl_output(&out.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req<'a>(headers: &'a [(&'a str, &'a str)], body: Option<&'a [u8]>) -> Request<'a> {
+        Request {
+            secure: true,
+            host: "list.example.workers.dev",
+            port: 443,
+            method: "DELETE",
+            path: "/v1/heartbeat/ab",
+            headers,
+            body,
+            user_agent: "vicelink-mp-server/1.0",
+            timeout_ms: 5000,
+            max_body: 16 * 1024,
+        }
+    }
+
+    #[test]
+    fn curl_args_hold_no_secret() {
+        let headers = [("X-Server-Secret", "s3cr3t")];
+        let r = req(&headers, Some(br#"{"secret":"s3cr3t","name":"a\"b"}"#));
+        let args = curl_args(&r);
+        assert!(args.iter().all(|a| !a.contains("s3cr3t")), "{args:?}");
+        assert_eq!(args.last().unwrap(), "https://list.example.workers.dev:443/v1/heartbeat/ab");
+        assert!(args.windows(2).any(|w| w == ["--max-time", "5"]));
+        assert!(args.windows(2).any(|w| w == ["-K", "-"]));
+        assert!(args.windows(2).any(|w| w == ["-X", "DELETE"]));
+        let stdin = curl_stdin(&r).unwrap();
+        assert_eq!(
+            stdin,
+            "header = \"X-Server-Secret: s3cr3t\"\ndata-raw = \"{\\\"secret\\\":\\\"s3cr3t\\\",\\\"name\\\":\\\"a\\\\\\\"b\\\"}\"\n"
+        );
+        assert!(curl_stdin(&req(&[("X", "a\r\nY: b")], None)).is_err());
+        let v6 = Request { host: "::1", secure: false, port: 8080, ..req(&[], None) };
+        assert_eq!(curl_args(&v6).last().unwrap(), "http://[::1]:8080/v1/heartbeat/ab");
+    }
+
+    #[test]
+    fn curl_output_parsing() {
+        assert_eq!(parse_curl_output(b"{\"ok\":1}\n201").unwrap(), (201, b"{\"ok\":1}".to_vec()));
+        assert_eq!(parse_curl_output(b"\n204").unwrap(), (204, Vec::new()));
+        assert_eq!(parse_curl_output(b"line1\nline2\n200").unwrap().1, b"line1\nline2".to_vec());
+        assert!(parse_curl_output(b"\n000").is_err());
+        assert!(parse_curl_output(b"").is_err());
+    }
 }

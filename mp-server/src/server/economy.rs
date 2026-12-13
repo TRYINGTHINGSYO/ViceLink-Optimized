@@ -85,7 +85,7 @@ impl Ledger {
         }
     }
 
-    fn save(&self) {
+    pub fn save(&self) {
         let Some(f) = &self.file else { return };
         let mut text = String::from("; Vice Link money and weapons per player: key, cash, bank, weapon=attachments;...\n");
         for (k, a) in &self.accounts {
