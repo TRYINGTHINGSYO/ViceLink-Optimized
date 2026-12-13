@@ -80,7 +80,7 @@ impl TrustedProxy {
     /// - empty / `none` / `false` / `0` -> [`TrustedProxy::None`]
     /// - `loopback` -> [`TrustedProxy::Loopback`]
     /// - `any` / `true` / `1` -> [`TrustedProxy::Any`]
-    /// - comma-separated IPs or CIDRs, e.g. `127.0.0.1,::1,172.16.0.0/12`
+    /// - comma-separated IPs or CIDRs, e.g. `127.0.0.1,::1,198.51.100.0/24`
     pub fn parse(raw: &str) -> Result<Self, String> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -480,15 +480,15 @@ mod tests {
         );
         assert_eq!(TrustedProxy::parse("true").unwrap(), TrustedProxy::Any);
 
-        let list = TrustedProxy::parse("127.0.0.1, ::1, 172.16.0.0/12").unwrap();
+        let list = TrustedProxy::parse("127.0.0.1, ::1, 198.51.100.0/24").unwrap();
         assert!(list.trusts("127.0.0.1".parse().unwrap()));
         assert!(list.trusts("::ffff:127.0.0.1".parse().unwrap()));
         assert!(list.trusts("::1".parse().unwrap()));
-        assert!(list.trusts("172.20.5.9".parse().unwrap()));
-        assert!(!list.trusts("192.168.1.1".parse().unwrap()));
+        assert!(list.trusts("198.51.100.9".parse().unwrap()));
+        assert!(!list.trusts("192.0.2.1".parse().unwrap()));
         assert!(!list.trusts("8.8.8.8".parse().unwrap()));
 
-        assert!(TrustedProxy::parse("10.0.0.1/33").is_err());
+        assert!(TrustedProxy::parse("192.0.2.1/33").is_err());
         assert!(TrustedProxy::parse("not-an-ip").is_err());
     }
 
@@ -510,6 +510,6 @@ mod tests {
         assert_eq!(cfg.bind_addr, "127.0.0.1:7777".parse().unwrap());
         assert_eq!(cfg.max_servers, 1500);
         assert!(cfg.trusted_proxy.trusts("127.0.0.1".parse().unwrap()));
-        assert!(!cfg.trusted_proxy.trusts("10.0.0.1".parse().unwrap()));
+        assert!(!cfg.trusted_proxy.trusts("192.0.2.1".parse().unwrap()));
     }
 }

@@ -1,3 +1,5 @@
+Set PROXY_SUBNET to your dedicated Docker network CIDR before starting Compose. Use only a subnet reserved for this proxy and service.
+
 # Deploying `vicelink-master` on a Fresh Ubuntu VPS
 
 `vicelink-master` is a tiny, stateless HTTP service that keeps the live list of public **GotTwoApples MP** servers in memory. Servers send a heartbeat every 30 seconds and disappear automatically 90 seconds after their last heartbeat (or immediately when they shut down).
@@ -144,7 +146,7 @@ docker run -d \
   --name vicelink-master \
   --restart unless-stopped \
   -p 127.0.0.1:8080:8080 \
-  -e TRUSTED_PROXY=127.0.0.1,172.16.0.0/12 \
+  -e TRUSTED_PROXY=127.0.0.1,${PROXY_SUBNET:?set PROXY_SUBNET} \
   vicelink-master
 
 curl -s http://127.0.0.1:8080/healthz
@@ -253,7 +255,7 @@ docker run -d \
   --name vicelink-master \
   --restart unless-stopped \
   -p 127.0.0.1:8080:8080 \
-  -e TRUSTED_PROXY=127.0.0.1,172.16.0.0/12 \
+  -e TRUSTED_PROXY=127.0.0.1,${PROXY_SUBNET:?set PROXY_SUBNET} \
   vicelink-master
 ```
 

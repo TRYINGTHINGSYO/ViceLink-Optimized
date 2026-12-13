@@ -519,11 +519,11 @@ mod tests {
 
         // Direct UDP: ip:port, host:port, bare ip, bare host, IPv6
         assert_eq!(
-            parse_join_target("192.168.1.50:27461").unwrap(),
+            parse_join_target("192.0.2.50:27461").unwrap(),
             JoinTarget::Udp {
-                host: "192.168.1.50".into(),
+                host: "192.0.2.50".into(),
                 port: 27461,
-                display: "192.168.1.50:27461".into(),
+                display: "192.0.2.50:27461".into(),
             }
         );
         assert_eq!(
@@ -535,11 +535,11 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_join_target("192.168.1.50").unwrap(),
+            parse_join_target("192.0.2.50").unwrap(),
             JoinTarget::Udp {
-                host: "192.168.1.50".into(),
+                host: "192.0.2.50".into(),
                 port: DEFAULT_PORT,
-                display: format!("192.168.1.50:{DEFAULT_PORT}"),
+                display: format!("192.0.2.50:{DEFAULT_PORT}"),
             }
         );
         assert_eq!(

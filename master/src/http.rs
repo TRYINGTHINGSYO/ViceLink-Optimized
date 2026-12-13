@@ -346,9 +346,9 @@ mod tests {
     #[test]
     fn xff_picks_rightmost_untrusted_ignoring_spoofed_left() {
         let peer: IpAddr = "127.0.0.1".parse().unwrap();
-        let proxy = TrustedProxy::parse("127.0.0.1,10.0.0.1").unwrap();
-        // Client spoofed 1.2.3.4; real client is 203.0.113.55; upstream trusted proxy is 10.0.0.1.
-        let headers = xff("1.2.3.4, 203.0.113.55, 10.0.0.1");
+        let proxy = TrustedProxy::parse("127.0.0.1,192.0.2.1").unwrap();
+        // Client spoofed 1.2.3.4; real client is 203.0.113.55; upstream trusted proxy is 192.0.2.1.
+        let headers = xff("1.2.3.4, 203.0.113.55, 192.0.2.1");
         assert_eq!(
             resolve_client_ip(peer, &headers, &proxy),
             "203.0.113.55".parse::<IpAddr>().unwrap()
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn xff_any_uses_rightmost_hop() {
-        let peer: IpAddr = "172.18.0.2".parse().unwrap();
+        let peer: IpAddr = "192.0.2.2".parse().unwrap();
         let headers = xff("1.2.3.4, 198.51.100.77");
         assert_eq!(
             resolve_client_ip(peer, &headers, &TrustedProxy::Any),

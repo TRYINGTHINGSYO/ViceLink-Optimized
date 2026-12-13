@@ -434,7 +434,7 @@ mod tests {
             parse_master_url("http://master:8080/").unwrap(),
             MasterUrl { host: "master".into(), port: 8080, secure: false }
         );
-        assert_eq!(parse_master_url("http://10.0.0.5").unwrap().port, 80);
+        assert_eq!(parse_master_url("http://192.0.2.5").unwrap().port, 80);
         assert_eq!(parse_master_url("http://[::1]:9000").unwrap().host, "::1");
         let tls = parse_master_url("https://list.example.workers.dev/").unwrap();
         assert_eq!((tls.port, tls.secure, tls.host_header()), (443, true, "list.example.workers.dev".to_owned()));

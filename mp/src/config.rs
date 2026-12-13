@@ -1104,7 +1104,7 @@ mod tests {
             show_hud = yes
             profile = 1
             empty_world = false
-            last_server = 192.168.1.50:7777
+            last_server = 192.0.2.50:7777
             master_url = https://servers.hykits.club///  ; trailing slashes trimmed
             [server]
             public = on
@@ -1119,7 +1119,7 @@ mod tests {
         assert!(!cfg.empty_world);
         assert!(cfg.public);
         assert!(!cfg.use_tunnel);
-        assert_eq!(cfg.last_server, "192.168.1.50:7777");
+        assert_eq!(cfg.last_server, "192.0.2.50:7777");
         assert_eq!(cfg.master_url, DEFAULT_MASTER_URL, "the old default moves to Vice Link's own");
         assert_eq!(sanitize_master_url("https://vicelink.vicelink-cloud.workers.dev/"), DEFAULT_MASTER_URL, "the first Worker address moves too");
         assert_eq!(sanitize_master_url("https://my.own.list"), "https://my.own.list", "a custom address is kept");

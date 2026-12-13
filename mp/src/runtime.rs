@@ -221,7 +221,7 @@ fn init_main() {
     }
     crate::logger::install_panic_hook(logger.clone());
     logger.important(format!(
-        "Vice Link {MP_VERSION} (proto v{PROTO_VERSION}) starting [modified: Optimized Sync Build 2]"
+        "Vice Link {MP_VERSION} (proto v{PROTO_VERSION}) starting [modified: Optimized Sync Build 2 / 0.14.0-opt.1]\nBased on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/GotTwoApples"
     ));
     logger.info(format!("DLL path: {}", paths.display_load_path()));
     logger.info(format!("Data dir: {}", paths.data_dir.display()));

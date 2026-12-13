@@ -30,7 +30,7 @@ COPY --from=builder /build/target/release/vicelink-master /usr/local/bin/vicelin
 USER vicelink
 
 # Inside a container, bind 0.0.0.0:8080 and publish only to 127.0.0.1 on the host:
-#   docker run -p 127.0.0.1:8080:8080 -e TRUSTED_PROXY=172.16.0.0/12,127.0.0.1 vicelink-master
+#   docker run -p 127.0.0.1:8080:8080 -e TRUSTED_PROXY=${PROXY_SUBNET:?set PROXY_SUBNET},127.0.0.1 vicelink-master
 ENV BIND_ADDR=0.0.0.0:8080
 ENV RUST_LOG=vicelink_master=info,vicelink_master=info
 

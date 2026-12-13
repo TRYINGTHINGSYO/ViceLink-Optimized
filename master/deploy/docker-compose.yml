@@ -19,7 +19,7 @@ services:
     environment:
       BIND_ADDR: 0.0.0.0:8080
       # Only Caddy (on the fixed subnet below) may set X-Forwarded-For.
-      TRUSTED_PROXY: 172.30.70.0/24
+      TRUSTED_PROXY: "${PROXY_SUBNET:?set PROXY_SUBNET}"
       RUST_LOG: vicelink_master=info,vicelink_master=info
     expose:
       - "8080"
@@ -51,7 +51,7 @@ networks:
   list:
     ipam:
       config:
-        - subnet: 172.30.70.0/24
+        - subnet: "${PROXY_SUBNET:?set PROXY_SUBNET}"
 
 volumes:
   caddy_data:
