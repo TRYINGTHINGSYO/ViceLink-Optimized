@@ -297,10 +297,30 @@ pub fn copy_in_seat(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: u64, s
     copy_seat_check(gt, ctx, ped, veh, seat) == Some(true)
 }
 
+/// Whether the game has `ped` in any seat of `veh`.
+pub fn copy_in_any_seat(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: u64) -> bool {
+    let seats = read_vehicle_seats(gt, ctx.base, ctx.rvas, ctx.veh_slab, ctx.ped_slab, veh);
+    seats.max_seats > 0 && seats.seat_of_ped(ped).is_some()
+}
+
 /// Like [`copy_in_seat`], but `None` when the seats could not be read (then nothing is known).
 pub fn copy_seat_check(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: u64, seat: u8) -> Option<bool> {
     let seats = read_vehicle_seats(gt, ctx.base, ctx.rvas, ctx.veh_slab, ctx.ped_slab, veh);
     (seats.max_seats > 0).then(|| seats.seat_of_ped(ped) == Some(seat))
+}
+
+/// `TASK_LEAVE_ANY_VEHICLE` handler (hash `0xC090DDB8AFB2AB20`, `(ped, delay, flags)`, read from
+/// the exe, beta.10).
+const RVA_TASK_LEAVE_ANY_VEHICLE: u64 = 0x044C_7440;
+/// A copy still in its seat after this long is taken out without the animation.
+pub const EXIT_TASK_MAX: Duration = Duration::from_millis(2500);
+
+/// Starts the game's own get-out animation on the copy (beta.9 copies popped out of the car).
+pub fn task_leave_vehicle(gt: &GameThread, ctx: &PedContext<'_>, ped: u64) -> bool {
+    use vicelink_game::natives::{self, Arg};
+    let Some(h) = get_script_handle(gt, ctx.base, ctx.rvas, ped) else { return false };
+    let f = ctx.rvas.get("native.task_leave_any_vehicle").unwrap_or(RVA_TASK_LEAVE_ANY_VEHICLE);
+    natives::call(gt, ctx.base, f, &[Arg::Handle(h), Arg::I32(0), Arg::I32(0)]).is_some()
 }
 
 /// A seated copy is checked this often; one the game no longer has in its seat is seated again.

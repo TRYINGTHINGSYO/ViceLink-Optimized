@@ -122,6 +122,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Chat commands, admins, Light World | 🧪 In testing (beta.6) |
 | Proximity voice chat | 🧪 In testing (beta.6) |
 | Teleport in a vehicle, 1v1 duels and their settings, stereo voice, stats, new name and look | 🧪 In testing (beta.7, built and unit-tested, not yet played) |
+| Weapons and shots on copies, fist fights, getting out of cars, hair and face | 🧪 Rebuilt from test logs in beta.10, not yet played |
 | Shared NPCs and zones (`shared_npcs`, off by default) | 🧪 Played once: needs safer limits (beta.9), off while tested |
 | Accounts and server list on Cloudflare | 🧪 Server list live; Fluxer sign-in waits for the app setup |
 
@@ -130,6 +131,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 - Duels need an MP character. Jason and Lucia respawn at the hospital, which would end a duel.
 - With the **Duel Set** option, its weapons stay in your inventory after the duel: this game build has no proven call that removes one weapon, and a wrong guess could take your own weapons too. That's why your own weapons are the default.
 - The invite chime is made by the mod (no game UI sound could be confirmed for this build).
+- A copy shooting from a car fires but does not lean out of the window.
 - Weapon icons need `icons.rgba`, built from your own game files. It isn't shipped, so without it weapons show as text.
 
 ---

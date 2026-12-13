@@ -295,6 +295,10 @@ struct RemotePlayer {
     last_seat_try: Option<Instant>,
     /// Car-entry animation in progress: `(vehicle copy, started)`.
     enter_task: Option<(u64, Instant)>,
+    /// When the copy started getting out of its car with the game's animation (beta.10).
+    exit_task: Option<Instant>,
+    /// The car the copy was last seated in, checked once on foot so it is never left inside.
+    last_car: u64,
     last_seat_target: Option<(u64, u8)>,
     /// Updates/gaps/error/teleports for the `[smooth]` log line.
     smooth: smooth::SmoothStats,
@@ -341,6 +345,8 @@ impl RemotePlayer {
             hidden_for_vehicle: false,
             last_seat_try: None,
             enter_task: None,
+            exit_task: None,
+            last_car: 0,
             last_seat_target: None,
             smooth: smooth::SmoothStats::default(),
             last_seat_decision: None,
@@ -388,6 +394,14 @@ pub struct PlayerSyncModule {
 
     // Local player reading & send cadence
     local_reader: LocalPlayerReader,
+    /// Our own ped (for "who damaged this copy" checks).
+    local_entity: u64,
+    /// Real shots fired by the local player, for the wire `shots` counter (beta.10).
+    local_shots: crate::sync::players::track::LocalShotCounter,
+    /// Weapons we carry, last sent as `Loadout`, and when we last looked / sent (beta.10).
+    loadout: LocalLoadout,
+    /// What each remote player carries, given to their copy one weapon per tick.
+    remote_loadouts: HashMap<u16, RemoteLoadout>,
     local_model_hash: u64,
     local_pos: [f32; 3],
     send_cadence: SendCadence,
@@ -449,6 +463,10 @@ impl PlayerSyncModule {
             last_tick_now: None,
             frame: 0,
             local_reader: LocalPlayerReader::new(),
+            local_entity: 0,
+            local_shots: Default::default(),
+            loadout: LocalLoadout::default(),
+            remote_loadouts: HashMap::new(),
             local_model_hash: 0,
             local_pos: [0.0; 3],
             send_cadence: SendCadence::new(DEFAULT_PLAYER_TICK_HZ),
@@ -818,6 +836,8 @@ impl SyncModule for PlayerSyncModule {
         crate::sync::combat::forget_remote_health(None);
         crate::friends::clear_player_ids();
         self.friend_id_sent = false;
+        self.loadout = LocalLoadout::default();
+        self.remote_loadouts.clear();
         self.session_epoch = now;
         self.last_tick_now = Some(now);
         self.frame = 0;
@@ -871,6 +891,8 @@ impl SyncModule for PlayerSyncModule {
         crate::sync::combat::forget_remote_health(None);
         crate::friends::clear_player_ids();
         self.friend_id_sent = false;
+        self.loadout = LocalLoadout::default();
+        self.remote_loadouts.clear();
         if !self.session_active && self.remotes.is_empty() && self.pending_despawns.is_empty() {
             with_world(|w| {
                 w.player_copies.clear();
@@ -943,6 +965,8 @@ impl SyncModule for PlayerSyncModule {
         }
         match change {
             RosterChange::Joined { player_id, name } => {
+                // A newcomer needs our loadout too.
+                self.loadout.sent_at = None;
                 if *player_id != 0 {
                     self.roster_names.insert(*player_id, name.clone());
                     if let Some(remote) = self.remotes.get_mut(player_id)
@@ -1000,6 +1024,14 @@ impl SyncModule for PlayerSyncModule {
                     }
                     EventPayload::Health { hp, max } => {
                         crate::sync::combat::set_remote_health(ev.sender_id, hp, max);
+                        return;
+                    }
+                    EventPayload::Loadout { ref weapons } => {
+                        let l = self.remote_loadouts.entry(ev.sender_id).or_default();
+                        if l.weapons != *weapons {
+                            l.weapons = weapons.clone();
+                            l.given.retain(|w| weapons.contains(w));
+                        }
                         return;
                     }
                     EventPayload::PlayerHit { victim_id, damage, weapon_hash } => {
@@ -1204,9 +1236,33 @@ impl SyncModule for PlayerSyncModule {
             let ped_ctx = PedContext::new(ctx.title_base, ctx.rvas, ped_slab, veh_slab);
             if let Some(mut local) = self.local_reader.read(gt, &ped_ctx) {
                 self.local_pos = local.pos;
+                self.local_entity = local.entity;
+                // The body's own "no weapon" item (0xeba4bbde on MP bodies) is not a weapon to copy.
+                if local.weapon_hash != 0
+                    && let Some(h) = vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, local.entity)
+                    && vicelink_game::natives::call(
+                        gt,
+                        ctx.title_base,
+                        ctx.rvas.get("native.get_default_unarmed_weapon_hash").unwrap_or(vicelink_game::natives::rva::GET_DEFAULT_UNARMED_WEAPON_HASH),
+                        &[vicelink_game::natives::Arg::Handle(h)],
+                    )
+                    .map(vicelink_game::natives::ret_u32)
+                        == Some(local.weapon_hash)
+                {
+                    local.weapon_hash = 0;
+                }
                 let attack = crate::input::attack_input_down();
                 mark_local_shooting(&mut local, attack);
                 self.combat.local_attack = attack;
+                // Real aim point from the game camera while aiming or shooting (was never sent, so
+                // copies aimed and fired along their heading; in a car, straight ahead).
+                if local.flags & (ped_flag::AIMING | ped_flag::SHOOTING) != 0
+                    && local.weapon_hash != 0
+                    && let Some(cam) = vicelink_game::camera::read_camera_frame(ctx.title_base, ctx.rvas)
+                {
+                    let peers: Vec<(u16, [f32; 3])> = with_world(|w| w.player_positions.iter().map(|(&id, p)| (id, p.pos)).collect());
+                    local.aim_target = Some(crate::sync::markers::aim_point(cam.pos, cam.forward, &peers));
+                }
                 if local.model_hash != 0 {
                     if self.local_model_hash != 0 && local.model_hash != self.local_model_hash {
                         self.local_looks.trigger_immediate_poll(ctx.now);
@@ -1247,8 +1303,16 @@ impl SyncModule for PlayerSyncModule {
                     self.friend_id_sent = id == 0 || ctx.outbound.send_reliable_event(EventPayload::FriendId { id });
                 }
                 tick_local_combat(&mut self.combat, &self.roster_names, log, gt, &ped_ctx, &local, ctx);
+                if let Some(weapons) = self.loadout.poll(gt, &ped_ctx, local.entity, ctx.now) {
+                    log_line(log, format!("[weapons] carrying {} weapons: {}", weapons.len(), weapons.iter().map(|&w| crate::weapons::display_name(w)).collect::<Vec<_>>().join(", ")));
+                    if ctx.outbound.send_reliable_event(EventPayload::Loadout { weapons }) {
+                        self.loadout.sent_at = Some(ctx.now);
+                    }
+                }
                 let world_local_veh = with_world(|w| w.local_vehicle);
-                let out_state = build_outbound_player_state(&local, world_local_veh);
+                let mut out_state = build_outbound_player_state(&local, world_local_veh);
+                let clip = vicelink_game::ped::read_ped_clip_ammo(gt, &ped_ctx, local.entity_id);
+                out_state.shots = self.local_shots.step(&out_state, clip, local_now_ms);
                 let desc = describe_player_state(&out_state);
                 if self.last_logged_local_state.as_deref() != Some(desc.as_str()) {
                     log_line(log, format!("[local] {desc} health={:.0}/{:.0}", local.health, local.max_health));
@@ -1270,7 +1334,8 @@ impl SyncModule for PlayerSyncModule {
                 }
 
                 // 2b. Poll local MetaPed looks (~500 ms, debounced) and send on join / change / newcomer.
-                if (self.negotiated_caps & caps::PED_LOOKS) != 0 && !ctx.budget.overrun() {
+                // Not between bodies either: the story character's clothes are not ours.
+                if (self.negotiated_caps & caps::PED_LOOKS) != 0 && !ctx.budget.overrun() && !stepping {
                     if let Some(resend) = self.local_looks.take_newcomer_resend(ctx.now) {
                         if ctx
                             .outbound
@@ -1524,6 +1589,7 @@ impl SyncModule for PlayerSyncModule {
                         pose_sync_enabled,
                         vehicle_blocked,
                         remote_is_dead,
+                        armed: sampled.state.weapon_hash != 0,
                         has_valid_pose,
                         pose_age_ms: remote.pose.track.age_ms(ctx.now),
                         dt_ms: ctx.dt_secs * 1000.0,
@@ -1570,11 +1636,14 @@ impl SyncModule for PlayerSyncModule {
                         sampled.state.weapon_hash,
                         ctx.now,
                     );
+                    if let Some(l) = self.remote_loadouts.get_mut(&player_id) {
+                        l.give_next(log, gt, &ped_ctx, (player_id, name), (copy_ped, copy_ent_id));
+                    }
                 }
                 if pvp {
                     let near = dist_3d(self.local_pos, sampled.state.pos)
                         <= crate::sync::combat::MELEE_RANGE_M;
-                    tick_copy_combat(&mut self.combat, log, gt, &ped_ctx, player_id, copy_ped, near, ctx);
+                    tick_copy_combat(&mut self.combat, log, gt, &ped_ctx, player_id, (copy_ped, self.local_entity), near, ctx);
                 }
             }
 
@@ -2115,8 +2184,28 @@ impl SyncModule for PlayerSyncModule {
                 }
                 match seat_decision {
                     SeatDecision::OnFoot => {
-                        if remote.enter_task.take().is_some() {
-                            // Remote got out before the copy got in: hand back to walking.
+                        remote.exit_task = None;
+                        let last_car = std::mem::take(&mut remote.last_car);
+                        if last_car != 0
+                            && remote.enter_task.is_none()
+                            && is_vehicle_live(veh_slab, last_car)
+                            && seat::copy_in_any_seat(gt, &ped_ctx, copy.entity, last_car)
+                        {
+                            // Our books lost the seat but the game still has the copy inside.
+                            let animated = seat::task_leave_vehicle(gt, &ped_ctx, copy.entity);
+                            if !animated {
+                                detach_ped_from_vehicle(gt, &ped_ctx, copy.entity);
+                            }
+                            seat_log = Some(format!("[seat] '{}' (#{player_id}): copy was still in the car, {}", remote.name, if animated { "getting it out" } else { "taken out" }));
+                        }
+                        if let Some((veh, _)) = remote.enter_task.take() {
+                            // Remote got out before the copy got in: stop the entry (beta.9 left it
+                            // running, so the copy kept climbing in while walking away) and take
+                            // it out again if the game already seated it.
+                            seat::stop_copy_tasks(gt, &ped_ctx, copy.entity);
+                            if seat::copy_in_any_seat(gt, &ped_ctx, copy.entity, veh) {
+                                detach_ped_from_vehicle(gt, &ped_ctx, copy.entity);
+                            }
                             copy.walk_hold = WalkHold::Normal;
                             copy.walker.reset_handback();
                             seat_log = Some(format!("[seat] '{}' (#{player_id}): car entry cancelled, remote is on foot", remote.name));
@@ -2135,6 +2224,31 @@ impl SyncModule for PlayerSyncModule {
                         }
                     }
                     SeatDecision::DetachToOnFoot { unhide } => {
+                        let remote_fell = sampled.state.has_flag(pflag::RAGDOLL);
+                        let seat_now = copy.active_seat.and_then(|s| seat::copy_seat_check(gt, &ped_ctx, copy.entity, copy.active_vehicle_ptr, s));
+                        let exiting = match remote.exit_task {
+                            None if !unhide && !remote_fell && seat_now == Some(true) && seat::task_leave_vehicle(gt, &ped_ctx, copy.entity) => {
+                                remote.exit_task = Some(ctx.now);
+                                seat_log = Some(format!("[seat] '{}' (#{player_id}): copy gets out with the animation", remote.name));
+                                true
+                            }
+                            Some(t) => {
+                                let age = ctx.now.saturating_duration_since(t);
+                                let done = seat_now != Some(true) || age >= seat::EXIT_TASK_MAX || remote_fell;
+                                if done {
+                                    remote.exit_task = None;
+                                    if let Some(log) = ctx.logger.or(self.logger.as_ref()) {
+                                        log.info(format!("[seat] '{}' (#{player_id}): {} after {:.1} s", remote.name, if seat_now == Some(true) { "still seated, taking the copy out" } else { "got out with the animation" }, age.as_secs_f32()));
+                                    }
+                                }
+                                !done
+                            }
+                            None => false,
+                        };
+                        if exiting {
+                            copy.walk_hold = WalkHold::InVehicle;
+                            copy.walker.forget();
+                        } else {
                         let old_veh = if remote.exclusive_driver_veh != 0 {
                             std::mem::take(&mut remote.exclusive_driver_veh)
                         } else if copy.active_seat == Some(0) {
@@ -2169,6 +2283,7 @@ impl SyncModule for PlayerSyncModule {
                             remote.name,
                             old_veh != 0,
                         ));
+                        }
                     }
                     SeatDecision::UnhideToOnFoot => {
                         if remote.exclusive_driver_veh != 0 {
@@ -2221,7 +2336,20 @@ impl SyncModule for PlayerSyncModule {
                             let d = ((here[0] - car[0]).powi(2) + (here[1] - car[1]).powi(2) + (here[2] - car[2]).powi(2)).sqrt();
                             Some(d).filter(|d| *d <= seat::ENTER_TASK_MAX_DIST_M)
                         };
+                        // Seat change inside the same car (beta.9: the copy ran the "get in" task from
+                        // inside for 6 s). Take it out of its old seat first, then warp.
+                        let moving_seats = task_age.is_none()
+                            && seat::copy_in_any_seat(gt, &ped_ctx, copy.entity, veh_entity)
+                            && !seat::copy_in_seat(gt, &ped_ctx, copy.entity, veh_entity, seat);
+                        if moving_seats {
+                            seat::stop_copy_tasks(gt, &ped_ctx, copy.entity);
+                            detach_ped_from_vehicle(gt, &ped_ctx, copy.entity);
+                            if let Some(log) = ctx.logger.or(self.logger.as_ref()) {
+                                log.info(format!("[seat] '{}' (#{player_id}): moves to seat {seat} in the same car", remote.name));
+                            }
+                        }
                         let start_task = task_age.is_none()
+                            && !moving_seats
                             && seat::enter_anim_enabled()
                             && copy.active_vehicle_ptr == 0
                             && !unhide_first
@@ -2304,6 +2432,7 @@ impl SyncModule for PlayerSyncModule {
                             }
                             copy.active_vehicle_ptr = veh_entity;
                             copy.active_seat = Some(seat);
+                            remote.last_car = veh_entity;
                             remote.seated_net_id =
                                 (target.vehicle_net_id != 0).then_some(target.vehicle_net_id);
                             remote.seat_exit_since = None;
@@ -2604,6 +2733,7 @@ impl SyncModule for PlayerSyncModule {
                     pose_sync_enabled: pose_sync_enabled && !looks_busy,
                     vehicle_blocked,
                     remote_is_dead,
+                    armed: sampled.state.weapon_hash != 0,
                     has_valid_pose,
                     pose_age_ms: remote.pose.track.age_ms(ctx.now),
                     dt_ms: ctx.dt_secs * 1000.0,
@@ -2720,7 +2850,12 @@ impl SyncModule for PlayerSyncModule {
                     enable_unverified_natives: false,
                     ..DiscreteApplyOptions::default()
                 };
-                let disc_out = apply_discrete_state(gt, &ped_ctx, copy, &prev, &target, disc_opts);
+                // While the copy plays its get-out animation, on-foot tasks would cancel it.
+                let disc_out = if remote.exit_task.is_some() {
+                    Default::default()
+                } else {
+                    apply_discrete_state(gt, &ped_ctx, copy, &prev, &target, disc_opts)
+                };
                 if disc_out.bullets_fired > 0 {
                     self.combat.counters.bullets_mirrored += u32::from(disc_out.bullets_fired);
                 }
@@ -2758,7 +2893,7 @@ impl SyncModule for PlayerSyncModule {
                 //   copy's underlying task animation stays alive underneath).
                 // - `BlendingOut` / `TaskOnly`: unfreeze physics & hand straight back to
                 //   `apply_copy_movement` so the copy walks/runs smoothly as bones blend out.
-                if seat_decision.run_on_foot_movement() && !remote_is_dead {
+                if seat_decision.run_on_foot_movement() && !remote_is_dead && remote.exit_task.is_none() {
                     if use_kinematic_root {
                         if !remote.pose.ragdoll_disabled
                             && set_ped_can_ragdoll(gt, &ped_ctx, copy.entity, false)
@@ -3222,6 +3357,12 @@ fn tick_local_combat(
         if set_ped_health(gt, ped_ctx, local.entity, hp) {
             log_line(log, format!("[combat] took {damage:.0} damage: health {:.0} -> {hp:.0}", local.health));
         }
+        if let Some(w) = combat.last_hit_weapon()
+            && combat.knocks_down(damage, w, hp)
+        {
+            vicelink_game::ped::knock_down_ped(gt, ped_ctx, local.entity);
+            log_line(log, format!("[combat] knocked down by a {} hit", crate::weapons::display_name(w)));
+        }
     }
     let name = |id: u16| names.get(&id).cloned().unwrap_or_else(|| format!("Player {id}"));
     let died = combat.on_local_state(dead, ctx.now, name);
@@ -3314,7 +3455,7 @@ fn tick_copy_combat(
     gt: &GameThread,
     ped_ctx: &PedContext<'_>,
     player_id: u16,
-    ped: u64,
+    (ped, local_ped): (u64, u64),
     within_melee_range: bool,
     ctx: &mut TickCtx<'_>,
 ) {
@@ -3326,7 +3467,24 @@ fn tick_copy_combat(
     let _ = set_ped_can_ragdoll(gt, ped_ctx, ped, false);
     let Some((cur, max)) = read_ped_health(ctx.title_base, ctx.rvas, ped) else { return };
     let prev = combat.last_copy_health(player_id);
-    let sample = combat.copy_health_sample(player_id, cur, ctx.now, true, within_melee_range);
+    // Did the game record our ped as the one that hurt the copy? Cleared after each read.
+    let damaged_by_us = {
+        use vicelink_game::natives::{self, Arg, rva};
+        let h = |p| vicelink_game::entity::get_script_handle(gt, ctx.title_base, ctx.rvas, p);
+        match (h(ped), (local_ped != 0).then(|| h(local_ped)).flatten()) {
+            (Some(copy_h), Some(me)) => {
+                let key = |k: &str, f: u64| ctx.rvas.get(k).unwrap_or(f);
+                let hit = natives::call(gt, ctx.title_base, key("native.has_entity_been_damaged_by_entity", rva::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY), &[Arg::Handle(copy_h), Arg::Handle(me), Arg::Bool(true), Arg::Bool(false)])
+                    .is_some_and(natives::ret_bool);
+                if hit {
+                    let _ = natives::call(gt, ctx.title_base, key("native.clear_entity_last_damage_entity", rva::CLEAR_ENTITY_LAST_DAMAGE_ENTITY), &[Arg::Handle(copy_h)]);
+                }
+                hit
+            }
+            _ => false,
+        }
+    };
+    let sample = combat.copy_health_sample(player_id, cur, ctx.now, true, within_melee_range, damaged_by_us);
     if sample.is_none()
         && let Some(prev) = prev
         && prev - cur.max(0.0) >= 1.0
@@ -3387,6 +3545,67 @@ fn tick_copy_armour(
     );
 }
 
+/// How often our own carried weapons are checked (about 200 game calls each time).
+const LOADOUT_POLL: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct LocalLoadout {
+    sent: Vec<u32>,
+    polled_at: Option<Instant>,
+    sent_at: Option<Instant>,
+}
+
+impl LocalLoadout {
+    /// The carried weapons when they changed since the last send (or a newcomer needs them).
+    fn poll(&mut self, gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64, now: Instant) -> Option<Vec<u32>> {
+        use vicelink_game::natives::{self, Arg, rva};
+        if self.polled_at.is_some_and(|t| now.saturating_duration_since(t) < LOADOUT_POLL) {
+            return None;
+        }
+        self.polled_at = Some(now);
+        let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped)?;
+        let has = ped_ctx.rvas.get("native.has_ped_got_weapon").unwrap_or(rva::HAS_PED_GOT_WEAPON);
+        let mut now_carried: Vec<u32> = crate::weapons::carriable_hashes()
+            .filter(|&w| {
+                natives::call(gt, ped_ctx.base, has, &[Arg::Handle(h), Arg::U32(w), Arg::I32(0), Arg::Bool(false)])
+                    .is_some_and(natives::ret_bool)
+            })
+            .collect();
+        now_carried.truncate(vicelink_mp_proto::MAX_LOADOUT_WEAPONS);
+        if now_carried == self.sent && self.sent_at.is_some() {
+            return None;
+        }
+        self.sent = now_carried.clone();
+        Some(now_carried)
+    }
+}
+
+/// A remote player's carried weapons and which of them their current copy was given.
+#[derive(Default)]
+struct RemoteLoadout {
+    weapons: Vec<u32>,
+    given_to: u64,
+    given: Vec<u32>,
+}
+
+impl RemoteLoadout {
+    /// Gives the copy the next carried weapon it lacks (one per tick keeps the frame cheap).
+    fn give_next(&mut self, log: Option<&LogHandle>, gt: &GameThread, ped_ctx: &PedContext<'_>, (player_id, name): (u16, &str), (ped, ent_id): (u64, u32)) {
+        if self.given_to != ped {
+            self.given_to = ped;
+            self.given.clear();
+        }
+        let Some(&w) = self.weapons.iter().find(|w| !self.given.contains(w)) else {
+            return;
+        };
+        self.given.push(w);
+        let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, ped, ent_id, w);
+        if r == vicelink_game::ped::ArmResult::Failed || self.given.len() == self.weapons.len() {
+            log_line(log, format!("[weapons] copy of '{name}' (#{player_id}) carries {}/{} weapons{}", self.given.len(), self.weapons.len(), if r == vicelink_game::ped::ArmResult::Failed { format!(" (could not give {})", crate::weapons::display_name(w)) } else { String::new() }));
+        }
+    }
+}
+
 /// Puts the remote player's current weapon in their copy's hand (unarmed when `want` is 0).
 #[allow(clippy::too_many_arguments)]
 fn tick_copy_weapon(
@@ -3399,8 +3618,26 @@ fn tick_copy_weapon(
     want: u32,
     now: std::time::Instant,
 ) {
-    if combat.weapon_verify_due(player_id, now) {
-        let actual = vicelink_game::ped::read_ped_weapon_hash(gt, ped_ctx, ent_id);
+    use vicelink_game::natives::{self, Arg, rva};
+    use vicelink_game::ped::{ArmResult, give_ped_weapon};
+    let verify = combat.weapon_verify_due(player_id, now);
+    let due = combat.weapon_due(player_id, ped, want, now);
+    if !verify && !due {
+        return;
+    }
+    let handle = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped);
+    let n = |key: &str, fallback: u64, args: &[Arg]| natives::call(gt, ped_ctx.base, ped_ctx.rvas.get(key).unwrap_or(fallback), args);
+    // The body's own "no weapon" hash (0xeba4bbde on MP bodies). beta.9 logs: it was read back as
+    // a wrong weapon (453 misses on the host), so empty-handed copies were re-equipped every 0.5 s,
+    // cutting punches and other animations short.
+    let fists = handle
+        .and_then(|h| n("native.get_default_unarmed_weapon_hash", rva::GET_DEFAULT_UNARMED_WEAPON_HASH, &[Arg::Handle(h)]))
+        .map(natives::ret_u32)
+        .filter(|&w| w != 0)
+        .unwrap_or_else(|| ped_ctx.rvas.get("weapon_unarmed_human").unwrap_or(0x5595_784F) as u32);
+    if verify {
+        let raw = vicelink_game::ped::read_ped_weapon_hash(gt, ped_ctx, ent_id);
+        let actual = if raw == fists { 0 } else { raw };
         if let Some(stale) = combat.weapon_verified(player_id, actual)
             && stale != u32::MAX
         {
@@ -3412,19 +3649,35 @@ fn tick_copy_weapon(
             );
         }
     }
-    if !combat.weapon_due(player_id, ped, want, now) {
+    if !due {
         return;
     }
-    use vicelink_game::ped::{ArmResult, arm_ped_with_weapon, equip_ped_weapon};
+    // beta.9 logs: the inner equip call (args 1,0,1,1,0) was often ignored on gun swaps. Put the
+    // weapon in hand through the SET_CURRENT_PED_WEAPON native with the local player's arguments.
+    let set_in_hand = |hash: u32| {
+        handle.is_some_and(|h| {
+            n(
+                "native.set_current_ped_weapon",
+                rva::SET_CURRENT_PED_WEAPON,
+                &[Arg::Handle(h), Arg::U32(hash), Arg::Bool(true), Arg::I32(0), Arg::Bool(false), Arg::Bool(false), Arg::I32(0)],
+            )
+            .is_some()
+        })
+    };
     let (ok, how) = if want == 0 {
-        let unarmed = ped_ctx.rvas.get("weapon_unarmed_human").unwrap_or(0x5595_784F) as u32;
-        (equip_ped_weapon(ped_ctx, ped, unarmed), "unarmed")
+        (set_in_hand(fists), "unarmed (native)")
     } else {
-        match arm_ped_with_weapon(gt, ped_ctx, ped, ent_id, want) {
-            ArmResult::Equipped => (true, "equipped"),
-            ArmResult::Granted { path: 1 } => (true, "given (inventory)"),
-            ArmResult::Granted { .. } => (true, "given (give_weapon_inner)"),
+        match give_ped_weapon(gt, ped_ctx, ped, ent_id, want) {
             ArmResult::Failed => (false, "failed"),
+            r => {
+                let native = set_in_hand(want);
+                let how = match r {
+                    ArmResult::Equipped => "already owned",
+                    ArmResult::Granted { path: 1 } => "given (inventory)",
+                    _ => "given (give_weapon_inner)",
+                };
+                (true, if native { how } else { "given, native equip unavailable" })
+            }
         }
     };
     if combat.weapon_result(player_id, want, ok) {
@@ -3661,6 +3914,7 @@ mod tests {
             seat: 0,
             state_id: PlayerDiscreteState::Run,
             aim_target: None,
+            shots: 0,
         }
     }
 
@@ -4517,6 +4771,7 @@ mod tests {
                 seat: 0,
                 state_id,
                 aim_target: None,
+                shots: 0,
             };
             let outcome = track.push(
                 seq,
@@ -4704,6 +4959,7 @@ mod tests {
                 seat: 0,
                 state_id,
                 aim_target: None,
+                shots: 0,
             };
             assert_eq!(
                 climb_track.push(
@@ -4877,6 +5133,7 @@ mod tests {
                     seat: 0,
                     state_id: PlayerDiscreteState::Idle,
                     aim_target: None,
+                    shots: 0,
                 };
                 let now = t0 + Duration::from_millis(u64::from(ts_ms));
                 assert!(cadence.should_send(now, &st));
@@ -4925,6 +5182,7 @@ mod tests {
                     seat: 0,
                     state_id,
                     aim_target: None,
+                    shots: 0,
                 };
                 let now = t0 + Duration::from_millis(u64::from(ts_ms));
                 if step == 0 {
@@ -5535,8 +5793,8 @@ mod tests {
         module.on_tick(&mut ctx);
         assert_eq!(module.remote_pose_mode(2), Some(PoseMode::PoseDriven));
 
-        // Wait 300 ms (> 250 ms stale timeout) with no new pose -> BlendingOut.
-        let t_stale = t_resume + Duration::from_millis(300);
+        // Wait 550 ms (> 500 ms stale timeout) with no new pose -> BlendingOut.
+        let t_stale = t_resume + Duration::from_millis(550);
         let mut budget = FrameBudget::start_frame();
         let mut ctx = TickCtx {
             game: None,

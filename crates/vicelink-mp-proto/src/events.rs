@@ -11,6 +11,8 @@ use crate::{
 
 /// Maximum UTF-8 bytes in a [`EventPayload::Chat`] message.
 pub const MAX_CHAT_BYTES: usize = 200;
+/// Most weapons in one [`EventPayload::Loadout`].
+pub const MAX_LOADOUT_WEAPONS: usize = 16;
 /// Maximum shots in a single [`EventPayload::WeaponFire`] batch.
 pub const MAX_WEAPON_FIRE_BATCH: usize = 16;
 /// Maximum worn items in a single [`EventPayload::PedLooks`] event.
@@ -437,8 +439,9 @@ mod ev_tag {
     pub const HEALTH: u8 = 17;
     pub const FRIEND_ID: u8 = 18;
     pub const ZONE_STATE: u8 = 19;
+    pub const LOADOUT: u8 = 20;
     /// Highest known tag; anything above decodes as [`super::EventPayload::Unknown`].
-    pub const LAST_KNOWN: u8 = ZONE_STATE;
+    pub const LAST_KNOWN: u8 = LOADOUT;
 }
 
 /// Largest health damage one [`EventPayload::PlayerHit`] may carry.
@@ -489,6 +492,9 @@ pub enum EventPayload {
     /// `owner_id` = the player whose ambient people the receiver sees (its own id: it owns its
     /// zone); `followers` = how many players follow the receiver's zone (0 unless it owns one).
     ZoneState { owner_id: u16, followers: u8 },
+    /// The weapons the sender carries (at most [`MAX_LOADOUT_WEAPONS`], beta.10), so copies carry
+    /// them too and holstered guns show on the body.
+    Loadout { weapons: Vec<u32> },
     /// Unrecognized future event tag preserved opaquely so older clients ignore it without
     /// breaking the reliable channel and servers can relay it unchanged.
     Unknown { tag: u8, data: Vec<u8> },
@@ -513,6 +519,7 @@ impl EventPayload {
             Self::Health { .. } => 4,
             Self::FriendId { .. } => 8,
             Self::ZoneState { .. } => 3,
+            Self::Loadout { weapons } => 1 + 4 * weapons.len(),
             Self::Unknown { data, .. } => data.len(),
         }
     }
@@ -629,6 +636,15 @@ impl EventPayload {
                 }
                 w.u8(ev_tag::ZONE_STATE).u16(*owner_id).u8(*followers);
             }
+            Self::Loadout { weapons } => {
+                if weapons.len() > MAX_LOADOUT_WEAPONS || weapons.contains(&0) {
+                    return Err(EncodeError::InvalidValue("invalid loadout event"));
+                }
+                w.u8(ev_tag::LOADOUT).u8(weapons.len() as u8);
+                for &h in weapons {
+                    w.u32(h);
+                }
+            }
             Self::Unknown { tag, data } => {
                 if *tag == 0 || *tag <= ev_tag::LAST_KNOWN {
                     return Err(EncodeError::InvalidValue("unknown event tag overlaps known tag"));
@@ -724,6 +740,21 @@ impl EventPayload {
                     return Err(DecodeError::Malformed("zone owner id cannot be 0"));
                 }
                 Self::ZoneState { owner_id, followers }
+            }
+            ev_tag::LOADOUT => {
+                let n = usize::from(r.u8()?);
+                if n > MAX_LOADOUT_WEAPONS {
+                    return Err(DecodeError::Malformed("loadout too large"));
+                }
+                let mut weapons = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let h = r.u32()?;
+                    if h == 0 {
+                        return Err(DecodeError::Malformed("zero loadout weapon"));
+                    }
+                    weapons.push(h);
+                }
+                Self::Loadout { weapons }
             }
             0 => return Err(DecodeError::Malformed("zero reliable event tag")),
             other => {

@@ -57,7 +57,22 @@ const DEFAULT_METAPED_PART_CAT_OFF: u64 = 0x54;
 // Pure appearance types, diffing, and compact encoding
 // ---------------------------------------------------------------------------
 
-/// One worn removable MetaPed item (base body parts excluded).
+/// Base-body categories that ARE sent (beta.10): hair, hair colour, head, eyes, brows, lashes,
+/// teeth and upper/lower body (JOAAT of the category names). beta.9 sent none of them, so copies
+/// kept the random hair and face of their spawn.
+pub const SENT_BASE_CATS: [u32; 9] = [
+    0x864b_03ae, // hair
+    0x83bc_550a, // haircolor
+    0x378a_d10c, // heads
+    0xea24_b45e, // eyes
+    0x7c50_ad43, // brows
+    0x83a6_64e7, // lashes
+    0x96ed_ae5c, // teeth
+    0x3817_131d, // bodyuppers
+    0x4492_5bfd, // bodylowers
+];
+
+/// One worn MetaPed item (other base body parts than [`SENT_BASE_CATS`] excluded).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WornItem {
     /// Item catalog JOAAT hash (`*(u32*)(item_def + 0x50)`).
@@ -223,6 +238,10 @@ pub fn plan_dress(want: &PedLooks, worn: &[WornItem]) -> DressPlan {
     let complete = !want_items.is_empty() && want.items.len() < MAX_LOOKS_ITEMS;
     for w in worn {
         if w.item_hash == 0 || want_items.iter().any(|&(i, _)| i == w.item_hash) {
+            continue;
+        }
+        // A head, hair, eyes... is only swapped, never taken off for nothing in its place.
+        if SENT_BASE_CATS.contains(&w.category_hash) && !want.items.iter().any(|i| i.category_hash == w.category_hash) {
             continue;
         }
         plan.extra += 1;
@@ -1040,7 +1059,7 @@ pub fn read_worn_items(gt: &GameThread, ctx: &PedContext<'_>, ped: u64) -> Optio
             // SAFETY: verified 1-arg `is_base_body_cat(u32 cat_hash) -> u8`.
             let is_base: extern "system" fn(u32) -> u8 =
                 unsafe { core::mem::transmute((ctx.base + r_base) as usize) };
-            if is_base(cat_hash) != 0 {
+            if is_base(cat_hash) != 0 && !SENT_BASE_CATS.contains(&cat_hash) {
                 base_skipped.push((cat_hash, item_hash));
                 continue;
             }
@@ -1430,6 +1449,19 @@ pub fn step_metaped_item_queue(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn base_parts_are_swapped_never_stripped() {
+        let it = |item, cat| WornItem { item_hash: item, var_hash: 0, category_hash: cat };
+        let hair = SENT_BASE_CATS[0];
+        let eyes = SENT_BASE_CATS[3];
+        let want = PedLooks { outfit_hash: 0, items: vec![it(0xA1, hair), it(0xC1, 0x55)] };
+        let worn = [it(0xA2, hair), it(0xE2, eyes), it(0xC1, 0x55)];
+        let plan = plan_dress(&want, &worn);
+        assert_eq!(plan.put_on, vec![(0xA1, 0)], "the sender's hair goes on");
+        assert_eq!(plan.take_off, vec![hair], "the copy's own hair comes off first");
+        assert!(!plan.take_off.contains(&eyes), "eyes the sender did not list stay");
+    }
+
     use super::*;
 
     #[test]

@@ -490,6 +490,21 @@ pub struct LocalPlayerReader {
     cached_ped: u64,
     cached_ent_id: u32,
     cached_handle: Option<ScriptHandle>,
+    /// Last time the game said "aiming" / "shooting" (see [`AIM_SEND_HOLD`]).
+    aim_seen: Option<std::time::Instant>,
+    shoot_seen: Option<std::time::Instant>,
+}
+
+/// The game's aim and shoot readings drop out for a frame or two between shots (beta.9 logs:
+/// Walk/Aiming flipped every ~300 ms, and copies flickered with it). Both are held this long.
+pub const AIM_SEND_HOLD: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// `true` while `seen` (updated when `now_on`) is younger than [`AIM_SEND_HOLD`].
+fn held(seen: &mut Option<std::time::Instant>, now_on: bool, now: std::time::Instant) -> bool {
+    if now_on {
+        *seen = Some(now);
+    }
+    seen.is_some_and(|t| now.saturating_duration_since(t) < AIM_SEND_HOLD)
 }
 
 impl LocalPlayerReader {
@@ -498,6 +513,8 @@ impl LocalPlayerReader {
             cached_ped: 0,
             cached_ent_id: 0,
             cached_handle: None,
+            aim_seen: None,
+            shoot_seen: None,
         }
     }
 
@@ -745,7 +762,16 @@ fn read_local_player_inner(
     }
 
     // 8f. Aiming (`PLAYER::IS_PLAYER_FREE_AIMING(0)` + `get_player_comp` lock-on bit).
-    if on_foot && is_local_player_aiming(gt, ctx, ent_id) {
+    let aiming_now = on_foot && is_local_player_aiming(gt, ctx, ent_id);
+    if let Some(c) = cache.as_deref_mut() {
+        let now = std::time::Instant::now();
+        let aim = held(&mut c.aim_seen, aiming_now, now);
+        let shoot = held(&mut c.shoot_seen, discrete.contains(DiscreteFlags::SHOOTING), now);
+        discrete.set(DiscreteFlags::AIMING, on_foot && aim);
+        if shoot {
+            discrete.set(DiscreteFlags::SHOOTING, true);
+        }
+    } else if aiming_now {
         discrete.set(DiscreteFlags::AIMING, true);
     }
 
@@ -772,6 +798,19 @@ fn read_local_player_inner(
     }
     if let Some(r_melee) = resolve_optional_rva(ctx.rvas, "ped_is_in_melee")
         && call_ped_bool(gt, ctx.base, r_melee, ped) == Some(true)
+    {
+        discrete.set(DiscreteFlags::MELEE, true);
+    }
+    // beta.9 logs: `ped_is_in_melee` is not in any table, so punches never reached the wire.
+    if !discrete.contains(DiscreteFlags::MELEE)
+        && let Some(h) = handle
+        && crate::natives::call(
+            gt,
+            ctx.base,
+            ctx.rvas.get("native.is_ped_in_melee_combat").unwrap_or(crate::natives::rva::IS_PED_IN_MELEE_COMBAT),
+            &[crate::natives::Arg::Handle(h)],
+        )
+        .is_some_and(crate::natives::ret_bool)
     {
         discrete.set(DiscreteFlags::MELEE, true);
     }
@@ -830,6 +869,7 @@ fn read_local_player_inner(
         weapon_hash,
         aim_target: None,
         emote: None,
+        shots: 0,
     })
 }
 
@@ -935,6 +975,35 @@ fn is_local_player_aiming(gt: &GameThread, ctx: &PedContext<'_>, ent_id: u32) ->
         return true;
     }
     false
+}
+
+/// Rounds left in the clip of the weapon `ent_id` holds, `None` for weapons without a clip or
+/// when the read fails. Layout from `set_ammo_in_clip` (`0x0dfa360`): `[w+0x328]` is an array of
+/// 20-byte ammo entries, `[w+0x338]` the current entry, `u16 [w+0x330]` their count, and the clip
+/// count sits at entry `+0xc`; `[w+0x11cb] & 2` marks weapons that use a clip.
+pub fn read_ped_clip_ammo(gt: &GameThread, ctx: &PedContext<'_>, ent_id: u32) -> Option<i32> {
+    let w = current_weapon_ptr(gt, ctx, ent_id)?;
+    if veh_read::<u8>((w + 0x11cb) as usize)? & 2 == 0 {
+        return None;
+    }
+    let arr = veh_read::<u64>((w + 0x328) as usize).filter(|&a| (a as usize) >= USER_MIN_ADDR)?;
+    let count = u32::from(veh_read::<u16>((w + 0x330) as usize)?);
+    let idx = veh_read::<u32>((w + 0x338) as usize).filter(|&i| i < count)?;
+    let max = veh_read::<i32>((w + 0x11a0) as usize).filter(|&m| (1..=1000).contains(&m))?;
+    veh_read::<i32>((arr + u64::from(idx) * 20 + 0xc) as usize).filter(|&c| (0..=max).contains(&c))
+}
+
+fn current_weapon_ptr(gt: &GameThread, ctx: &PedContext<'_>, ent_id: u32) -> Option<u64> {
+    let r_mgr = resolve_rva(ctx.rvas, "get_ped_weapon_mgr", rvas::RVA_GET_PED_WEAPON_MGR);
+    let r_cur = resolve_rva(ctx.rvas, "get_current_weapon", rvas::RVA_GET_CURRENT_WEAPON);
+    let mgr = lookup_ecs_comp(gt, ctx.base, r_mgr, ent_id)?;
+    if r_cur == 0 {
+        return None;
+    }
+    let active_slot_off = resolve_rva(ctx.rvas, "wep_mgr_active_slot", rvas::OFF_WEP_MGR_ACTIVE_SLOT);
+    // SAFETY: verified `get_current_weapon(mgr + active_slot_off, 0) -> CWeapon*`.
+    let get_cur: extern "system" fn(u64, u32) -> u64 = unsafe { core::mem::transmute((ctx.base + r_cur) as usize) };
+    Some(get_cur(mgr + active_slot_off, 0)).filter(|&c| (c as usize) >= USER_MIN_ADDR)
 }
 
 /// Weapon `ent_id` holds right now (0 = unarmed), as the game sees it.
@@ -2365,6 +2434,39 @@ pub fn apply_discrete_state(
 
     // Vehicle seated hold.
     if !next.on_foot() {
+        // Drive-by (beta.10): the in-vehicle shooting flag arrived but this branch returned before
+        // any bullet, so shots from a car never showed. Fire from above the seat toward the aim
+        // point (sent from the shooter's camera), nudged out of the car body.
+        if opts.sync_fire
+            && next.weapon_hash != 0
+            && let Some(h) = handle
+        {
+            let batch = plan_peer_shots(prev.shot_count, next.shot_count, next.state_age_s, true);
+            if batch.spawn > 0 {
+                let tf = match ctx.ped_slab {
+                    Some(slab) => read_matrix_in_slab(slab, ped as usize, ctx.rvas).or_else(|| read_matrix_veh(ped as usize, ctx.rvas)),
+                    None => read_matrix_veh(ped as usize, ctx.rvas),
+                };
+                let here = tf.map_or(next.pos, |t| t.pos);
+                let (sn, cs) = next.heading_deg.to_radians().sin_cos();
+                let fwd = [-sn, cs];
+                let aim_at = next
+                    .aim_target
+                    .filter(|t| t.iter().all(|v| v.is_finite()) && *t != [0.0; 3])
+                    .unwrap_or([here[0] + fwd[0] * 30.0, here[1] + fwd[1] * 30.0, here[2] + 1.0]);
+                let eye = [here[0], here[1], here[2] + DRIVE_BY_MUZZLE_UP_M];
+                let d = [aim_at[0] - eye[0], aim_at[1] - eye[1], aim_at[2] - eye[2]];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-3);
+                let muzzle: [f32; 3] = core::array::from_fn(|k| eye[k] + d[k] / len * DRIVE_BY_MUZZLE_OUT_M);
+                if let Some((start, end, _)) = compute_bullet_segment(Some(muzzle), here, [0.0, 0.0, 1.0], fwd, aim_at) {
+                    for _ in 0..batch.spawn {
+                        if shoot_single_bullet_zero_damage(gt, ctx, h, start, end, next.weapon_hash) {
+                            out.bullets_fired += 1;
+                        }
+                    }
+                }
+            }
+        }
         copy.aim.reset();
         copy.air.reset();
         copy.active_emote = None;
@@ -2698,6 +2800,22 @@ pub enum ArmResult {
 /// through the game's own inventory path (ported from upstream `arm_ped_with_weapon`).
 /// Never uses `give_weapon_to_ped`, which needs a script thread and crashes from here.
 pub fn arm_ped_with_weapon(
+    gt: &GameThread,
+    ctx: &PedContext<'_>,
+    ped: u64,
+    ent_id: u32,
+    weapon_hash: u32,
+) -> ArmResult {
+    let r = give_ped_weapon(gt, ctx, ped, ent_id, weapon_hash);
+    if r != ArmResult::Failed {
+        equip_ped_weapon(ctx, ped, weapon_hash);
+    }
+    r
+}
+
+/// Adds `weapon_hash` to `ped`'s inventory without putting it in hand (carried weapons show on
+/// the body, e.g. a rifle on the back). [`ArmResult::Equipped`] means it was already owned.
+pub fn give_ped_weapon(
     _gt: &GameThread,
     ctx: &PedContext<'_>,
     ped: u64,
@@ -2774,9 +2892,13 @@ pub fn arm_ped_with_weapon(
     if path == 0 {
         return ArmResult::Failed;
     }
-    equip_ped_weapon(ctx, ped, weapon_hash);
     if path == 255 { ArmResult::Equipped } else { ArmResult::Granted { path } }
 }
+
+/// Drive-by bullets start this high above the seated copy (about the shooter's hands) ...
+pub const DRIVE_BY_MUZZLE_UP_M: f32 = 0.9;
+/// ... and this far toward the target, out of the car body.
+pub const DRIVE_BY_MUZZLE_OUT_M: f32 = 0.8;
 
 /// Puts `weapon_hash` (already owned, or the unarmed hash) in `ped`'s hand.
 pub fn equip_ped_weapon(ctx: &PedContext<'_>, ped: u64, weapon_hash: u32) -> bool {
@@ -3122,6 +3244,13 @@ fn issue_task_climb(_gt: &GameThread, ctx: &PedContext<'_>, handle: ScriptHandle
         unsafe { core::mem::transmute((ctx.base + fn_rva) as usize) };
     f(&handle);
     true
+}
+
+/// Knocks `ped` down briefly (game physics, 0.6-1.2 s), e.g. after a hard punch from another player.
+pub fn knock_down_ped(gt: &GameThread, ctx: &PedContext<'_>, ped: u64) {
+    if (ped as usize) >= USER_MIN_ADDR {
+        trigger_ped_nm_ragdoll(gt, ctx, ped, 600, 1200);
+    }
 }
 
 fn trigger_ped_nm_ragdoll(
@@ -3666,6 +3795,16 @@ pub fn place_ped_kinematic_root(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aim_reading_is_held_over_short_dropouts() {
+        let t0 = std::time::Instant::now();
+        let mut seen = None;
+        assert!(!super::held(&mut seen, false, t0));
+        assert!(super::held(&mut seen, true, t0));
+        assert!(super::held(&mut seen, false, t0 + std::time::Duration::from_millis(150)), "50 ms dropout is bridged");
+        assert!(!super::held(&mut seen, false, t0 + super::AIM_SEND_HOLD), "a real stop ends after the hold");
+    }
+
     use super::*;
     use std::collections::{HashMap, HashSet};
 
@@ -3747,6 +3886,7 @@ mod tests {
             weapon_hash: 0x1234_5678,
             aim_target: Some([150.0, -310.0, 19.5]),
             emote: None,
+            shots: 0,
         };
         assert_eq!(local.gait, PedGait::Brisk);
         assert_eq!(local.state_id, PedDiscreteState::Aiming);

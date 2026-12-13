@@ -118,11 +118,14 @@ pub struct PlayerState {
     pub state_id: PlayerDiscreteState,
     /// Optional world-space aim target when aiming/shooting.
     pub aim_target: Option<[f32; 3]>,
+    /// Running count of shots the player really fired (wraps; beta.10). Receivers fire one
+    /// mirrored bullet per step, so the copy's shots match the real rhythm and sound.
+    pub shots: u8,
 }
 
 impl PlayerState {
     /// Fixed wire size without `aim_target`.
-    pub const BASE_SIZE: usize = 53;
+    pub const BASE_SIZE: usize = 54;
     /// Wire size when `aim_target` is present.
     pub const MAX_SIZE: usize = Self::BASE_SIZE + 12;
 
@@ -163,7 +166,8 @@ impl PlayerState {
             .u16(wire_flags)
             .u32(self.vehicle_net_id)
             .u8(self.seat)
-            .u16(self.state_id as u16);
+            .u16(self.state_id as u16)
+            .u8(self.shots);
         if let Some(target) = &self.aim_target {
             w.f32s(target)?;
         }
@@ -186,6 +190,7 @@ impl PlayerState {
         let state_raw = r.u16()?;
         let state_id = PlayerDiscreteState::from_u16(state_raw)
             .ok_or(DecodeError::Malformed("unknown player discrete state"))?;
+        let shots = r.u8()?;
         let aim_target = if raw_flags & pflag::HAS_AIM_TARGET != 0 {
             Some(r.pos()?)
         } else {
@@ -204,6 +209,7 @@ impl PlayerState {
             seat,
             state_id,
             aim_target,
+            shots,
         })
     }
 }

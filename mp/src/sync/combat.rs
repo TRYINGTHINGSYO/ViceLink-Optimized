@@ -264,6 +264,7 @@ impl CombatState {
         now: Instant,
         pvp: bool,
         within_melee_range: bool,
+        damaged_by_us: bool,
     ) -> Option<(u16, u32)> {
         if !cur.is_finite() {
             return None;
@@ -273,8 +274,12 @@ impl CombatState {
         if !pvp || drop < MIN_REPORTED_DAMAGE {
             return None;
         }
-        // shortcut: no damage-source read, so "we attacked recently" stands in for "we hit it";
-        // read the copy's last damager entity if that offset is ever found.
+        // The game's own "damaged by" record (beta.10) is the proof; "we attacked recently" stays
+        // as the fallback when that read is unavailable.
+        if damaged_by_us {
+            let weapon = self.last_local_melee.into_iter().chain(self.last_local_shot).max_by_key(|(at, _)| *at).map_or(0, |(_, w)| w);
+            return Some(((drop.round() as u16).clamp(1, MAX_HIT_DAMAGE), weapon));
+        }
         let window = if drop >= EXPLOSIVE_MIN_DROP { EXPLOSIVE_ATTRIBUTION_WINDOW } else { SHOT_ATTRIBUTION_WINDOW };
         let recent = |t: Option<(Instant, u32)>| t.filter(|(at, _)| now.saturating_duration_since(*at) <= window);
         let melee = if within_melee_range { recent(self.last_local_melee) } else { None };
@@ -424,6 +429,20 @@ impl CombatState {
         self.counters.damage_taken += u32::from(damage);
         self.pending_damage += f32::from(damage);
         self.last_attacker = Some((attacker, now, weapon_hash));
+    }
+
+    /// Whether a hit of `damage` from `weapon_hash` should knock us down: a hard fist or melee
+    /// blow (at least a quarter of our health, or one that leaves under a third). Guns never do.
+    pub fn knocks_down(&self, damage: f32, weapon_hash: u32, hp_after: f32) -> bool {
+        matches!(crate::weapons::class_of(weapon_hash), Some(crate::weapons::WeaponClass::Unarmed | crate::weapons::WeaponClass::Melee))
+            && hp_after > 0.0
+            && self.local_max_health >= 1.0
+            && (damage >= self.local_max_health * 0.25 || hp_after < self.local_max_health / 3.0)
+    }
+
+    /// Weapon of the last hit we took.
+    pub fn last_hit_weapon(&self) -> Option<u32> {
+        self.last_attacker.map(|(_, _, w)| w)
     }
 
     /// Damage received since the last call, to subtract from the local ped's health.
@@ -626,30 +645,34 @@ mod tests {
         let t0 = Instant::now();
         let mut c = CombatState::default();
         c.reset(1);
-        assert_eq!(c.copy_health_sample(2, 200.0, t0, true, false), None, "first sample is a baseline");
+        assert_eq!(c.copy_health_sample(2, 200.0, t0, true, false, false), None, "first sample is a baseline");
         // Health dropped but we never fired: not ours (car, fall, NPC).
-        assert_eq!(c.copy_health_sample(2, 180.0, t0, true, false), None);
+        assert_eq!(c.copy_health_sample(2, 180.0, t0, true, false, false), None);
         c.note_local_firing(t0, 0xAB);
-        assert_eq!(c.copy_health_sample(2, 150.0, t0, true, false), Some((30, 0xAB)));
+        assert_eq!(c.copy_health_sample(2, 150.0, t0, true, false, false), Some((30, 0xAB)));
         // PvP off: nothing reported even right after a shot.
-        assert_eq!(c.copy_health_sample(2, 120.0, t0, false, false), None);
+        assert_eq!(c.copy_health_sample(2, 120.0, t0, false, false, false), None);
         // Healing back is not a hit; a shot too long ago is not ours.
-        assert_eq!(c.copy_health_sample(2, 200.0, t0, true, false), None);
+        assert_eq!(c.copy_health_sample(2, 200.0, t0, true, false, false), None);
         let late = t0 + SHOT_ATTRIBUTION_WINDOW + Duration::from_millis(1);
-        assert_eq!(c.copy_health_sample(2, 190.0, late, true, false), None, "small late drop: not ours");
+        assert_eq!(c.copy_health_sample(2, 190.0, late, true, false, false), None, "small late drop: not ours");
         // A big drop (explosion) still counts a few seconds after we attacked, then not.
-        assert_eq!(c.copy_health_sample(2, 100.0, late, true, false), Some((90, 0xAB)));
+        assert_eq!(c.copy_health_sample(2, 100.0, late, true, false, false), Some((90, 0xAB)));
         let too_late = t0 + EXPLOSIVE_ATTRIBUTION_WINDOW + Duration::from_millis(1);
-        assert_eq!(c.copy_health_sample(2, 10.0, too_late, true, false), None);
+        assert_eq!(c.copy_health_sample(2, 10.0, too_late, true, false, false), None);
         // A punch counts only for a copy within melee range.
         c.copy_health_reset(2, 200.0);
         c.note_local_melee(late, 0xA2);
-        assert_eq!(c.copy_health_sample(2, 190.0, late, true, false), None, "far away: not our punch");
-        assert_eq!(c.copy_health_sample(2, 180.0, late, true, true), Some((10, 0xA2)));
+        assert_eq!(c.copy_health_sample(2, 190.0, late, true, false, false), None, "far away: not our punch");
+        assert_eq!(c.copy_health_sample(2, 180.0, late, true, true, false), Some((10, 0xA2)));
         // Overkill clamps to 0 health and the cap.
         c.copy_health_reset(2, 5_000.0);
         c.note_local_firing(late, 1);
-        assert_eq!(c.copy_health_sample(2, -50.0, late, true, false), Some((MAX_HIT_DAMAGE, 1)));
+        assert_eq!(c.copy_health_sample(2, -50.0, late, true, false, false), Some((MAX_HIT_DAMAGE, 1)));
+        // The game says we did it: counted even long after our last attack, with our last weapon.
+        c.copy_health_reset(2, 200.0);
+        assert_eq!(c.copy_health_sample(2, 150.0, too_late, true, false, true), Some((50, 1)));
+        assert_eq!(c.copy_health_sample(2, 100.0, too_late, false, false, true), None, "never without PvP");
     }
 
     #[test]
@@ -719,9 +742,9 @@ mod tests {
         let t0 = Instant::now();
         let mut c = CombatState::default();
         c.note_local_firing(t0, 0xAB);
-        let _ = c.copy_health_sample(2, 130.0, t0, true, false);
+        let _ = c.copy_health_sample(2, 130.0, t0, true, false, false);
         c.copy_respawned(2);
-        assert_eq!(c.copy_health_sample(2, 0.0, t0, true, false), None, "no 130 drop after respawn");
+        assert_eq!(c.copy_health_sample(2, 0.0, t0, true, false, false), None, "no 130 drop after respawn");
     }
 
 }

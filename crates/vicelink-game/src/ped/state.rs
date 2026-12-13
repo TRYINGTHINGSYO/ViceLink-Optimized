@@ -355,6 +355,7 @@ pub struct WirePlayerState {
     pub seat: u8,
     pub state_id: PedDiscreteState,
     pub aim_target: Option<[f32; 3]>,
+    pub shots: u8,
 }
 
 impl WirePlayerState {
@@ -565,6 +566,8 @@ pub struct LocalPedState {
     pub aim_target: Option<[f32; 3]>,
     /// Optional emote state (when supplied or tracked by the caller).
     pub emote: Option<EmoteState>,
+    /// Running count of real shots (filled by the caller; see the wire field).
+    pub shots: u8,
 }
 
 impl LocalPedState {
@@ -600,6 +603,7 @@ impl LocalPedState {
             seat: if self.on_foot { 0 } else { self.seat },
             state_id: self.state_id,
             aim_target: self.aim_target,
+            shots: self.shots,
         }
     }
 }
@@ -700,6 +704,7 @@ impl RemotePedTarget {
             seat: self.seat,
             state_id: self.state_id,
             aim_target: self.aim_target,
+            shots: self.shot_count as u8,
         }
     }
 

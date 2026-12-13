@@ -81,6 +81,26 @@ pub fn status() -> CharacterStatus {
 /// character change). beta.8 logs: those 90-180 ms sent the story model, weapon 0 and health 0/0,
 /// so every copy swapped model twice and lost its looks and weapon each time.
 static BETWEEN_BODIES: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// When the respawn put us back on the story ped. The game's own death restart moves the clock
+/// (+2 / +4 h) and changes the weather right after that switch (beta.9 logs, both players);
+/// `world_env` puts them back.
+static RESPAWN_SWITCH_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// How long after the switch the death restart's clock / weather change is undone.
+pub const RESPAWN_RESTORE_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Records the respawn switch to the story ped.
+pub fn mark_respawn_switch(now: std::time::Instant) {
+    *RESPAWN_SWITCH_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+}
+
+/// Whether a respawn switch happened within [`RESPAWN_RESTORE_WINDOW`].
+pub fn respawn_switch_recent(now: std::time::Instant) -> bool {
+    RESPAWN_SWITCH_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| now.saturating_duration_since(t) < RESPAWN_RESTORE_WINDOW)
+}
+
 /// Never hold our state longer than this (a body that fails to load must not freeze us).
 pub const BETWEEN_BODIES_MAX: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -580,6 +600,9 @@ impl CharacterModule {
                 self.log(ctx, format!("[character] wearing {want_model:#018x} look {want_outfit:#010x} (story ped {local:#x}, model {local_model:#018x})"));
                 set_status(|s| s.state = "Loading model...".into());
                 self.story = Some((local, local_h));
+                // Do not send the story character while our own body loads (beta.9: others saw
+                // the story model and its clothes for ~1.7 s first).
+                set_between_bodies(Some(ctx.now));
                 self.phase = Phase::Loading { model: want_model, outfit: want_outfit, wish: want_gen, since: ctx.now };
             }
             Phase::Loading { model, outfit, wish, since } => {
@@ -734,6 +757,7 @@ impl CharacterModule {
                         .or_else(|| here.and_then(|(p, _)| spawn_point_near(p)))
                         .map(|(p, h_deg)| (p, h_deg.to_radians()))
                         .or_else(|| here.map(|(p, h)| ([p[0], p[1], p[2] + 0.3], h)));
+                    mark_respawn_switch(ctx.now);
                     if self.return_to_story(ctx, gt, at, "respawn") {
                         self.delete_body(ctx, gt, ped_ctx, &mut body, "died");
                         self.settled_since = Some(ctx.now - SETTLE); // straight into a new body

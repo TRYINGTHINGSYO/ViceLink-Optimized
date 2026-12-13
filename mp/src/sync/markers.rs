@@ -140,6 +140,24 @@ pub fn pick_aimed(cam_pos: [f32; 3], forward: [f32; 3], peers: &[(u16, [f32; 3])
     best.map(|(_, id)| id)
 }
 
+/// Far point sent as the aim target when the line of sight hits no player.
+pub const AIM_FAR_M: f32 = 50.0;
+
+/// Where the local player aims (beta.10): on the camera's line of sight, at the distance of the
+/// player it passes (so copies point their gun and bullets at that player), otherwise
+/// [`AIM_FAR_M`] ahead. Walls are not checked.
+pub fn aim_point(cam_pos: [f32; 3], forward: [f32; 3], peers: &[(u16, [f32; 3])]) -> [f32; 3] {
+    let along = pick_aimed(cam_pos, forward, peers)
+        .and_then(|id| peers.iter().find(|p| p.0 == id))
+        .map(|&(_, p)| {
+            let d = [p[0] - cam_pos[0], p[1] - cam_pos[1], p[2] - cam_pos[2]];
+            d[0] * forward[0] + d[1] * forward[1] + d[2] * forward[2]
+        })
+        .filter(|a| a.is_finite() && *a > 1.0)
+        .unwrap_or(AIM_FAR_M);
+    core::array::from_fn(|k| cam_pos[k] + forward[k] * along)
+}
+
 #[inline]
 fn is_valid_world_pos(p: [f32; 3]) -> bool {
     p.iter().all(|v| v.is_finite() && v.abs() < 100_000.0)
@@ -1247,6 +1265,16 @@ impl SyncModule for MarkersModule {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aim_point_is_on_the_player_looked_at_or_far_ahead() {
+        let cam = [0.0, 0.0, 1.0];
+        let fwd = [1.0, 0.0, 0.0];
+        let p = super::aim_point(cam, fwd, &[(2, [12.0, 0.0, 1.0])]);
+        assert!((p[0] - 12.0).abs() < 1e-3 && p[1].abs() < 1e-3, "{p:?}");
+        let far = super::aim_point(cam, fwd, &[(2, [12.0, 9.0, 1.0])]);
+        assert!((far[0] - super::AIM_FAR_M).abs() < 1e-3, "{far:?}");
+    }
+
     use super::*;
     use crate::sync::modules;
 

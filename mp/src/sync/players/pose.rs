@@ -6,7 +6,7 @@
 //!   `t_play` clock as [`super::track::PlayerTrack`], using hemisphere-aligned NLERP between
 //!   bracketing keyframes and bounded hold (never rotational extrapolation).
 //! - [`PoseModeController`]: smooth `TaskOnly <-> PoseDriven <-> BlendingOut` state machine with
-//!   a 150 ms cross-fade ramp and 250 ms stale timeout, falling back immediately to `TaskOnly`
+//!   a 150 ms cross-fade ramp and 500 ms stale timeout, falling back immediately to `TaskOnly`
 //!   whenever the peer is in / entering / exiting a vehicle or pose sync is disabled.
 //!
 //! Pure Rust with zero game-memory dependencies so every path is unit-tested headlessly.
@@ -35,7 +35,9 @@ pub const POSE_IDLE_SEND_INTERVAL: Duration = Duration::from_millis(100);
 /// Smooth cross-fade ramp duration (ms) when entering `PoseDriven` or fading out in `BlendingOut`.
 pub const POSE_CROSSFADE_MS: f32 = 150.0;
 /// Stale pose timeout (ms) without a valid incoming pose before transitioning to `BlendingOut`.
-pub const POSE_STALE_TIMEOUT_MS: f64 = 250.0;
+// beta.10: was 250 ms, the same as a normal network stutter (beta.9 logs: copies switched pose ->
+// task animation -> pose 74 times in 10 minutes). Short gaps now hold the last pose.
+pub const POSE_STALE_TIMEOUT_MS: f64 = 500.0;
 /// Pelvis displacement threshold (m) that counts as motion for 30 Hz active send cadence.
 const PELVIS_CHANGE_THRESHOLD_M: f32 = 0.003;
 
@@ -115,6 +117,10 @@ pub struct PoseModeInput {
     pub vehicle_blocked: bool,
     /// `true` while the remote player is dead.
     pub remote_is_dead: bool,
+    /// `true` while the remote holds a weapon: the game's own task animation must drive the copy,
+    /// because the gun is attached to the live skeleton, not to the skinned network pose (beta.9:
+    /// guns floated beside the hand). Blends out smoothly like a stale pose.
+    pub armed: bool,
     /// `true` when we have a compatible, decoded pose ready for this humanoid copy.
     pub has_valid_pose: bool,
     /// Elapsed milliseconds since the newest valid `PlayerPoseMsg` arrived (`None` if never received).
@@ -196,7 +202,8 @@ impl PoseModeController {
             };
         }
 
-        let fresh = input.has_valid_pose
+        let fresh = !input.armed
+            && input.has_valid_pose
             && input
                 .pose_age_ms
                 .is_some_and(|age| age.is_finite() && age <= POSE_STALE_TIMEOUT_MS);
@@ -953,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn pose_mode_transitions_crossfade_150ms_and_stale_timeout_250ms() {
+    fn pose_mode_transitions_crossfade_150ms_and_stale_timeout_500ms() {
         let mut ctrl = PoseModeController::new();
         assert_eq!(ctrl.mode(), PoseMode::TaskOnly);
         assert_eq!(ctrl.blend_weight(), 0.0);
@@ -963,6 +970,7 @@ mod tests {
             pose_sync_enabled: true,
             vehicle_blocked: false,
             remote_is_dead: false,
+            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(10.0),
             dt_ms: 75.0,
@@ -970,10 +978,24 @@ mod tests {
         assert_eq!(s1.mode, PoseMode::PoseDriven);
         assert!((s1.blend_weight - 0.5).abs() < 1e-4);
 
+        // Armed: blends back to the task animation (the gun lives on the live skeleton).
+        let mut armed = ctrl;
+        let a1 = armed.step(PoseModeInput {
+            pose_sync_enabled: true,
+            vehicle_blocked: false,
+            remote_is_dead: false,
+            armed: true,
+            has_valid_pose: true,
+            pose_age_ms: Some(10.0),
+            dt_ms: 150.0,
+        });
+        assert_eq!(a1.mode, PoseMode::TaskOnly, "armed copy fades to the task animation");
+
         let s2 = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
             vehicle_blocked: false,
             remote_is_dead: false,
+            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(20.0),
             dt_ms: 75.0,
@@ -981,11 +1003,12 @@ mod tests {
         assert_eq!(s2.mode, PoseMode::PoseDriven);
         assert!((s2.blend_weight - 1.0).abs() < 1e-4);
 
-        // 2. Idle 10 Hz gap (120 ms) and 250 ms boundary stay PoseDriven without flicker!
+        // 2. Idle 10 Hz gap and a 250 ms network stutter stay PoseDriven without flicker!
         let s_idle = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
             vehicle_blocked: false,
             remote_is_dead: false,
+            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(250.0),
             dt_ms: 16.0,
@@ -993,13 +1016,14 @@ mod tests {
         assert_eq!(s_idle.mode, PoseMode::PoseDriven);
         assert!((s_idle.blend_weight - 1.0).abs() < 1e-4);
 
-        // 3. Past 250 ms stale timeout -> transitions to BlendingOut and ramps down over 150 ms.
+        // 3. Past the 500 ms stale timeout -> transitions to BlendingOut and ramps down over 150 ms.
         let s_out1 = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
             vehicle_blocked: false,
             remote_is_dead: false,
+            armed: false,
             has_valid_pose: true,
-            pose_age_ms: Some(260.0),
+            pose_age_ms: Some(510.0),
             dt_ms: 75.0,
         });
         assert_eq!(s_out1.mode, PoseMode::BlendingOut);
@@ -1012,6 +1036,7 @@ mod tests {
             pose_sync_enabled: true,
             vehicle_blocked: false,
             remote_is_dead: false,
+            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(5.0),
             dt_ms: 30.0,
@@ -1024,16 +1049,18 @@ mod tests {
             pose_sync_enabled: true,
             vehicle_blocked: false,
             remote_is_dead: false,
+            armed: false,
             has_valid_pose: true,
-            pose_age_ms: Some(300.0),
+            pose_age_ms: Some(550.0),
             dt_ms: 75.0,
         });
         let s_done = ctrl.step(PoseModeInput {
             pose_sync_enabled: true,
             vehicle_blocked: false,
             remote_is_dead: false,
+            armed: false,
             has_valid_pose: true,
-            pose_age_ms: Some(450.0),
+            pose_age_ms: Some(650.0),
             dt_ms: 100.0,
         });
         assert_eq!(s_done.mode, PoseMode::TaskOnly);
@@ -1045,6 +1072,7 @@ mod tests {
             pose_sync_enabled: true,
             vehicle_blocked: false,
             remote_is_dead: false,
+            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(10.0),
             dt_ms: 150.0,
@@ -1054,6 +1082,7 @@ mod tests {
             pose_sync_enabled: true,
             vehicle_blocked: true,
             remote_is_dead: false,
+            armed: false,
             has_valid_pose: true,
             pose_age_ms: Some(10.0),
             dt_ms: 16.0,

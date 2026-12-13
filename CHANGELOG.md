@@ -4,6 +4,28 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 1.0.2-beta.10 (Vice Link, test build) — 2026-12-13
+
+### Fixes
+- **Weapons in hand:** a copy now takes the weapon through the same game call your own character uses, and it is only counted as held once the game confirms it. Before, copies kept a gun after the player put it away, or were re-equipped every half second (which also cut punches short).
+- **Gun in the right place:** while a player holds a weapon, their copy moves with the game's own animations, so the gun sits in the hand instead of floating beside it.
+- **Weapons on the back:** each player's carried weapons are sent to the others, and the copy gets them too, so holstered guns show on the body.
+- **Shots and their sound:** the real number of shots (from the ammo in the clip) is sent, so the copy fires exactly as many rounds as the player, in the same rhythm. No more doubled or machine-gun-like sounds from a pistol.
+- **Aim:** where you really aim (your camera, or the player you look at) is sent, so the copy points and fires there, not straight ahead.
+- **Drive-by:** shots fired from a car now show on the other screen (they were dropped before), toward where the shooter aims.
+- **Getting out of a car:** the copy plays the game's own get-out animation instead of popping out. A cancelled entry now stops the copy (it kept climbing in while walking away), changing seats in the same car is instant instead of a 6 s get-in from inside, and a copy is never left sitting in the car.
+- **Fist fights:** punches are detected through the game (the melee state was never read, so it never reached the other player), a hit is credited by the game's own record of who hurt whom, and a hard punch knocks the victim down for a moment.
+- **Hair, face and eyes:** hair, hair colour, head, eyes, brows, lashes, teeth and body are now sent, so a copy looks like the real player instead of the random face it spawned with.
+- **No story character at the start:** while your own body loads, neither your state nor the story character's clothes are sent (others saw the wrong model for about 1.7 s).
+- **Weather on death:** when a player died and the game restarted at the hospital, it moved the clock and changed the weather for everyone. That jump is now undone and not shared.
+- **Smoother movement:** the aim state no longer flickers on and off between shots, a short network stutter holds the last pose instead of switching animations, and the playback delay changes gradually instead of freezing or skipping the copy.
+
+### Under the hood
+- The protocol version is now 4: **beta.10 only plays with beta.10**, and older servers are not listed.
+
+### Known limits
+- A copy shooting from a car fires its bullets but does not lean out of the window (the game has no call for that pose that we could find yet).
+
 ## 1.0.2-beta.9 (Vice Link, test build) — 2026-12-13
 
 ### Fixes

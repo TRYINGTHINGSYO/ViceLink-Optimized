@@ -165,6 +165,12 @@ pub mod rva {
     pub const HAS_PED_GOT_WEAPON: u64 = 0x04A8_81D0;
     pub const GET_DEFAULT_UNARMED_WEAPON_HASH: u64 = 0x04A8_2C80;
     pub const SET_CURRENT_PED_WEAPON: u64 = 0x04A8_ECA0;
+    /// `(ped) -> bool`: the ped is in a fist / melee fight (handler checked in the exe, beta.10).
+    pub const IS_PED_IN_MELEE_COMBAT: u64 = 0x04BD_0AF0;
+    /// `(entity, damager, bool, bool) -> bool`.
+    pub const HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY: u64 = 0x03C0_D1A0;
+    /// `(entity)`: forgets who last damaged it.
+    pub const CLEAR_ENTITY_LAST_DAMAGE_ENTITY: u64 = 0x03C0_63A0;
     /// `(ped, bool)`: every weapon of the ped never runs out (duels, beta.7).
     pub const SET_PED_INFINITE_AMMO_ALL: u64 = 0x04A9_0BD0;
     /// `(ped) -> weapon hash` in hand.

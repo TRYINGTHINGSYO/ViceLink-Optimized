@@ -12,7 +12,7 @@
 //! | Offset | Size | Field |
 //! | --- | --- | --- |
 //! | 0 | 4 | Magic [`MAGIC`] (`VLMP`) |
-//! | 4 | 1 | Protocol version ([`PROTO_VERSION`] = `3`) |
+//! | 4 | 1 | Protocol version ([`PROTO_VERSION`] = `4`) |
 //! | 5 | 1 | [`PacketType`] discriminant |
 //! | 6 | 2 | `seq`: wrapping `u16` sender packet sequence number |
 //! | 8 | 2 | `ack`: latest received packet sequence number from peer |
@@ -56,7 +56,7 @@ pub use conn::{
 pub use events::{
     EventPayload, INITIAL_RTO_MS, MAX_CHAT_BYTES, MAX_EVENTS_PER_PACKET, MAX_PED_LOOKS_BYTES,
     MAX_PED_LOOKS_ITEMS, MAX_REORDER_WINDOW, MAX_RTO_MS, MAX_UNKNOWN_EVENT_BYTES,
-    MAX_HIT_DAMAGE, MAX_VEHICLE_LOOKS_BYTES, MAX_VEHICLE_LOOKS_PARTS, MAX_WEAPON_FIRE_BATCH, MIN_RTO_MS,
+    MAX_HIT_DAMAGE, MAX_LOADOUT_WEAPONS, MAX_VEHICLE_LOOKS_BYTES, MAX_VEHICLE_LOOKS_PARTS, MAX_WEAPON_FIRE_BATCH, MIN_RTO_MS,
     PedLooksItem, PedLooksState, ReliableChannel, ReliableEvent, ReliableEventsMsg,
     VehicleLooksPart, VehicleLooksState, WeaponFireEntry, WorldState, anim, is_seq_acked,
     vlook_flag, wflag,
@@ -90,8 +90,9 @@ pub use vehicle::{
 pub const MAGIC: [u8; 4] = *b"VLMP";
 /// Legacy v1/v2 co-op wire magic (`MYCP`), recognized so v3 peers emit a clear version-mismatch error.
 pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
-/// Protocol version number for GotTwoApples MP 1.0.0.
-pub const PROTO_VERSION: u8 = 3;
+/// Protocol version number (4 since 1.0.2-beta.10: `PlayerState` carries a shot counter, so
+/// older builds must not read it as the old layout).
+pub const PROTO_VERSION: u8 = 4;
 /// Human-readable MP release version string.
 pub const MP_VERSION: &str = "1.0.2";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
@@ -276,7 +277,7 @@ impl PacketType {
 /// Fixed 18-byte common header present on every protocol v3 datagram.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
-    /// Protocol version byte (always [`PROTO_VERSION`] = 3 for v3 packets).
+    /// Protocol version byte (always [`PROTO_VERSION`]).
     pub version: u8,
     /// Packet payload type discriminant.
     pub packet_type: PacketType,
@@ -304,7 +305,7 @@ impl Header {
 
     pub(crate) fn write(&self, w: &mut wire::Writer) -> Result<(), EncodeError> {
         if self.version != PROTO_VERSION {
-            return Err(EncodeError::InvalidValue("header version must be PROTO_VERSION (3)"));
+            return Err(EncodeError::InvalidValue("header version must be PROTO_VERSION"));
         }
         w.bytes(&MAGIC)
             .u8(self.version)

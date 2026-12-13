@@ -333,6 +333,8 @@ pub struct WorldEnvModule {
     pending_world: Option<WorldState>,
     unresolved_worlds: Vec<(u16, WorldState)>,
     weather_forced: bool,
+    /// Clock and weather seen on the last tick before a respawn switch (see [`Self::undo_death_restart`]).
+    pre_respawn: Option<((u8, u8), Option<i32>)>,
     clock_frozen_by_sync: bool,
     release_pending: bool,
     // Game-thread context cached for synchronous cleanup on `on_session_end`
@@ -368,6 +370,7 @@ impl WorldEnvModule {
             pending_world: None,
             unresolved_worlds: Vec::new(),
             weather_forced: false,
+            pre_respawn: None,
             clock_frozen_by_sync: false,
             release_pending: false,
             game_thread_id: None,
@@ -575,6 +578,8 @@ impl WorldEnvModule {
                 id = WEATHER_FIRST;
                 ok = self.backend.set_weather_persist(ctx.game, ctx.title_base, ctx.rvas, id);
             }
+            // The lock must be released when the session ends (it was left on before beta.10).
+            self.weather_forced |= ok;
             self.send_pending |= ok;
             self.log_info(ctx.logger, format!("[world_env] host set weather {cur:?} -> {id} (ok={ok})"));
         }
@@ -583,6 +588,35 @@ impl WorldEnvModule {
             let ok = self.backend.set_clock_paused(ctx.game, ctx.title_base, ctx.rvas, f == 2);
             self.send_pending |= ok;
             self.log_info(ctx.logger, format!("[world_env] host {} time (ok={ok})", if f == 2 { "froze" } else { "unfroze" }));
+        }
+    }
+
+    /// Every peer: the game's death restart moves the clock and changes the weather on the frame
+    /// after our respawn switch. Put back what we saw just before, so the host never broadcasts
+    /// the jump and nobody sees the sky change. Runs before `tick_host` reads the clock.
+    fn undo_death_restart(&mut self, ctx: &mut TickCtx<'_>) {
+        let clock = self.backend.read_clock(ctx.game, ctx.title_base, ctx.rvas);
+        let weather = self.backend.read_weather(ctx.game, ctx.title_base, ctx.rvas);
+        if !crate::sync::character::respawn_switch_recent(ctx.now) {
+            if let Some(c) = clock {
+                self.pre_respawn = Some((c, weather));
+            }
+            return;
+        }
+        let Some((c0, w0)) = self.pre_respawn else { return };
+        if let Some(c) = clock
+            && clock_gap_minutes(c, c0) > HOST_CLOCK_JUMP_THRESHOLD_MIN
+        {
+            let ok = self.backend.set_clock(ctx.game, ctx.title_base, ctx.rvas, c0.0, c0.1);
+            self.log_info(
+                ctx.logger,
+                format!("[world_env] death restart moved the clock {:02}:{:02} -> restored {:02}:{:02} (ok={ok})", c.0, c.1, c0.0, c0.1),
+            );
+        }
+        if let Some(w) = w0.filter(|w| weather != Some(*w)) {
+            let ok = self.backend.set_weather_persist(ctx.game, ctx.title_base, ctx.rvas, w);
+            self.weather_forced |= ok;
+            self.log_info(ctx.logger, format!("[world_env] death restart changed the weather {weather:?} -> restored {w} (ok={ok})"));
         }
     }
 
@@ -819,6 +853,7 @@ impl SyncModule for WorldEnvModule {
         }
 
         self.refresh_host_id(&ctx.session.roster);
+        self.undo_death_restart(ctx);
 
         if self.is_local_host() {
             self.tick_host(ctx);
@@ -1144,6 +1179,37 @@ mod tests {
         // 6. Session end on host does NOT call release_weather (host never forced its own weather).
         module.on_session_end("Left");
         assert_eq!(state.lock().unwrap().releases, 0);
+    }
+
+    #[test]
+    fn death_restart_clock_and_weather_jump_is_undone_and_not_broadcast() {
+        let (backend, state) = FakeEnvBackend::new((17, 30), 66);
+        let mut module = WorldEnvModule::with_backend(Box::new(backend), None);
+        let queues = Arc::new(NetQueues::new());
+        let roster = vec![RosterPlayer { id: 1, name: "Host".into(), ping_ms: 1 }];
+        module.on_session_start(&make_start_info(1, "Host", "Host", true));
+        module.on_roster_change(&RosterChange::Synced, &roster);
+        let t0 = Instant::now() + std::time::Duration::from_secs(10);
+        tick_module(&mut module, &queues, &roster, t0);
+        let _ = drain_worlds(&queues);
+
+        // The game's death restart: +4 h and another weather right after our switch.
+        {
+            let mut g = state.lock().unwrap();
+            g.clock = Some((21, 30));
+            g.weather = Some(68);
+        }
+        crate::sync::character::mark_respawn_switch(t0);
+        tick_module(&mut module, &queues, &roster, t0 + std::time::Duration::from_millis(30));
+        {
+            let g = state.lock().unwrap();
+            assert_eq!(g.clock_sets.last(), Some(&(17, 30)), "clock put back");
+            assert_eq!(g.weather_sets.last(), Some(&66), "weather put back");
+        }
+        assert!(
+            drain_worlds(&queues).iter().all(|w| (w.hour, w.weather) != (21, 68)),
+            "the jumped clock / weather is never broadcast"
+        );
     }
 
     #[test]

@@ -1358,6 +1358,7 @@ impl Bot {
                         seat: 0,
                         state_id,
                         aim_target: None,
+                        shots: 0,
                     };
                     self.send_packet(
                         Payload::PlayerState(PlayerStateMsg { player_id: 0, state: ps }),

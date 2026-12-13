@@ -24,6 +24,7 @@ fn sample_player(with_aim: bool) -> PlayerState {
         seat: 0,
         state_id: PlayerDiscreteState::Aiming,
         aim_target: with_aim.then_some([1250.0, -540.0, 44.0]),
+        shots: 0,
     }
 }
 
@@ -77,11 +78,11 @@ fn header_layout_and_version_mismatch() {
 
     // VLMP newer version -> VersionMismatch with readable message
     let mut newer = raw.clone();
-    newer[4] = 4;
+    newer[4] = 5;
     let err = Packet::decode(&newer).unwrap_err();
-    assert_eq!(err, DecodeError::VersionMismatch { found: 4, expected: PROTO_VERSION });
+    assert_eq!(err, DecodeError::VersionMismatch { found: 5, expected: PROTO_VERSION });
     let msg = err.to_string();
-    assert!(msg.contains("v4") && msg.contains("v3"), "unexpected message: {msg}");
+    assert!(msg.contains("v5") && msg.contains("v4"), "unexpected message: {msg}");
 
     // VLMP older version
     let mut older = raw.clone();
@@ -2023,4 +2024,23 @@ fn zone_state_event_roundtrips_and_rejects_owner_zero() {
     assert!(bad.encode().is_err());
     assert_ne!(caps::ALL_V3 & caps::NPC_SYNC, 0);
     assert_eq!(caps::NPC_SYNC & (caps::ALL_V3 & !caps::NPC_SYNC), 0);
+}
+
+#[test]
+fn loadout_event_roundtrips_and_rejects_bad_lists() {
+    let ev = ReliableEvent {
+        event_seq: 1,
+        sender_id: 0,
+        payload: EventPayload::Loadout { weapons: vec![0x2e40_179c, 0x362c_337e] },
+    };
+    assert_eq!(ev.payload.wire_size(), 1 + 1 + 8);
+    let _ = roundtrip(Payload::ReliableEvents(ReliableEventsMsg {
+        events: vec![ev.clone(), ReliableEvent { event_seq: 2, ..ev.clone() }],
+    }));
+    for weapons in [vec![0], vec![7; 17]] {
+        let bad = Packet::new(1, 0, 0, 0, Payload::ReliableEvents(ReliableEventsMsg {
+            events: vec![ReliableEvent { payload: EventPayload::Loadout { weapons }, ..ev.clone() }],
+        }));
+        assert!(bad.encode().is_err());
+    }
 }

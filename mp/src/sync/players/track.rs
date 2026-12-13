@@ -59,6 +59,7 @@ pub fn wire_to_proto(w: &WirePlayerState) -> PlayerState {
         seat: w.seat,
         state_id: ped_to_proto_discrete(w.state_id),
         aim_target: w.aim_target,
+        shots: w.shots,
     }
 }
 
@@ -77,6 +78,7 @@ pub fn proto_to_wire(p: &PlayerState) -> WirePlayerState {
         seat: p.seat,
         state_id: proto_to_ped_discrete(p.state_id),
         aim_target: p.aim_target,
+        shots: p.shots,
     }
 }
 
@@ -335,16 +337,26 @@ pub struct PlayerTrack {
     takeoffs: VecDeque<TakeoffEvent>,
     /// Shots counted from raw packets (see [`count_shots`]).
     shot_count: u16,
-    /// `(press, last shot)` sender times while the `SHOOTING` flag stays set.
-    last_shot_ms: Option<(f64, f64)>,
+    /// `shots` of the previous packet and its sender time (`None` before the first packet).
+    last_shots: Option<(u8, f64)>,
     /// Shots counted from packets, waiting for playback to reach their sender time (beta.9).
     pending_shots: VecDeque<f64>,
+    /// `(playback delay used, local time)` of the last sample (see [`slew_delay`]).
+    delay_used: Option<(f64, f64)>,
+}
+
+/// Moves the playback delay toward `want` at most 0.5 ms per ms when it grows and 0.1 ms per ms
+/// when it shrinks, so playback runs at 0.5-1.1x instead of freezing or skipping (beta.9 logs:
+/// the delay jumped 400 -> 129 -> 100 -> 373 ms between windows).
+fn slew_delay(prev: Option<(f64, f64)>, want: f64, now_ms: f64) -> f64 {
+    let Some((used, at)) = prev else { return want };
+    let dt = (now_ms - at).clamp(0.0, 1000.0);
+    want.clamp(used - 0.1 * dt, used + 0.5 * dt)
 }
 
 /// While a player holds the trigger, one more shot is counted every this many ms.
-// shortcut: the wire has only an on/off SHOOTING flag, so automatic fire is approximated at
-// 10 rounds/s and single shots faster than the 30 Hz packet rate merge; send real shot counts
-// in PlayerState if exact parity is ever needed.
+// shortcut: only used by the sender's fallback (weapons whose clip drop was not seen yet), where
+// automatic fire is approximated at 10 rounds/s.
 pub const AUTO_FIRE_INTERVAL_MS: f64 = 100.0;
 /// Most shots added for one packet (a long packet gap must not spray a burst).
 const MAX_SHOTS_PER_PACKET: u16 = 3;
@@ -395,6 +407,61 @@ pub fn count_shots(pending: &mut VecDeque<f64>, fire: &mut Option<(f64, f64)>, s
     }
 }
 
+/// Receiver: queues one shot per step of the sender's real `shots` counter, spread evenly over
+/// the time since the previous packet so bursts keep their rhythm.
+fn queue_real_shots(pending: &mut VecDeque<f64>, last: &mut Option<(u8, f64)>, state: &PlayerState, ts_ms: f64, interval_ms: f64) {
+    if let Some((prev, prev_ts)) = *last {
+        let n = usize::from(state.shots.wrapping_sub(prev)).min(MAX_PENDING_SHOTS);
+        if n > 0 && state.weapon_hash != 0 {
+            let start = if ts_ms > prev_ts { prev_ts } else { ts_ms - interval_ms.max(1.0) };
+            let step = (ts_ms - start) / n as f64;
+            for k in 1..=n {
+                if pending.len() == MAX_PENDING_SHOTS {
+                    pending.pop_front();
+                }
+                pending.push_back(start + step * k as f64);
+            }
+        }
+    }
+    *last = Some((state.shots, ts_ms));
+}
+
+/// Sender: counts the local player's real shots for the wire `shots` field. Uses the drop of the
+/// clip ammo once it has been seen to fall while shooting with that weapon; until then (and for
+/// weapons without a clip) it estimates from the SHOOTING flag like beta.9 did.
+#[derive(Default)]
+pub struct LocalShotCounter {
+    shots: u8,
+    clip: Option<(u32, i32)>,
+    trusted: Option<u32>,
+    pending: VecDeque<f64>,
+    fire: Option<(f64, f64)>,
+}
+
+impl LocalShotCounter {
+    pub fn step(&mut self, state: &PlayerState, clip: Option<i32>, now_ms: f64) -> u8 {
+        let weapon = state.weapon_hash;
+        let dropped = match (self.clip, clip) {
+            (Some((w, prev)), Some(c)) if w == weapon && c < prev => (prev - c).min(MAX_PENDING_SHOTS as i32) as u8,
+            _ => 0,
+        };
+        if dropped > 0 && state.has_flag(pflag::SHOOTING) {
+            self.trusted = Some(weapon);
+        }
+        self.clip = clip.map(|c| (weapon, c));
+        if clip.is_some() && self.trusted == Some(weapon) {
+            self.pending.clear();
+            self.fire = None;
+            self.shots = self.shots.wrapping_add(dropped);
+        } else {
+            count_shots(&mut self.pending, &mut self.fire, state, now_ms, is_automatic(weapon));
+            self.shots = self.shots.wrapping_add(self.pending.len() as u8);
+            self.pending.clear();
+        }
+        self.shots
+    }
+}
+
 /// Moves queued shots whose sender time playback has reached (`target_ms`) into `count`.
 fn release_shots(pending: &mut VecDeque<f64>, count: &mut u16, target_ms: f64) {
     while pending.front().is_some_and(|&t| t <= target_ms) {
@@ -429,8 +496,9 @@ impl PlayerTrack {
             last_rx_at: None,
             takeoffs: VecDeque::with_capacity(TAKEOFF_HISTORY),
             shot_count: 0,
-            last_shot_ms: None,
+            last_shots: None,
             pending_shots: VecDeque::with_capacity(MAX_PENDING_SHOTS),
+            delay_used: None,
         }
     }
 
@@ -563,7 +631,7 @@ impl PlayerTrack {
             self.hist.pop_front();
         }
         self.hist.push_back((ts_ms, state));
-        count_shots(&mut self.pending_shots, &mut self.last_shot_ms, &state, ts_ms, is_automatic(state.weapon_hash));
+        queue_real_shots(&mut self.pending_shots, &mut self.last_shots, &state, ts_ms, self.interval_ms);
         outcome
     }
 
@@ -573,7 +641,9 @@ impl PlayerTrack {
     pub fn sample(&mut self, local_now_ms: f64) -> Option<SampledPlayerState> {
         let offset = self.peer_clock_offset_ms?;
         let sender_now_ms = local_now_ms - offset;
-        let mut target_ms = sender_now_ms - self.delay_ms();
+        let delay = slew_delay(self.delay_used, self.delay_ms(), local_now_ms);
+        self.delay_used = Some((delay, local_now_ms));
+        let mut target_ms = sender_now_ms - delay;
 
         // Guard against tiny backward playback steps when jitter/offset adjusts.
         if let Some(prev) = self.last_target_ms
@@ -860,6 +930,32 @@ mod shot_count_tests {
         let (mut q, mut fire) = (VecDeque::new(), None);
         count_shots(&mut q, &mut fire, &st(true, 0), 0.0, true);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn playback_delay_changes_gradually() {
+        assert_eq!(slew_delay(None, 400.0, 0.0), 400.0);
+        assert_eq!(slew_delay(Some((400.0, 0.0)), 100.0, 33.0), 400.0 - 3.3, "shrinks slowly");
+        assert_eq!(slew_delay(Some((100.0, 0.0)), 400.0, 100.0), 150.0, "grows at half speed");
+        assert_eq!(slew_delay(Some((100.0, 0.0)), 110.0, 100.0), 110.0, "small change lands");
+    }
+
+    #[test]
+    fn real_shot_counter_on_both_ends() {
+        // Sender: flag estimate until the clip is seen to drop while shooting, then the clip.
+        let mut c = LocalShotCounter::default();
+        assert_eq!(c.step(&st(true, 7), Some(12), 0.0), 1, "first press, clip not trusted yet");
+        assert_eq!(c.step(&st(true, 7), Some(11), 33.0), 2, "drop seen -> trusted, counts 1");
+        assert_eq!(c.step(&st(true, 7), Some(8), 66.0), 5, "3 rounds in one frame");
+        assert_eq!(c.step(&st(false, 7), Some(30), 99.0), 5, "reload adds nothing");
+        assert_eq!(c.step(&st(true, 9), None, 130.0), 6, "no clip: flag estimate");
+
+        // Receiver: one queued shot per counter step, spread over the packet interval, wrapping.
+        let (mut q, mut last) = (VecDeque::new(), None);
+        queue_real_shots(&mut q, &mut last, &PlayerState { shots: 254, ..st(true, 7) }, 0.0, 33.0);
+        assert!(q.is_empty(), "first packet only sets the baseline");
+        queue_real_shots(&mut q, &mut last, &PlayerState { shots: 1, ..st(true, 7) }, 30.0, 33.0);
+        assert_eq!(q.iter().copied().collect::<Vec<_>>(), vec![10.0, 20.0, 30.0]);
     }
 
     #[test]

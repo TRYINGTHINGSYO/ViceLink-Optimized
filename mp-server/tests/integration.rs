@@ -271,7 +271,7 @@ fn handshake_ok_and_version_mismatch_reject() {
         Payload::Refuse(r) => {
             assert_eq!(r.reason, RefuseReason::VersionMismatch);
             assert!(
-                r.display_message().contains("v2") && r.display_message().contains("v3"),
+                r.display_message().contains("v2") && r.display_message().contains("v4"),
                 "unexpected message: {}",
                 r.display_message()
             );
