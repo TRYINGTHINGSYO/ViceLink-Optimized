@@ -189,6 +189,11 @@ pub mod rva {
     pub const IS_SCREEN_FADED_OUT: u64 = 0x03CD_4910;
     pub const IS_PLAYER_SWITCH_IN_PROGRESS: u64 = 0x0445_FE00;
     pub const IS_PED_IN_ANY_VEHICLE: u64 = 0x04BF_5E90;
+    /// `(ped) -> bool`: aiming out of a vehicle (handler read, beta.11).
+    pub const IS_PED_DOING_DRIVEBY: u64 = 0x04BD_0110;
+    /// `(ped, Vec3)`: seated aim pose toward a point, no shots; the game's vehicle-gun task in its
+    /// aim mode (ctor `0x017712D0` mode 1), script command `0xC8` (handler read, beta.11).
+    pub const TASK_VEHICLE_AIM_AT_COORD: u64 = 0x044C_BF90;
     pub const IS_MODEL_A_PED: u64 = 0x0446_04E0;
     pub const NETWORK_RESURRECT_LOCAL_PLAYER: u64 = 0x04C1_5360;
 }

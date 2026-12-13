@@ -72,7 +72,8 @@ pub use rvas::{
 pub use state::{
     AIR_ENGAGE_FRAMES, AIR_FALL_TIMEOUT_MS, AIR_TIMEOUT_MS, AIR_TRIGGER_MAX_DIST_M,
     AIR_XY_CONVERGE_MIN_M, AimAction, AimInput, AimPlan, AimStateMachine, AirAction, AirInput,
-    AirPlan, AirTracker, CMD_ID_CLIMB, CMD_ID_GO_WHILE_AIMING, CMD_ID_JUMP, ClimbKind,
+    AirPlan, AirTracker, CMD_ID_CLIMB, CMD_ID_GO_WHILE_AIMING, CMD_ID_JUMP, CMD_ID_VEHICLE_AIM_AT_COORD,
+    ClimbKind, VehicleAim, VehicleAimAction,
     DiscreteEvent, DiscreteFlags, EmoteState, INFERRED_JUMP_MIN_VZ_MPS, JumpEdgeStatus,
     LocalPedState, MAX_MOVE_BLEND_RATIO, PedDiscreteState, PedGait, PedStance,
     RAGDOLL_RETRIGGER_MS, RemotePedTarget, ShotBatch, TakeoffEvent, TakeoffKind, WirePlayerState,
@@ -248,6 +249,7 @@ pub struct CopyHandle {
     pub walker: Walker,
     pub air: AirTracker,
     pub aim: AimStateMachine,
+    pub veh_aim: VehicleAim,
     pub walk_hold: WalkHold,
     pub loco_boosted: bool,
     pub applied_stance: PedStance,
@@ -359,6 +361,8 @@ pub struct DiscreteApplyOutcome {
     pub bullets_fired: u16,
     pub aim_issued: bool,
     pub aim_cleared: bool,
+    /// Drive-by aim pose given (`Some(true)`, first time) or taken off (`Some(false)`) this tick.
+    pub drive_by_aim: Option<bool>,
     pub stance_changed: bool,
     pub emote_started: bool,
     pub emote_stopped: bool,
@@ -762,12 +766,25 @@ fn read_local_player_inner(
     }
 
     // 8f. Aiming (`PLAYER::IS_PLAYER_FREE_AIMING(0)` + `get_player_comp` lock-on bit).
-    let aiming_now = on_foot && is_local_player_aiming(gt, ctx, ent_id);
+    // In a car the flag is the game's own drive-by query, so the copy can lean out (beta.11).
+    let aiming_now = if on_foot {
+        is_local_player_aiming(gt, ctx, ent_id)
+    } else {
+        handle.is_some_and(|h| {
+            crate::natives::call(
+                gt,
+                ctx.base,
+                ctx.rvas.get("native.is_ped_doing_driveby").unwrap_or(crate::natives::rva::IS_PED_DOING_DRIVEBY),
+                &[crate::natives::Arg::Handle(h)],
+            )
+            .is_some_and(crate::natives::ret_bool)
+        })
+    };
     if let Some(c) = cache.as_deref_mut() {
         let now = std::time::Instant::now();
         let aim = held(&mut c.aim_seen, aiming_now, now);
         let shoot = held(&mut c.shoot_seen, discrete.contains(DiscreteFlags::SHOOTING), now);
-        discrete.set(DiscreteFlags::AIMING, on_foot && aim);
+        discrete.set(DiscreteFlags::AIMING, aim);
         if shoot {
             discrete.set(DiscreteFlags::SHOOTING, true);
         }
@@ -1411,6 +1428,7 @@ pub fn spawn_player_copy(
         walker: Walker::default(),
         air: AirTracker::default(),
         aim: AimStateMachine::default(),
+        veh_aim: VehicleAim::default(),
         walk_hold: WalkHold::Normal,
         loco_boosted: false,
         applied_stance: PedStance::Standing,
@@ -2298,6 +2316,7 @@ pub fn apply_discrete_state(
                     out.killed = true;
                 }
                 copy.aim.reset();
+                copy.veh_aim.reset();
                 copy.air.reset();
                 copy.walk_hold = WalkHold::Busy;
                 out.hold = WalkHold::Busy;
@@ -2467,6 +2486,44 @@ pub fn apply_discrete_state(
                 }
             }
         }
+        // Drive-by pose (beta.11): the game's seated aim task leans the copy out toward the
+        // shooter's aim point; it fires nothing, the zero-damage bullets above stay the shots.
+        let remote_aiming = next.discrete_flags.contains(DiscreteFlags::AIMING)
+            || next.discrete_flags.contains(DiscreteFlags::SHOOTING)
+            || (next.flags & (ped_flag::AIMING | ped_flag::SHOOTING)) != 0;
+        if let Some(h) = handle {
+            let here = match ctx.ped_slab {
+                Some(slab) => read_matrix_in_slab(slab, ped as usize, ctx.rvas).or_else(|| read_matrix_veh(ped as usize, ctx.rvas)),
+                None => read_matrix_veh(ped as usize, ctx.rvas),
+            }
+            .map_or(next.pos, |t| t.pos);
+            let aim_at = next
+                .aim_target
+                .filter(|t| t.iter().all(|v| v.is_finite()) && *t != [0.0; 3])
+                .unwrap_or([f32::NAN; 3]);
+            let task_ended = copy.veh_aim.needs_status_check()
+                && get_script_task_status(gt, ctx, h, CMD_ID_VEHICLE_AIM_AT_COORD).is_some_and(|s| s >= 3);
+            let enabled = opts.sync_aim && next.weapon_hash != 0;
+            let was_aiming = copy.veh_aim.is_active();
+            match copy.veh_aim.step(enabled, remote_aiming, here, aim_at, task_ended) {
+                VehicleAimAction::Issue(at) => {
+                    let rva = ctx.rvas.get("native.task_vehicle_aim_at_coord").unwrap_or(crate::natives::rva::TASK_VEHICLE_AIM_AT_COORD);
+                    if crate::natives::call(gt, ctx.base, rva, &[crate::natives::Arg::Handle(h), crate::natives::Arg::Vec3(at)]).is_some() {
+                        out.aim_issued = true;
+                        if !was_aiming {
+                            out.drive_by_aim = Some(true);
+                        }
+                    }
+                }
+                // Primary tasks only: a plain clear keeps the copy in its seat (clear-immediately ejects).
+                VehicleAimAction::Clear => {
+                    let _ = clear_ped_tasks_advanced(gt, ctx, handle, false, true, false, false);
+                    out.aim_cleared = true;
+                    out.drive_by_aim = Some(false);
+                }
+                VehicleAimAction::None => {}
+            }
+        }
         copy.aim.reset();
         copy.air.reset();
         copy.active_emote = None;
@@ -2474,6 +2531,8 @@ pub fn apply_discrete_state(
         out.hold = WalkHold::InVehicle;
         return out;
     }
+    // Out of the car the exit task replaced the seated aim task.
+    copy.veh_aim.reset();
 
     // Sustained ragdoll retrigger while remote stays ragdolled.
     let remote_ragdoll = next.discrete_flags.contains(DiscreteFlags::RAGDOLL)
@@ -3795,6 +3854,45 @@ pub fn place_ped_kinematic_root(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vehicle_aim_issues_renews_and_clears() {
+        use super::state::{AIM_RELEASE_GRACE_FRAMES, AIM_RENEW_MIN_FRAMES};
+        use super::{VehicleAim, VehicleAimAction as A};
+        let here = [0.0, 0.0, 0.0];
+        let ahead = [0.0, 30.0, 0.0];
+        let side = [30.0, 0.0, 0.0];
+        let mut v = VehicleAim::default();
+        // Unarmed / not aiming: nothing, and no clear for a task never given.
+        assert_eq!(v.step(false, true, here, ahead, false), A::None);
+        assert_eq!(v.step(true, false, here, ahead, false), A::None);
+        assert_eq!(v.step(true, true, here, ahead, false), A::Issue(ahead));
+        // Same direction: held; a big turn renews only after the minimum age.
+        assert_eq!(v.step(true, true, here, ahead, false), A::None);
+        for _ in 2..AIM_RENEW_MIN_FRAMES {
+            assert_eq!(v.step(true, true, here, side, false), A::None);
+        }
+        assert_eq!(v.step(true, true, here, side, false), A::Issue(side));
+        // A task the game dropped is given again (after the same minimum age).
+        assert!(!v.needs_status_check());
+        for _ in 1..AIM_RENEW_MIN_FRAMES {
+            assert_eq!(v.step(true, true, here, side, false), A::None);
+        }
+        assert!(v.needs_status_check());
+        assert_eq!(v.step(true, true, here, side, true), A::Issue(side));
+        // No aim point (NaN): nothing is given, and a given pose is kept, not dropped.
+        let mut w = VehicleAim::default();
+        assert_eq!(w.step(true, true, here, [f32::NAN; 3], false), A::None);
+        assert!(!w.is_active());
+        assert_eq!(v.step(true, true, here, [f32::NAN; 3], false), A::None);
+        assert!(v.is_active());
+        // Release: held through the grace frames, then cleared once.
+        for _ in 0..AIM_RELEASE_GRACE_FRAMES - 1 {
+            assert_eq!(v.step(true, false, here, side, false), A::None);
+        }
+        assert_eq!(v.step(true, false, here, side, false), A::Clear);
+        assert_eq!(v.step(true, false, here, side, false), A::None);
+    }
+
     #[test]
     fn aim_reading_is_held_over_short_dropouts() {
         let t0 = std::time::Instant::now();

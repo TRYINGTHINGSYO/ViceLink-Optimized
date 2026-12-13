@@ -1380,6 +1380,75 @@ impl AimStateMachine {
     }
 }
 
+/// `TASK_VEHICLE_AIM_AT_COORD` script command (handler `0x044CBF90` passes it to the task giver).
+pub const CMD_ID_VEHICLE_AIM_AT_COORD: u32 = 0xC8;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VehicleAimAction {
+    None,
+    Issue([f32; 3]),
+    Clear,
+}
+
+/// Seated aim (drive-by lean-out) of a copy: same grace, renew and turn rules as on foot. It
+/// counts its own steps: seated copies skip the movement step that advances `CopyHandle::frame`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VehicleAim {
+    frame: u64,
+    active: bool,
+    grace_left: u8,
+    last_issue_frame: u64,
+    last_dir: [f32; 3],
+}
+
+impl VehicleAim {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
+
+    pub const fn needs_status_check(&self) -> bool {
+        self.active && (self.frame + 1).saturating_sub(self.last_issue_frame) >= AIM_STATUS_MIN_AGE_FRAMES
+    }
+
+    /// One call per tick. `aiming` = the shooter aims or shoots this packet; `task_ended` = the game task is gone.
+    pub fn step(&mut self, enabled: bool, aiming: bool, here: [f32; 3], aim_at: [f32; 3], task_ended: bool) -> VehicleAimAction {
+        self.frame += 1;
+        let frame = self.frame;
+        if aiming {
+            self.grace_left = AIM_RELEASE_GRACE_FRAMES;
+        } else {
+            self.grace_left = self.grace_left.saturating_sub(1);
+        }
+        let d = [aim_at[0] - here[0], aim_at[1] - here[1], aim_at[2] - here[2]];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let want = enabled && (aiming || self.grace_left > 0);
+        // A packet without an aim point keeps the pose it has instead of dropping it.
+        if want && !(len.is_finite() && len > 1e-3) {
+            return VehicleAimAction::None;
+        }
+        if !want {
+            let was = self.active;
+            self.reset();
+            return if was { VehicleAimAction::Clear } else { VehicleAimAction::None };
+        }
+        let dir = [d[0] / len, d[1] / len, d[2] / len];
+        let dot = dir[0] * self.last_dir[0] + dir[1] * self.last_dir[1] + dir[2] * self.last_dir[2];
+        let age = frame.saturating_sub(self.last_issue_frame);
+        let renew = age >= AIM_RENEW_MIN_FRAMES && (dot < AIM_DIR_COS_THRESH || task_ended);
+        if self.active && !renew {
+            return VehicleAimAction::None;
+        }
+        self.active = true;
+        self.last_issue_frame = frame;
+        self.last_dir = dir;
+        VehicleAimAction::Issue(aim_at)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Jump / climb / vault / fall tracker (`TASK_JUMP` 0x70, `TASK_CLIMB` 0x13)
 // ---------------------------------------------------------------------------

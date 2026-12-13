@@ -2107,6 +2107,7 @@ impl SyncModule for PlayerSyncModule {
             let mut teleport_log: Option<String> = None;
             let mut seat_log: Option<String> = None;
             let mut jump_log: Option<String> = None;
+            let mut drive_by_log: Option<String> = None;
             let mut looks_log: Option<String> = None;
             let mut pose_log: Option<String> = None;
 
@@ -2859,6 +2860,14 @@ impl SyncModule for PlayerSyncModule {
                 if disc_out.bullets_fired > 0 {
                     self.combat.counters.bullets_mirrored += u32::from(disc_out.bullets_fired);
                 }
+                if let Some(on) = disc_out.drive_by_aim {
+                    drive_by_log = Some(format!(
+                        "[players] copy of '{}' (#{player_id}) {} (weapon={:#x})",
+                        remote.name,
+                        if on { "leans out to aim from the car" } else { "stops aiming from the car" },
+                        target.weapon_hash
+                    ));
+                }
                 let jump_diag = disc_out.jump_edge_status.or_else(|| {
                     disc_out
                         .air_entered_fallback
@@ -3182,6 +3191,9 @@ impl SyncModule for PlayerSyncModule {
                 self.log_info(ctx.logger, msg);
             }
             if let Some(msg) = jump_log {
+                self.log_info(ctx.logger, msg);
+            }
+            if let Some(msg) = drive_by_log {
                 self.log_info(ctx.logger, msg);
             }
             if let Some(msg) = teleport_log {

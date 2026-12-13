@@ -4,6 +4,14 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 1.0.2-beta.11 (Vice Link, test build) — 2026-12-13
+
+### Fixes
+- **Drive-by pose:** a player shooting or aiming from a car now leans out of the window on the other screen and points where they aim. Aiming from a car is now sent (it was only sent on foot), and the copy uses the game's own seated-aim task, which fires nothing: the mirrored shots stay harmless. When the player stops, the copy sits back in its seat.
+
+### Under the hood
+- Same protocol as beta.10 (4): beta.10 and beta.11 play together, but both players need beta.11 to see the lean-out.
+
 ## 1.0.2-beta.10 (Vice Link, test build) — 2026-12-13
 
 ### Fixes
