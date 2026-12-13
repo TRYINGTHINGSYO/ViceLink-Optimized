@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! GPU-ready quad instance and color primitives shared between layout and D3D12 rendering.
 
-/// Atlas dimensions: `256 × 128` `DXGI_FORMAT_R8_UNORM` = 32 KiB VRAM.
-pub const ATLAS_WIDTH: u32 = 256;
-pub const ATLAS_HEIGHT: u32 = 128;
+/// Atlas dimensions: `512 × 256` `DXGI_FORMAT_R8_UNORM` = 128 KiB VRAM (0.15.0: + display tier).
+pub const ATLAS_WIDTH: u32 = 512;
+pub const ATLAS_HEIGHT: u32 = 256;
 pub const ATLAS_BYTE_SIZE: usize = (ATLAS_WIDTH as usize) * (ATLAS_HEIGHT as usize);
 
 /// Maximum quads per draw call (`2048 × 32 B = 64 KiB` per ring slot; 4 slots = 256 KiB total).
@@ -24,6 +24,19 @@ pub const FLAG_ICON: u32 = 1 << 1;
 
 /// Flag bit 2: plain rect with rounded corners; the radius in px is in bits 8..15 (0.14.0).
 pub const FLAG_ROUNDED: u32 = 1 << 2;
+
+/// Flag bit 3: rounded outline only; `uv_min[0] / 16` is the line width in px.
+/// Shape quads (bits 3..5) carry parameters in the uv fields and never sample the font atlas.
+pub const FLAG_OUTLINE: u32 = 1 << 3;
+
+/// Flag bit 4: soft shadow of a rounded rect inset by `uv_min[1] / 16` px (the blur) on each side.
+pub const FLAG_SOFT: u32 = 1 << 4;
+
+/// Flag bit 5: vertical gradient from `rgba` (top) to the color packed in `uv_max` (bottom).
+pub const FLAG_GRADIENT: u32 = 1 << 5;
+
+/// Any shape flag (the uv fields hold parameters, not atlas coordinates).
+pub const SHAPE_FLAGS: u32 = FLAG_OUTLINE | FLAG_SOFT | FLAG_GRADIENT;
 
 /// Straight (non-premultiplied) 8-bit sRGB RGBA color.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -100,6 +113,23 @@ impl QuadInstance {
     pub fn rounded_rect(x: f32, y: f32, w: f32, h: f32, radius: f32, white_uv: [u16; 2], color: Rgba) -> Self {
         let r = radius.min(w.min(h) * 0.5).clamp(0.0, 255.0).round() as u32;
         Self { flags: FLAG_ROUNDED | (r << 8), ..Self::rect(x, y, w, h, white_uv, color) }
+    }
+
+    /// A shape quad: rounded rect of `radius` with `extra` shape flags; `line` (outline width) and
+    /// `blur` (soft shadow) in px, `bottom` the gradient's bottom color.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape(x: f32, y: f32, w: f32, h: f32, radius: f32, extra: u32, line: f32, blur: f32, top: Rgba, bottom: Rgba) -> Self {
+        let r = radius.min(w.min(h) * 0.5).clamp(0.0, 255.0).round() as u32;
+        let p = |v: f32| (v * 16.0).clamp(0.0, 65535.0).round() as u16;
+        let b = bottom.to_u32();
+        Self {
+            pos_px: [x, y],
+            size_px: [w, h],
+            uv_min: [p(line), p(blur)],
+            uv_max: [(b & 0xFFFF) as u16, (b >> 16) as u16],
+            rgba: top.to_u32(),
+            flags: FLAG_ROUNDED | (extra & SHAPE_FLAGS) | (r << 8),
+        }
     }
 
     #[inline]

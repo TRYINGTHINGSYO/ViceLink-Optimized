@@ -58,9 +58,9 @@ pub struct NameplateEntry {
 /// Friend name color (matches the menu's signal green).
 pub const COLOR_NAMEPLATE_FRIEND: Rgba = Rgba::new(120, 230, 150, 245);
 const BAR_BG: Rgba = Rgba::new(8, 10, 14, 170);
-const BAR_GREEN: Rgba = Rgba::new(72, 206, 118, 235);
-const BAR_AMBER: Rgba = Rgba::new(234, 179, 58, 235);
-const BAR_RED: Rgba = Rgba::new(224, 82, 82, 235);
+const BAR_GREEN: Rgba = Rgba::new(91, 214, 138, 240);
+const BAR_AMBER: Rgba = Rgba::new(242, 184, 75, 240);
+const BAR_RED: Rgba = Rgba::new(242, 109, 109, 240);
 
 /// Fill color of a health bar at `pct`.
 pub fn health_bar_color(pct: u8) -> Rgba {
@@ -170,10 +170,11 @@ pub fn build_nameplate_quads(
             // Name sits above the bar so the bar stays at the head anchor.
             let by = (anchor_y - bh).round();
             let ty = (by - ext.height - (2.0 * scale).round()).round();
-            builder.push_rect(bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0, BAR_BG);
+            // 0.15.0: a rounded track with a rounded fill.
+            builder.push_round_rect(bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0, (bh + 2.0) * 0.5, BAR_BG);
             let fill = (bw * f32::from(pct.min(100)) / 100.0).round();
             if fill > 0.0 {
-                builder.push_rect(bx, by, fill, bh, health_bar_color(pct));
+                builder.push_round_rect(bx, by, fill.max(bh), bh, bh * 0.5, health_bar_color(pct));
             }
             builder.push_text(tx, ty, font_px, &entry.label, color, true);
         } else {

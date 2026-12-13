@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! 1v1 duel overlay (0.7.0), in the Vice Link look (night panels, neon pink for you, cyan for
-//! them):
+//! 1v1 duel overlay (0.7.0; glass cards since 0.15.0), rose for you, cyan for them:
 //! - the invite card (top centre) with key caps and a shrinking time bar;
 //! - the score bar (top centre) with block-font scores and one pip per kill;
 //! - big block-font text in the centre: 3, 2, 1, FIGHT (pops in, glows) and VICTORY / DEFEAT;
@@ -12,19 +11,15 @@
 use crate::layout::QuadBuilder;
 use crate::model::{DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone};
 use crate::quad::Rgba;
+use crate::theme::{self as t, fade};
 
-const PANEL: Rgba = Rgba::new(14, 7, 26, 228);
-const PINK: Rgba = Rgba::new(255, 120, 170, 255);
-const CYAN: Rgba = Rgba::new(110, 230, 255, 255);
+const PINK: Rgba = crate::theme::ACCENT;
+const CYAN: Rgba = crate::theme::CYAN;
 const GOLD: Rgba = Rgba::new(255, 210, 110, 255);
 const RED: Rgba = Rgba::new(255, 82, 96, 255);
-const TEXT: Rgba = Rgba::new(244, 238, 250, 255);
-const MUTED: Rgba = Rgba::new(176, 160, 196, 235);
+const TEXT: Rgba = crate::theme::TEXT;
+const MUTED: Rgba = crate::theme::MUTED;
 const PIP_OFF: Rgba = Rgba::new(255, 255, 255, 34);
-
-fn fade(c: Rgba, a: u8) -> Rgba {
-    Rgba::new(c.r, c.g, c.b, ((u16::from(c.a) * u16::from(a)) / 255) as u8)
-}
 
 fn tone(t: DuelTone) -> Rgba {
     match t {
@@ -92,7 +87,7 @@ pub(crate) fn block_text(b: &mut QuadBuilder<'_>, x: f32, y: f32, cell: f32, tex
                     }
                     let (cx, cy) = (pen + c as f32 * cell + dx, y + r as f32 * cell);
                     if pass {
-                        b.push_rect((cx - halo).round(), (cy - halo).round(), tile + halo * 2.0, tile + halo * 2.0, fade(color, 34));
+                        b.push_shadow(cx.round(), cy.round(), tile, tile, tile * 0.3, halo, 0.0, fade(color, 60));
                     } else {
                         b.push_rect(cx.round(), cy.round(), tile.round().max(1.0), tile.round().max(1.0), color);
                     }
@@ -123,69 +118,65 @@ fn centered(b: &mut QuadBuilder<'_>, cx: f32, y: f32, px: f32, text: &str, color
     b.push_text((cx - w / 2.0).round(), y, px, text, color, true);
 }
 
-/// A key cap ("Y") followed by its label ("ACCEPT"); returns the width used.
-fn key_chip(b: &mut QuadBuilder<'_>, x: f32, y: f32, scale: f32, key: &str, label: &str, color: Rgba) -> f32 {
-    let px = (13.0 * scale).round();
-    let pad = (7.0 * scale).round();
-    let kw = b.atlas().measure_text(px, key).width.max(px * 0.7) + pad * 2.0;
-    let h = px + pad * 1.3;
-    b.push_rect(x, y, kw, h, fade(color, 235));
-    b.push_rect(x, y + h - (2.0 * scale).round(), kw, (2.0 * scale).round(), Rgba::new(0, 0, 0, 90));
-    let tw = b.atlas().measure_text(px, key).width;
-    b.push_text((x + (kw - tw) / 2.0).round(), (y + pad * 0.55).round(), px, key, Rgba::new(26, 6, 30, 255), false);
-    let lx = x + kw + (7.0 * scale).round();
-    b.push_text(lx, (y + pad * 0.55).round(), px, label, TEXT, true);
-    lx + b.atlas().measure_text(px, label).width - x
+/// A thin pink | cyan rule along the top of a card, kept inside its rounded corners.
+fn split_rule(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, scale: f32) {
+    let inset = (16.0 * scale).round();
+    let h = (2.0 * scale).round().max(2.0);
+    let half = (w - inset * 2.0) / 2.0;
+    b.push_round_rect(x + inset, y, half, h, h * 0.5, PINK);
+    b.push_round_rect(x + inset + half, y, half, h, h * 0.5, CYAN);
 }
 
 fn invite(b: &mut QuadBuilder<'_>, i: &DuelInviteCard, vw: f32, scale: f32) {
-    let w = (440.0 * scale).round().min(vw - 32.0 * scale);
-    let h = (118.0 * scale).round();
+    let w = (460.0 * scale).round().min(vw - 32.0 * scale);
+    let h = (128.0 * scale).round();
     let x = ((vw - w) / 2.0).round();
-    let y = (96.0 * scale).round();
-    let pad = (16.0 * scale).round();
-    let edge = (3.0 * scale).round().max(2.0);
-    b.push_rect(x, y, w, h, PANEL);
-    b.push_rect(x, y, w * 0.5, edge, PINK);
-    b.push_rect(x + w * 0.5, y, w * 0.5, edge, CYAN);
+    // Below the score bar and its warning pill when both are up.
+    let y = (160.0 * scale).round();
+    let pad = (18.0 * scale).round();
+    t::panel(b, x, y, w, h, 14.0, t::SURFACE_SOLID, scale, 255);
+    split_rule(b, x, y, w, scale);
     // "1V1" in block font as the card's emblem.
     let cell = (4.0 * scale).round().max(2.0);
     let emblem = if i.teleport { "GO" } else { "1V1" };
-    block_text(b, x + pad, y + pad + (2.0 * scale).round(), cell, emblem, if i.teleport { CYAN } else { PINK }, true);
-    let tx = x + pad + block_width(emblem, cell) + (18.0 * scale).round();
-    let small = (12.0 * scale).round();
-    b.push_text(tx, y + pad, small, if i.teleport { "TELEPORT REQUEST" } else { "CHALLENGE" }, fade(CYAN, 235), false);
-    let line_px = (16.0 * scale).round();
+    block_text(b, x + pad, y + pad + (4.0 * scale).round(), cell, emblem, if i.teleport { CYAN } else { PINK }, true);
+    let tx = x + pad + block_width(emblem, cell) + (20.0 * scale).round();
+    let small = (11.0 * scale).round();
+    b.push_text(tx, y + pad, small, if i.teleport { "TELEPORT REQUEST" } else { "CHALLENGE" }, CYAN, false);
+    let line_px = (17.0 * scale).round();
     let what = if i.teleport { format!("{} wants to come to you", i.from) } else { format!("{} challenges you", i.from) };
     let line = b.atlas().truncate_to_width(line_px, &what, x + w - pad - tx);
     b.push_text(tx, y + pad + small + (6.0 * scale).round(), line_px, &line, TEXT, true);
     let sub = if i.teleport { "They appear next to you".to_owned() } else { rules_line(i.first_to, i.minutes) };
-    b.push_text(tx, y + pad + small + line_px + (12.0 * scale).round(), small, &sub, MUTED, false);
-    // Keys.
-    let ky = y + h - pad - (30.0 * scale).round();
-    let used = key_chip(b, x + pad, ky, scale, &i.accept_key, "ACCEPT", CYAN);
-    key_chip(b, x + pad + used + (22.0 * scale).round(), ky, scale, &i.decline_key, "DECLINE", PINK);
+    b.push_text(tx, y + pad + small + line_px + (14.0 * scale).round(), (12.0 * scale).round(), &sub, MUTED, false);
+    // Keys, and the seconds left on the right.
+    let cap_h = (24.0 * scale).round();
+    let ky = y + h - pad - cap_h - (4.0 * scale).round();
+    let kpx = (12.0 * scale).round();
+    let used = t::key_hint(b, x + pad, ky, cap_h, kpx, &i.accept_key, "Accept", true, scale, 255);
+    t::key_hint(b, x + pad + used + (20.0 * scale).round(), ky, cap_h, kpx, &i.decline_key, "Decline", false, scale, 255);
     let secs = format!("{}s", i.seconds_left);
-    let sw = b.atlas().measure_text(small, &secs).width;
-    b.push_text(x + w - pad - sw, ky + (5.0 * scale).round(), small, &secs, MUTED, false);
+    let sw = b.atlas().measure_text(kpx, &secs);
+    b.push_text(x + w - pad - sw.width, ky + ((cap_h - sw.height) * 0.5).round(), kpx, &secs, MUTED, false);
     // Time bar along the bottom: cyan, turning red in the last third.
     let left = f32::from(i.left_permille.min(1000)) / 1000.0;
     let bar_h = (3.0 * scale).round().max(2.0);
-    b.push_rect(x, y + h - bar_h, w, bar_h, PIP_OFF);
-    b.push_rect(x, y + h - bar_h, (w * left).round(), bar_h, if left < 0.33 { RED } else { CYAN });
+    let (bx, bw, by) = (x + pad, w - pad * 2.0, y + h - (9.0 * scale).round());
+    b.push_round_rect(bx, by, bw, bar_h, bar_h * 0.5, PIP_OFF);
+    if left > 0.0 {
+        b.push_round_rect(bx, by, (bw * left).round().max(bar_h), bar_h, bar_h * 0.5, if left < 0.33 { RED } else { CYAN });
+    }
 }
 
 fn score_bar(b: &mut QuadBuilder<'_>, s: &DuelScoreBar, warning: Option<&str>, vw: f32, scale: f32) {
     let w = (520.0 * scale).round().min(vw - 32.0 * scale);
-    let h = (70.0 * scale).round();
+    let h = (92.0 * scale).round();
     let x = ((vw - w) / 2.0).round();
     let y = (12.0 * scale).round();
-    let pad = (14.0 * scale).round();
-    let edge = (3.0 * scale).round().max(2.0);
+    let pad = (16.0 * scale).round();
     let cx = x + w / 2.0;
-    b.push_rect(x, y, w, h, PANEL);
-    b.push_rect(x, y, w * 0.5, edge, PINK);
-    b.push_rect(cx, y, w * 0.5, edge, CYAN);
+    t::panel(b, x, y, w, h, 14.0, t::SURFACE, scale, 255);
+    split_rule(b, x, y, w, scale);
     let name_px = (15.0 * scale).round();
     let half = w / 2.0 - pad - (70.0 * scale).round();
     let me = b.atlas().truncate_to_width(name_px, &s.me, half);
@@ -201,18 +192,18 @@ fn score_bar(b: &mut QuadBuilder<'_>, s: &DuelScoreBar, warning: Option<&str>, v
     block_text(b, cx - gap - block_width(&ms, cell), sy, cell, &ms, PINK, true);
     block_text(b, cx + gap, sy, cell, &ts, CYAN, true);
     let small = (11.0 * scale).round();
-    centered(b, cx, sy + (8.0 * scale).round(), small, "VS", MUTED);
+    centered(b, cx, sy + (9.0 * scale).round(), small, "VS", MUTED);
     // One pip per kill needed, filling from the centre outwards.
     let n = usize::from(s.first_to.clamp(1, 20));
     let pip = (6.0 * scale).round().max(3.0);
     let pgap = (3.0 * scale).round().max(2.0);
-    let py = y + h - pad + (2.0 * scale).round();
+    let py = y + h - (14.0 * scale).round();
     for k in 0..n {
         let off = gap + k as f32 * (pip + pgap);
-        b.push_rect((cx - off - pip).round(), py, pip, pip, if k < usize::from(s.my_kills) { PINK } else { PIP_OFF });
-        b.push_rect((cx + off).round(), py, pip, pip, if k < usize::from(s.their_kills) { CYAN } else { PIP_OFF });
+        b.push_round_rect((cx - off - pip).round(), py, pip, pip, pip * 0.5, if k < usize::from(s.my_kills) { PINK } else { PIP_OFF });
+        b.push_round_rect((cx + off).round(), py, pip, pip, pip * 0.5, if k < usize::from(s.their_kills) { CYAN } else { PIP_OFF });
     }
-    let ry = py - small - (4.0 * scale).round();
+    let ry = y + (52.0 * scale).round();
     match s.secs_left {
         // The clock turns red in the last minute.
         Some(left) => centered(b, cx, ry, small, &format!("FIRST TO {}   {}:{:02}", s.first_to, left / 60, left % 60), if left <= 60 { RED } else { MUTED }),
@@ -220,10 +211,14 @@ fn score_bar(b: &mut QuadBuilder<'_>, s: &DuelScoreBar, warning: Option<&str>, v
     }
     if let Some(warn) = warning {
         let px = (14.0 * scale).round();
-        let ww = b.atlas().measure_text(px, warn).width + pad * 2.0;
-        let wy = y + h + (8.0 * scale).round();
-        b.push_rect((cx - ww / 2.0).round(), wy, ww, px + pad, fade(RED, 225));
-        centered(b, cx, wy + (pad / 2.0).round(), px, warn, TEXT);
+        let ext = b.atlas().measure_text(px, warn);
+        let ph = (32.0 * scale).round();
+        let ww = ext.width + pad * 2.0;
+        let wy = y + h + (10.0 * scale).round();
+        let wx = (cx - ww / 2.0).round();
+        b.push_shadow(wx, wy, ww, ph, ph * 0.5, (14.0 * scale).round(), (3.0 * scale).round(), t::alpha(RED, 90));
+        b.push_round_rect(wx, wy, ww, ph, ph * 0.5, fade(RED, 230));
+        b.push_text((cx - ext.width / 2.0).round(), wy + ((ph - ext.height) * 0.5).round(), px, warn, TEXT, false);
     }
 }
 
@@ -244,18 +239,24 @@ fn big_text(b: &mut QuadBuilder<'_>, big: &DuelBig, reason: &str, vw: f32, vh: f
     let cy = if end_card { vh * 0.30 } else { vh * 0.38 };
     let y = (cy - cell * 3.5).round();
     if end_card {
-        // A dark band behind the end card so it reads over anything.
-        let band = cell * 7.0 + (120.0 * scale).round();
-        b.push_rect(0.0, (y - 40.0 * scale).round(), vw, band, fade(Rgba::new(8, 3, 16, 170), a));
-        b.push_rect(0.0, (y - 40.0 * scale).round(), vw, (2.0 * scale).round(), fade(color, 200));
+        // A soft dark band behind the end card so it reads over anything (fades out at its edges).
+        let band = cell * 7.0 + (130.0 * scale).round();
+        let by = (y - 44.0 * scale).round();
+        let dark = Rgba::new(6, 8, 12, 190);
+        b.push_gradient(0.0, by - band * 0.25, vw, band * 0.25, 0.0, Rgba::new(6, 8, 12, 0), fade(dark, a));
+        b.push_rect(0.0, by, vw, band, fade(dark, a));
+        b.push_gradient(0.0, by + band, vw, band * 0.25, 0.0, fade(dark, a), Rgba::new(6, 8, 12, 0));
+        let rule_w = (120.0 * scale).round();
+        let rule_h = (3.0 * scale).round().max(2.0);
+        b.push_round_rect(((vw - rule_w) / 2.0).round(), by + (16.0 * scale).round(), rule_w, rule_h, rule_h * 0.5, fade(color, 220));
     }
     block_text(b, ((vw - w) / 2.0).round(), y, cell, &big.text, color, true);
     if end_card {
-        let px = (18.0 * scale).round();
-        let sy = y + cell * 7.0 + (22.0 * scale).round();
+        let px = (20.0 * scale).round();
+        let sy = y + cell * 7.0 + (24.0 * scale).round();
         centered(b, vw / 2.0, sy, px, &big.sub, fade(TEXT, a));
         if !reason.is_empty() {
-            centered(b, vw / 2.0, sy + px + (10.0 * scale).round(), (13.0 * scale).round(), reason, fade(MUTED, a));
+            centered(b, vw / 2.0, sy + px + (12.0 * scale).round(), (13.0 * scale).round(), reason, fade(MUTED, a));
         }
     }
 }
@@ -269,30 +270,30 @@ fn rules_line(first_to: u8, minutes: u16) -> String {
 pub(crate) fn prompt(b: &mut QuadBuilder<'_>, text: &str, vw: f32, vh: f32, scale: f32) {
     let (key, label) = text.split_once('\t').unwrap_or((text, ""));
     let key_px = (12.0 * scale).round();
-    let label_px = (13.0 * scale).round();
-    let pad = (5.0 * scale).round();
-    let kw = b.atlas().measure_text(key_px, key).width;
+    let label_px = (14.0 * scale).round();
+    let cap_h = (26.0 * scale).round();
+    let pad = (10.0 * scale).round();
+    let kw = (b.atlas().measure_text(key_px, key).width + (14.0 * scale).round()).max(cap_h).round();
     let lw = b.atlas().measure_text(label_px, label).width;
-    let cap_w = (kw + pad * 2.0).max(key_px + pad * 2.0).round();
-    let cap_h = (key_px + pad * 1.6).round();
-    let gap = (8.0 * scale).round();
-    let right = vw - (22.0 * scale).round();
-    let y = (vh - (44.0 * scale).round() - cap_h).round();
-    let lx = (right - lw).round();
-    let cx = (lx - gap - cap_w).round();
-    if cx < 0.0 || y < 0.0 {
+    let h = cap_h + pad;
+    let w = (pad * 0.5 + kw + (10.0 * scale).round() + lw + pad * 1.4).round();
+    let x = (vw - (22.0 * scale).round() - w).round();
+    let y = (vh - (40.0 * scale).round() - h).round();
+    if x < 0.0 || y < 0.0 {
         return;
     }
-    let edge = (1.0 * scale).round().max(1.0);
-    b.push_rect(cx - edge, y - edge, cap_w + edge * 2.0, cap_h + edge * 2.0, KEY_RIM);
-    b.push_rect(cx, y, cap_w, cap_h, KEY_FACE);
-    b.push_text((cx + (cap_w - kw) / 2.0).round(), y + ((cap_h - key_px) / 2.0).round(), key_px, key, KEY_TEXT, false);
-    b.push_text(lx, y + ((cap_h - label_px) / 2.0).round(), label_px, label, TEXT, true);
+    t::panel(b, x, y, w, h, h / scale / 2.0, t::SURFACE, scale, 255);
+    let cx = x + (pad * 0.5).round();
+    let cy = y + (pad * 0.5).round();
+    b.push_round_rect(cx, cy, kw, cap_h, cap_h * 0.5, KEY_FACE);
+    let ke = b.atlas().measure_text(key_px, key);
+    b.push_text((cx + (kw - ke.width) / 2.0).round(), (cy + (cap_h - ke.height) / 2.0).round(), key_px, key, KEY_TEXT, false);
+    let le = b.atlas().measure_text(label_px, label);
+    b.push_text(cx + kw + (10.0 * scale).round(), (y + (h - le.height) / 2.0).round(), label_px, label, TEXT, true);
 }
 
-/// Key cap: light face, dark letter, thin rim (the game's button-hint look).
-const KEY_RIM: Rgba = Rgba::new(0, 0, 0, 120);
-const KEY_FACE: Rgba = Rgba::new(236, 238, 242, 235);
+/// Key cap: light face, dark letter (the game's button-hint look).
+const KEY_FACE: Rgba = Rgba::new(236, 238, 242, 245);
 const KEY_TEXT: Rgba = Rgba::new(16, 18, 24, 255);
 
 #[cfg(test)]
