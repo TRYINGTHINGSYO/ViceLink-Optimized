@@ -51,7 +51,7 @@ pub enum SessionEvent {
     Info { text: String },
     /// Where players come back after a death (position, heading in degrees).
     SpawnPoints(Vec<([f32; 3], f32)>),
-    /// Teleport granted: go next to player `to`, who was at `pos` (beta.5).
+    /// Teleport granted: go next to player `to`, who was at `pos` (0.5.0).
     Teleport { to: u16, pos: [f32; 3] },
     /// Player `from` asks to teleport to us (`/accept` or `/deny`).
     TeleportAsk { from: u16 },

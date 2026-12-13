@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The player's profile (`<data_dir>\player_profile.ini`, beta.5): the character this player
+//! The player's profile (`<data_dir>\player_profile.ini`, 0.5.0): the character this player
 //! plays in multiplayer, its look, and up to [`MAX_SAVED`] saved characters.
 //!
 //! The story leads (Jason, Lucia) are never a valid MP character ([`is_story_lead`]): they stay

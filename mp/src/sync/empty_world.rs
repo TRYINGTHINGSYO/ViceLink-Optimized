@@ -5,7 +5,8 @@
 //! GotTwoApples MP works standalone without requiring the trainer menu:
 //! - While a session is active and `empty_world` is enabled in MP Settings (`mp.ini`, default `on`):
 //!   - Writes ped and vehicle population densities to `0.0` every game tick (cheap VEH writes).
-//!   - Runs [`vicelink_game::population::AmbientClearer`] incrementally (`radius = 150 m`),
+//!   - Runs [`vicelink_game::population::AmbientClearer`] incrementally (`radius = 400 m`, only what the camera cannot
+//!     show; trains never),
 //!     excluding all live MP copies (`sync::world::with_world`: `vehicle_copies[*].entity`,
 //!     `player_copies[*].entity`) and `local_vehicle_entity` (in addition to `AmbientClearer`'s
 //!     built-in skips for local ped, local vehicle + occupants, dead slots, and player peds).
@@ -207,6 +208,9 @@ pub struct EmptyWorldModule {
     summary_window_start: Option<Instant>,
     window_peds_removed: u64,
     window_vehs_removed: u64,
+    /// Kept this window because the camera may show them / because they are trains.
+    window_kept_in_view: u64,
+    window_trains_kept: u64,
     session_peds_removed: u64,
     session_vehs_removed: u64,
     // Once-per-session pool slab discovery & first-time-per-reason early-return diagnostics.
@@ -256,6 +260,8 @@ impl EmptyWorldModule {
             summary_window_start: None,
             window_peds_removed: 0,
             window_vehs_removed: 0,
+            window_kept_in_view: 0,
+            window_trains_kept: 0,
             session_peds_removed: 0,
             session_vehs_removed: 0,
             veh_slab_logged: false,
@@ -601,6 +607,8 @@ impl SyncModule for EmptyWorldModule {
             let v = u64::from(report.vehicles_removed);
             self.window_peds_removed += p;
             self.window_vehs_removed += v;
+            self.window_kept_in_view += u64::from(report.kept_in_view);
+            self.window_trains_kept += u64::from(report.trains_kept);
             self.session_peds_removed += p;
             self.session_vehs_removed += v;
         }
@@ -613,12 +621,14 @@ impl SyncModule for EmptyWorldModule {
             self.log_info(
                 ctx.logger,
                 format!(
-                    "[empty_world] 30s summary: removed {win_total} entities (peds={}, vehs={}; session total={ses_total})",
-                    self.window_peds_removed, self.window_vehs_removed,
+                    "[empty_world] 30s summary: removed {win_total} entities (peds={}, vehs={}; session total={ses_total}); left alone: {} checks in view, {} train checks",
+                    self.window_peds_removed, self.window_vehs_removed, self.window_kept_in_view, self.window_trains_kept,
                 ),
             );
             self.window_peds_removed = 0;
             self.window_vehs_removed = 0;
+            self.window_kept_in_view = 0;
+            self.window_trains_kept = 0;
             self.summary_window_start = Some(ctx.now);
         }
     }
@@ -784,6 +794,7 @@ mod tests {
             vehicles_removed: 1,
             slots_scanned: 96,
             early_return: None,
+            ..ClearStepReport::default()
         });
         let mut m = EmptyWorldModule::with_backend(Box::new(backend), Arc::clone(&enabled), None);
 
@@ -928,6 +939,7 @@ mod tests {
             vehicles_removed: 2,
             slots_scanned: 96,
             early_return: None,
+            ..ClearStepReport::default()
         });
         let mut m = EmptyWorldModule::with_backend(
             Box::new(backend),

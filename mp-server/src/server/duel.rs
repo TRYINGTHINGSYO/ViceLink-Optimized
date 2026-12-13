@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! 1v1 duels (beta.7). The server is the referee:
+//! 1v1 duels (0.7.0). The server is the referee:
 //! - `/duel <player>` sends an invite (answered with `/duel accept` / `/duel deny`, or `/accept` /
 //!   `/deny`, within [`DUEL_INVITE_TTL`]).
 //! - While a duel runs, only its two players can hurt each other ([`Duels::hit_allowed`]),

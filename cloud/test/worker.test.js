@@ -22,7 +22,7 @@ const req = (method, path, body, headers = {}) =>
   });
 const hb = (over = {}) => ({
   server_id: "a".repeat(32), secret: "s3cret-token", name: "Vice Nights", host_name: "Tide",
-  players: 2, max_players: 16, mp_version: "1.0.2-beta.5", proto_version: 3, port: 27460, uses_tunnel: false, ...over,
+  players: 2, max_players: 16, mp_version: "0.5.0", proto_version: 3, port: 27460, uses_tunnel: false, ...over,
 });
 
 test("heartbeat, list, rate limit, secret, delete: same contract as master/", async () => {

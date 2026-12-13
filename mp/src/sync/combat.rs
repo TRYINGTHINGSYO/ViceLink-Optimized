@@ -58,7 +58,7 @@ pub fn session_pvp() -> bool {
     SESSION_PVP.load(Ordering::Acquire)
 }
 
-/// Whether hits between us and `player_id` count (beta.7): in a duel only our opponent, and
+/// Whether hits between us and `player_id` count (0.7.0): in a duel only our opponent, and
 /// nobody in someone else's duel; otherwise the host's PvP switch. The server applies the same rule.
 pub fn pvp_with(player_id: u16) -> bool {
     crate::duel::pvp_with(player_id, session_pvp())
@@ -231,9 +231,9 @@ struct CopyWeapon {
 
 /// Retry delay for a weapon the game refused to give.
 pub const WEAPON_RETRY: Duration = Duration::from_millis(250);
-/// How often a copy's real weapon is read back (beta.3: copies seen holding a gun the player did not).
+/// How often a copy's real weapon is read back (0.3.0: copies seen holding a gun the player did not).
 pub const WEAPON_VERIFY: Duration = Duration::from_secs(3);
-/// After a give, the first read-back comes this soon (beta.8 log: a copy showed the old weapon
+/// After a give, the first read-back comes this soon (0.8.0 log: a copy showed the old weapon
 /// for 1.7 s until the 3 s check noticed the equip had not taken).
 pub const WEAPON_CHECK_AFTER_GIVE: Duration = Duration::from_millis(500);
 
@@ -274,7 +274,7 @@ impl CombatState {
         if !pvp || drop < MIN_REPORTED_DAMAGE {
             return None;
         }
-        // The game's own "damaged by" record (beta.10) is the proof; "we attacked recently" stays
+        // The game's own "damaged by" record (0.10.0) is the proof; "we attacked recently" stays
         // as the fallback when that read is unavailable.
         if damaged_by_us {
             let weapon = self.last_local_melee.into_iter().chain(self.last_local_shot).max_by_key(|(at, _)| *at).map_or(0, |(_, w)| w);

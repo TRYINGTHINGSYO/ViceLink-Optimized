@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! 1v1 duel overlay (beta.7), in the Vice Link look (night panels, neon pink for you, cyan for
+//! 1v1 duel overlay (0.7.0), in the Vice Link look (night panels, neon pink for you, cyan for
 //! them):
 //! - the invite card (top centre) with key caps and a shrinking time bar;
 //! - the score bar (top centre) with block-font scores and one pip per kill;

@@ -57,8 +57,8 @@ const DEFAULT_METAPED_PART_CAT_OFF: u64 = 0x54;
 // Pure appearance types, diffing, and compact encoding
 // ---------------------------------------------------------------------------
 
-/// Base-body categories that ARE sent (beta.10): hair, hair colour, head, eyes, brows, lashes,
-/// teeth and upper/lower body (JOAAT of the category names). beta.9 sent none of them, so copies
+/// Base-body categories that ARE sent (0.10.0): hair, hair colour, head, eyes, brows, lashes,
+/// teeth and upper/lower body (JOAAT of the category names). 0.9.0 sent none of them, so copies
 /// kept the random hair and face of their spawn.
 pub const SENT_BASE_CATS: [u32; 9] = [
     0x864b_03ae, // hair
@@ -826,7 +826,7 @@ fn read_ped_metaped_type(_gt: &GameThread, ctx: &PedContext<'_>, ped: u64) -> u8
 }
 
 /// Every outfit (look) hash filed under `metaped_key` in `g_MetaPedOutfitStore`, in store order
-/// (beta.5 character picker). Same bucket walk as [`first_metaped_outfit_for_key`].
+/// (0.5.0 character picker). Same bucket walk as [`first_metaped_outfit_for_key`].
 pub fn list_metaped_outfits_for_key(ctx: &PedContext<'_>, metaped_key: u32) -> Vec<u32> {
     let mut out = Vec::new();
     let Some(store_rva) = ctx.rvas.get("meta_ped_outfit_store") else { return out };
@@ -970,7 +970,7 @@ pub fn read_ped_outfit_hash(_gt: &GameThread, ctx: &PedContext<'_>, ent_id: u32)
     Some(veh_read::<u32>((slot0 + 0x3e0) as usize).unwrap_or(0))
 }
 
-/// `(category, item)` of the base-body parts the last [`read_worn_items`] left out (beta.9 log:
+/// `(category, item)` of the base-body parts the last [`read_worn_items`] left out (0.9.0 log:
 /// to see whether hair / head are among them, since those are never sent to other players).
 static LAST_BASE_SKIPPED: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
 

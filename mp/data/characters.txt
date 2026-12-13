@@ -1,4 +1,4 @@
-# GotTwoApples MP character list (beta.5): category|model name.
+# GotTwoApples MP character list (0.5.0): category|model name.
 # From Kerosene's peds.txt (https://github.com/ACDevkit/Kerosene), MIT licence: see LICENSE-Kerosene.txt.
 # Only people (no animals, no story leads). Each model is checked in game (IS_MODEL_A_PED) before it is shown.
 Story Characters|cs_abe_gonzales

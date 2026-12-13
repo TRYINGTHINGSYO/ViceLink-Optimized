@@ -488,11 +488,11 @@ pub enum EventPayload {
     /// The sender's stable friend id (random per install, never 0). Its last 4 decimal digits
     /// are the `#1234` part of the friend code.
     FriendId { id: u64 },
-    /// Server -> client (NPC sync, beta.8, only to `NPC_SYNC` clients): the receiver's zone.
+    /// Server -> client (NPC sync, 0.8.0, only to `NPC_SYNC` clients): the receiver's zone.
     /// `owner_id` = the player whose ambient people the receiver sees (its own id: it owns its
     /// zone); `followers` = how many players follow the receiver's zone (0 unless it owns one).
     ZoneState { owner_id: u16, followers: u8 },
-    /// The weapons the sender carries (at most [`MAX_LOADOUT_WEAPONS`], beta.10), so copies carry
+    /// The weapons the sender carries (at most [`MAX_LOADOUT_WEAPONS`], 0.10.0), so copies carry
     /// them too and holstered guns show on the body.
     Loadout { weapons: Vec<u32> },
     /// Unrecognized future event tag preserved opaquely so older clients ignore it without

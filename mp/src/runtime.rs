@@ -537,7 +537,7 @@ fn run_ui_input_loop(
     let mut voice_shown: (bool, Vec<u16>) = (false, Vec::new());
     let mut voice_started = false;
     let (mut voice_open, mut voice_key_was_down) = (false, false);
-    // Duel answer keys and the interact key (beta.7): edge-triggered like the chat key.
+    // Duel answer keys and the interact key (0.7.0): edge-triggered like the chat key.
     let (mut accept_was, mut decline_was, mut interact_was) = (false, false, false);
     // Which 1v1 keys the game is kept from (interact, accept, decline).
     let mut duel_blocked = [false; 3];
@@ -606,7 +606,7 @@ fn run_ui_input_loop(
         }
         chat_key_was_down = chat_key_down;
 
-        // Scoreboard while its key is held (beta.5); notifications and the death screen animate.
+        // Scoreboard while its key is held (0.5.0); notifications and the death screen animate.
         let sb_key = ctrl.config.scoreboard_key;
         let sb_held = sb_key != 0
             && ctrl.session_connected()
@@ -615,7 +615,7 @@ fn run_ui_input_loop(
             && crate::input::foreground_is_our_process()
             && crate::input::key_down(sb_key as i32);
         ctrl.set_scoreboard_held(sb_held);
-        // Push-to-talk (beta.5): same rules as the scoreboard key.
+        // Push-to-talk (0.5.0): same rules as the scoreboard key.
         let vk = ctrl.config.voice_key;
         let can_talk = vk != 0 && ctrl.config.voice && ctrl.session_connected();
         let vk_down = can_talk
@@ -645,7 +645,7 @@ fn run_ui_input_loop(
             voice_shown = voice_now;
             ctrl.refresh_hud();
         }
-        // 1v1 (beta.7): answer an invite with its keys; the interact key opens the aimed player's page.
+        // 1v1 (0.7.0): answer an invite with its keys; the interact key opens the aimed player's page.
         let free_keys = ctrl.session_connected()
             && !ctrl.ui.menu.is_open()
             && !ctrl.ui.is_typing_text()
@@ -806,7 +806,7 @@ fn run_ui_input_loop(
             }
         }
 
-        // Account (beta.5): menu actions, page refresh, and a ticket for servers that check accounts.
+        // Account (0.5.0): menu actions, page refresh, and a ticket for servers that check accounts.
         match fx.account_action {
             Some(crate::menu::AccountAction::SignIn) => {
                 let log = logger.clone();
@@ -823,7 +823,7 @@ fn run_ui_input_loop(
         if crate::account::take_dirty() | crate::stats::take_dirty() {
             ctrl.sync_account_page();
         }
-        // Stats (beta.7): to the online profile while signed in, at most once a minute.
+        // Stats (0.7.0): to the online profile while signed in, at most once a minute.
         if let Some(token) = crate::account::token()
             && let Some(body) = crate::stats::upload_due(Instant::now())
         {

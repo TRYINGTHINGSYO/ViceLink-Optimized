@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The player's MP character (`sync_character`, beta.5).
+//! The player's MP character (`sync_character`, 0.5.0).
 //!
 //! The game can't change the player's model in place (`SET_PLAYER_MODEL` only queues into a ring
 //! nothing in free roam reads; checked in the exe, and Kerosene/sixm say the same). So, as those
@@ -78,11 +78,11 @@ pub fn status() -> CharacterStatus {
 }
 
 /// Set while the player is back on the story ped only to step into a new body (respawn or
-/// character change). beta.8 logs: those 90-180 ms sent the story model, weapon 0 and health 0/0,
+/// character change). 0.8.0 logs: those 90-180 ms sent the story model, weapon 0 and health 0/0,
 /// so every copy swapped model twice and lost its looks and weapon each time.
 static BETWEEN_BODIES: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// When the respawn put us back on the story ped. The game's own death restart moves the clock
-/// (+2 / +4 h) and changes the weather right after that switch (beta.9 logs, both players);
+/// (+2 / +4 h) and changes the weather right after that switch (0.9.0 logs, both players);
 /// `world_env` puts them back.
 static RESPAWN_SWITCH_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// How long after the switch the death restart's clock / weather change is undone.
@@ -133,7 +133,7 @@ enum Teleport {
 
 static TELEPORT: Mutex<Option<Teleport>> = Mutex::new(None);
 
-/// Server granted a teleport next to `to`, last seen at `pos` (beta.5).
+/// Server granted a teleport next to `to`, last seen at `pos` (0.5.0).
 pub fn request_teleport(pos: [f32; 3], to: String) {
     *TELEPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Teleport::Wanted { pos, to });
 }
@@ -216,7 +216,7 @@ pub struct CharacterModule {
     /// A foreign body (another mod's) was noticed; logged once.
     foreign_noted: u64,
     models_calibrated: bool,
-    /// 1v1 (beta.7): the body the duel weapons went to, whether we hold it still for the
+    /// 1v1 (0.7.0): the body the duel weapons went to, whether we hold it still for the
     /// countdown, endless ammo on, and when the weapon in hand was last checked.
     duel: DuelBody,
 }
@@ -600,7 +600,7 @@ impl CharacterModule {
                 self.log(ctx, format!("[character] wearing {want_model:#018x} look {want_outfit:#010x} (story ped {local:#x}, model {local_model:#018x})"));
                 set_status(|s| s.state = "Loading model...".into());
                 self.story = Some((local, local_h));
-                // Do not send the story character while our own body loads (beta.9: others saw
+                // Do not send the story character while our own body loads (0.9.0: others saw
                 // the story model and its clothes for ~1.7 s first).
                 set_between_bodies(Some(ctx.now));
                 self.phase = Phase::Loading { model: want_model, outfit: want_outfit, wish: want_gen, since: ctx.now };
@@ -744,7 +744,7 @@ impl CharacterModule {
                         return;
                     }
                     let here = Self::coords(ctx, gt, handle);
-                    // In a 1v1: back inside the arena, away from the opponent (beta.7).
+                    // In a 1v1: back inside the arena, away from the opponent (0.7.0).
                     let duel_at = crate::duel::opponent().and_then(|opp| {
                         let opp_pos = crate::sync::world::with_world(|w| w.player_positions.get(&opp).map(|p| p.pos));
                         crate::duel::respawn_point(opp_pos, (now_ms % 1000.0) as f32 / 1000.0)
@@ -806,7 +806,7 @@ impl CharacterModule {
         }
     }
 
-    /// 1v1 on the worn body (beta.7): held still for 3-2-1, the duel weapons (given once per
+    /// 1v1 on the worn body (0.7.0): held still for 3-2-1, the duel weapons (given once per
     /// body, endless ammo, nothing else in hand), and the arena check. Undone when the duel ends.
     fn duel_step(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, ped_ctx: &PedContext<'_>, body: &CopyHandle, h: ScriptHandle) {
         let Some(loadout) = crate::duel::wants_loadout() else {

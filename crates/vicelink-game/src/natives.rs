@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Calls script native *handlers* the way the script VM does (beta.5, character bodies).
+//! Calls script native *handlers* the way the script VM does (0.5.0, character bodies).
 //!
 //! Every 1.0.2.1 handler read so far (`SET_ENTITY_VISIBLE` 0x03C14F80, `PLAYER_PED_ID`
 //! 0x04504480, `GET_ENTITY_COORDS` 0x03C09D00, `NETWORK_RESURRECT_LOCAL_PLAYER` 0x04C15360,
@@ -165,13 +165,13 @@ pub mod rva {
     pub const HAS_PED_GOT_WEAPON: u64 = 0x04A8_81D0;
     pub const GET_DEFAULT_UNARMED_WEAPON_HASH: u64 = 0x04A8_2C80;
     pub const SET_CURRENT_PED_WEAPON: u64 = 0x04A8_ECA0;
-    /// `(ped) -> bool`: the ped is in a fist / melee fight (handler checked in the exe, beta.10).
+    /// `(ped) -> bool`: the ped is in a fist / melee fight (handler checked in the exe, 0.10.0).
     pub const IS_PED_IN_MELEE_COMBAT: u64 = 0x04BD_0AF0;
     /// `(entity, damager, bool, bool) -> bool`.
     pub const HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY: u64 = 0x03C0_D1A0;
     /// `(entity)`: forgets who last damaged it.
     pub const CLEAR_ENTITY_LAST_DAMAGE_ENTITY: u64 = 0x03C0_63A0;
-    /// `(ped, bool)`: every weapon of the ped never runs out (duels, beta.7).
+    /// `(ped, bool)`: every weapon of the ped never runs out (duels, 0.7.0).
     pub const SET_PED_INFINITE_AMMO_ALL: u64 = 0x04A9_0BD0;
     /// `(ped) -> weapon hash` in hand.
     pub const GET_SELECTED_PED_WEAPON: u64 = 0x04A8_5C40;
@@ -189,10 +189,10 @@ pub mod rva {
     pub const IS_SCREEN_FADED_OUT: u64 = 0x03CD_4910;
     pub const IS_PLAYER_SWITCH_IN_PROGRESS: u64 = 0x0445_FE00;
     pub const IS_PED_IN_ANY_VEHICLE: u64 = 0x04BF_5E90;
-    /// `(ped) -> bool`: aiming out of a vehicle (handler read, beta.11).
+    /// `(ped) -> bool`: aiming out of a vehicle (handler read, 0.11.0).
     pub const IS_PED_DOING_DRIVEBY: u64 = 0x04BD_0110;
     /// `(ped, Vec3)`: seated aim pose toward a point, no shots; the game's vehicle-gun task in its
-    /// aim mode (ctor `0x017712D0` mode 1), script command `0xC8` (handler read, beta.11).
+    /// aim mode (ctor `0x017712D0` mode 1), script command `0xC8` (handler read, 0.11.0).
     pub const TASK_VEHICLE_AIM_AT_COORD: u64 = 0x044C_BF90;
     pub const IS_MODEL_A_PED: u64 = 0x0446_04E0;
     pub const NETWORK_RESURRECT_LOCAL_PLAYER: u64 = 0x04C1_5360;

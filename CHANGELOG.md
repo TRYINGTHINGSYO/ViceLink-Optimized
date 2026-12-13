@@ -4,15 +4,30 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
-## 1.0.2-beta.11 (Vice Link, test build) — 2026-12-13
+## 0.12.0 (Vice Link, test build) — 2026-12-13
+
+### Fixes
+- **Trains:** the world clearing never removes train engines or carriages any more. Removing parts of a train made the game send new trains onto the remains, so they piled up and crashed into each other.
+- **Nothing vanishes in front of you:** traffic and people are only removed where the camera can't show them (behind you, or farther than 350 m). The clearing area grows from 150 m to 400 m, so it still keeps up with fast cars. This also stops police cars from appearing and vanishing.
+
+### New
+- **`trains` setting** (`mp.ini` `[sync]`, default `true`): `false` = no random trains while in a session. Normal trains come back when the session ends.
+
+### Under the hood
+- Everyone in a session needs 0.12.0.
+- The 30-second world log also counts what was left alone because it was in view, and train checks.
+
+---
+
+## 0.11.0 (Vice Link, test build) — 2026-12-13
 
 ### Fixes
 - **Drive-by pose:** a player shooting or aiming from a car now leans out of the window on the other screen and points where they aim. Aiming from a car is now sent (it was only sent on foot), and the copy uses the game's own seated-aim task, which fires nothing: the mirrored shots stay harmless. When the player stops, the copy sits back in its seat.
 
 ### Under the hood
-- Same protocol as beta.10 (4): beta.10 and beta.11 play together, but both players need beta.11 to see the lean-out.
+- Same protocol as 0.10.0 (4): 0.10.0 and 0.11.0 play together, but both players need 0.11.0 to see the lean-out.
 
-## 1.0.2-beta.10 (Vice Link, test build) — 2026-12-13
+## 0.10.0 (Vice Link, test build) — 2026-12-13
 
 ### Fixes
 - **Weapons in hand:** a copy now takes the weapon through the same game call your own character uses, and it is only counted as held once the game confirms it. Before, copies kept a gun after the player put it away, or were re-equipped every half second (which also cut punches short).
@@ -29,16 +44,16 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 - **Smoother movement:** the aim state no longer flickers on and off between shots, a short network stutter holds the last pose instead of switching animations, and the playback delay changes gradually instead of freezing or skipping the copy.
 
 ### Under the hood
-- The protocol version is now 4: **beta.10 only plays with beta.10**, and older servers are not listed.
+- The protocol version is now 4: **0.10.0 only plays with 0.10.0**, and older servers are not listed.
 
 ### Known limits
 - A copy shooting from a car fires its bullets but does not lean out of the window (the game has no call for that pose that we could find yet).
 
-## 1.0.2-beta.9 (Vice Link, test build) — 2026-12-13
+## 0.9.0 (Vice Link, test build) — 2026-12-13
 
 ### Fixes
 - **A player's game no longer closes after a while near shared NPCs.** The copies of other players' NPCs asked the game for too many different models; when its request slots ran out the game shut itself down. Copies now come one at a time (one every 0.3 s), use at most 6 different models, and at most 2 models load at once.
-- **Shared NPCs are off by default again** while they are tested. The setting is now called `shared_npcs` (in `mp.ini` and `server.ini`); the old `npc_sync = true` from beta.8 no longer turns them on. Turn them on in Host Rules → Shared NPCs.
+- **Shared NPCs are off by default again** while they are tested. The setting is now called `shared_npcs` (in `mp.ini` and `server.ini`); the old `npc_sync = true` from 0.8.0 no longer turns them on. Turn them on in Host Rules → Shared NPCs.
 - **Smoother movement on busy connections:** NPC updates are skipped when the outgoing queue is half full, so player movement is never pushed out by them.
 - **Invite sounds:** game sounds are played with a script owner so they are heard; a sound waiting more than 1.5 s is dropped instead of piling up, and the menu no longer freezes on it.
 - **Cars:** another player's copy now plays the real get-in animation from up to 10 m (was 6 m) and gets 6 s to finish (was 3 s, which cut the animation short). A copy the game no longer has in its seat is seated again, so it no longer stands in a moving car.
@@ -49,7 +64,7 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 - **Looks log:** each looks send now lists the items sent and the base-body parts that are not sent, to find why hair can look different on the other screen.
 
 ### Under the hood
-- Internal parts are renamed to `vicelink-*` (crates, folders, deploy files). The network magic is now `VLMP`, so **beta.9 only plays with beta.9**: everyone updates together. The server settings file is now `vicelink-mp-server.ini`.
+- Internal parts are renamed to `vicelink-*` (crates, folders, deploy files). The network magic is now `VLMP`, so **0.9.0 only plays with 0.9.0**: everyone updates together. The server settings file is now `vicelink-mp-server.ini`.
 
 ### Known limits
 - Weapons on the back are not shown on other players yet (only the weapon in hand is sent).
@@ -65,7 +80,7 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
-## 1.0.2-beta.8 (Vice Link, test build) — 2026-12-13
+## 0.8.0 (Vice Link, test build) — 2026-12-13
 
 ### Fixes
 - **Choosing a character no longer closes the game.** The switch asked the game for the player number from a place where that call crashes (it needs a script thread). The local player is always number 0, so the mod uses that now.
@@ -88,7 +103,7 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
-## 1.0.2-beta.7 (Vice Link, test build) — 2026-12-12
+## 0.7.0 (Vice Link, test build) — 2026-12-12
 
 ### New name: Vice Link
 - The mod's new name and look. Its banner is at the top of every menu page and of the README (`docs/brand/vice-link-banner.png`), and is drawn by code: `make_banner.py`.
@@ -149,14 +164,14 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 - The default list address is now Vice Link's own service (`https://vicelink.vicelink-mp.workers.dev`, the `cloud/` Worker). A saved copy of the old default address moves over by itself; any other address you set is kept.
 
 - More log lines, so a problem can be understood from the log alone: `[stats]` (loaded, each +1, saved or not, online upload), `[keys]` (when G/Y/X are kept from the game and given back), `[voice]` (stereo output), `[duel]` (own or set weapons; the chime failing to play).
-- The HUD corner and About show `Vice Link 1.0.2-beta.7`.
+- The HUD corner and About show `Vice Link 0.7.0`.
 - Tests: the memory-guard tests no longer fail now and then when run in parallel.
 
 ### Teleport in a vehicle
 - **Driver:** the vehicle is teleported with you and everyone in it. It lands 5 m from the other player and is held for 2 s while the area loads.
 - **Passenger:** a message says the driver can teleport the vehicle. Moving a car another player drives would fight the sync.
 
-## 1.0.2-beta.6 (modified version, test build, stages B–F) — 2026-12-12
+## 0.6.0 (modified version, test build, stages B–F) — 2026-12-12
 
 Old mods and servers keep working: every new feature has its own capability bit (`SERVER_EXTRAS`, `VOICE`), so an older side never sees it.
 
@@ -216,7 +231,7 @@ Old mods and servers keep working: every new feature has its own capability bit 
 - Stereo panning of voices.
 - Stats written to the online profile.
 
-## 1.0.2-beta.5 (modified version, test build, stage A) — 2026-12-12
+## 0.5.0 (modified version, test build, stage A) — 2026-12-12
 
 ### Your MP character (new)
 - **Profile:** `GotTwoApplesMP\player_profile.ini` keeps your character (model and look) and up to 5 saved characters. Jason and Lucia are refused in the file, the menu and the code.
@@ -235,9 +250,9 @@ Old mods and servers keep working: every new feature has its own capability bit 
 - Stages B to E (spawn points and death screen, scoreboard key, chat commands, notifications, vehicle doors/lights sync, server and accounts on Cloudflare, voice chat).
 - Turning `require_character` on from the Host Settings page (server.ini only for now).
 
-## 1.0.2-beta.4 (modified version, test build) — 2026-12-12
+## 0.4.0 (modified version, test build) — 2026-12-12
 
-From the beta.3 test logs, the game files (SparkIV) and the game executable.
+From the 0.3.0 test logs, the game files (SparkIV) and the game executable.
 
 ### PvP and weapons
 - **Every weapon the game has:** a table of 218 weapon hashes read from the game's weaponinfo files gives each hash its class and name. Only guns mark a shot (knives, bats and throwables no longer fire phantom bullets).
@@ -267,9 +282,9 @@ From the beta.3 test logs, the game files (SparkIV) and the game executable.
 - Getting the same character back after death: the game switches the character through an asynchronous script task (`_CHANGE_PLAYER_PERSCHAR_ASYNC`), which is not safe to call from outside the scripts yet.
 - A Tab scoreboard: Tab is the game's weapon wheel; the Scoreboard page in the menu stays.
 
-## 1.0.2-beta.3 (modified version, test build) — 2026-12-12
+## 0.3.0 (modified version, test build) — 2026-12-12
 
-Fixes from the beta.2 two-player test logs.
+Fixes from the 0.2.0 two-player test logs.
 
 ### PvP
 - **Shots were never detected** (no `local firing` line in either log), so copies never fired (no gun sound) and no hit was ever sent. Shooting is now read three ways: the shooting component, the `IS_PED_SHOOTING` leaf the upstream mod uses, and the attack input (left mouse / right trigger) while aiming a weapon.
@@ -289,7 +304,7 @@ Fixes from the beta.2 two-player test logs.
 - `[smooth]` shows the buffer delay; `[story]` shows the real state byte and up to 200 lines per scan.
 - Log file limit 8 MiB -> 1 GiB, log queue 512 -> 8192 lines.
 
-## 1.0.2-beta.2 (modified version, test build) — 2026-12-12
+## 0.2.0 (modified version, test build) — 2026-12-12
 
 ### Fixes for "no damage" and "no weapons"
 - **Copies were spawned fully damage-proof.** Under host PvP they now have no immunity at all (bullets, fire, falls, explosions) and can be attacked by friendly peds (config flag 464). With PvP off they stay protected as before.
@@ -311,7 +326,7 @@ Fixes from the beta.2 two-player test logs.
 - `[smooth]`: every 30 s per player: updates per second, longest gap, stutters, copy position error, teleports.
 - `[weapons]`, `[combat]` and `[world_env]` lines for weapon changes, firing, PvP changes, copy immunity.
 
-## 1.0.2-beta.1 (modified version, test build) — 2026-12-12
+## 0.1.0 (modified version, test build) — 2026-12-12
 
 ### New: shooting sync and PvP (`mp`, `mp-server`, `mp-proto`)
 - **Shots are mirrored:** while a remote player fires (wire `SHOOTING` flag), their copy fires visual/audio bullets with `damage = 0`. Automatic fire is approximated at 10 rounds/s.
@@ -323,7 +338,7 @@ Fixes from the beta.2 two-player test logs.
 
 ### Logging (`mp`)
 - Panics anywhere in the mod are now written to `GotTwoApplesMP.log` with thread, file:line and backtrace.
-- The log is moved to `GotTwoApplesMP.old.log` at startup once it exceeds 8 MiB (1 GiB since 1.0.2-beta.3).
+- The log is moved to `GotTwoApplesMP.old.log` at startup once it exceeds 8 MiB (1 GiB since 0.3.0).
 - Lines dropped because the log queue was full are reported.
 - Full `mp.ini` snapshot at startup; `[combat]` lines for hits, damage, deaths, a capability check, and 30 s totals.
 

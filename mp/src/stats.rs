@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Your own totals (beta.7): PvP kills and deaths, 1v1 wins, losses and draws. Kept in
+//! Your own totals (0.7.0): PvP kills and deaths, 1v1 wins, losses and draws. Kept in
 //! `stats.txt` in the mod folder and, while signed in, sent to your online profile
 //! (`PUT /v1/profile`) at most once a minute. Only numbers: no names, no places, no times.
 

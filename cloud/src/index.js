@@ -2,8 +2,8 @@
 // GotTwoApples MP list service + accounts on Cloudflare Workers and D1.
 //
 // The list API is the same contract as master/src (the Rust service): same paths, same JSON,
-// same validation messages and limits, so mods and servers built before beta.5 keep working.
-// Accounts (beta.5): Fluxer sign-in polled by the mod, HMAC-signed player tokens, one-use
+// same validation messages and limits, so mods and servers built before 0.5.0 keep working.
+// Accounts (0.5.0): Fluxer sign-in polled by the mod, HMAC-signed player tokens, one-use
 // join tickets the game server checks, and a small profile per player.
 
 export const LIMITS = {

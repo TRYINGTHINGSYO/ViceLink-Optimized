@@ -193,7 +193,7 @@ fn loopback_two_headless_clients_connect_roster_ping_exchange_player_state_and_l
     assert!(bob.driver.session().rtt_ms.is_some());
 
     // Presence module on Alice should have shown "Bob joined" notice.
-    // beta.5: shown as a notification (process-wide queue shared with other tests: look for it).
+    // 0.5.0: shown as a notification (process-wide queue shared with other tests: look for it).
     assert!(crate::toasts::player_event_seen("Bob joined the game"));
 
     // 2. Alice sends a PlayerState through her outbound queue -> Bob receives it via his inbound queue.
@@ -816,7 +816,7 @@ fn host_kicks_guest_end_to_end_shows_reason_removes_from_roster_and_allows_rejoi
     server.stop().expect("stop server cleanly");
 }
 
-/// Shared NPCs end to end (beta.8): a real server with `npc_sync = true`, two clients near each
+/// Shared NPCs end to end (0.8.0): a real server with `npc_sync = true`, two clients near each
 /// other with headless game backends. The first owns the zone and shares its people; the second
 /// follows, spawns copies of exactly those people, removes one that vanished, and removes all
 /// of them when the owner leaves.

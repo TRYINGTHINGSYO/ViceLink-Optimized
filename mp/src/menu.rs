@@ -10,7 +10,7 @@ use vicelink_mp_proto::MP_VERSION;
 
 /// Release tag shown after the version in the HUD corner and About (change it with every release;
 /// `tools/make_release.py` checks it against the release name).
-pub const MP_PRERELEASE: &str = "-beta.11";
+pub const MP_PRERELEASE: &str = "";
 use vicelink_mp_ui::{
     ConfirmDialog, Hud, InputEvent, InputState, Menu, MenuAnchor, MenuItem, MenuItemKind,
     MenuPage, PressTimer, ServerEntry as UiServerEntry, TextInputField, UiAction, UiState,
@@ -156,7 +156,7 @@ pub struct MenuSideEffects {
     pub keybinds_changed: bool,
     /// Server Browser opened or Refresh pressed: fetch `/v1/servers` on a background thread.
     pub refresh_browser: bool,
-    /// Account page: sign in, cancel or sign out (beta.5).
+    /// Account page: sign in, cancel or sign out (0.5.0).
     pub account_action: Option<AccountAction>,
 }
 
@@ -172,7 +172,7 @@ pub enum AccountAction {
 pub enum BindTarget {
     MenuKey,
     ChatKey,
-    /// 1v1: open the aimed player's page, accept / decline an invite (beta.7).
+    /// 1v1: open the aimed player's page, accept / decline an invite (0.7.0).
     InteractKey,
     DuelAcceptKey,
     DuelDeclineKey,
@@ -235,7 +235,7 @@ pub struct MpMenuController {
     /// Chat box opened with the chat key: close the menu again once the message is sent or
     /// cancelled.
     quick_chat: bool,
-    /// "Move menu" mode (beta.9): arrows move the menu live; holds the offsets to restore on Esc.
+    /// "Move menu" mode (0.9.0): arrows move the menu live; holds the offsets to restore on Esc.
     moving: Option<(i8, i8)>,
     /// Waiting for a key press to rebind the menu or chat key.
     binding: Option<BindTarget>,
@@ -251,7 +251,7 @@ pub struct MpMenuController {
     last_try: Option<std::time::Instant>,
     /// What the Profile / picker pages last showed (redrawn when this changes).
     char_view: (crate::sync::character::CharacterStatus, (usize, usize)),
-    /// The scoreboard key is held (beta.5).
+    /// The scoreboard key is held (0.5.0).
     scoreboard_held: bool,
 }
 
@@ -292,7 +292,7 @@ impl MpMenuController {
         ctrl
     }
 
-    /// Returns the formatted version badge (`"Vice Link 1.0.2-beta.11"`).
+    /// Returns the formatted version badge (`"Vice Link 0.12.0"`).
     pub fn version_badge() -> String {
         format!("Vice Link {MP_VERSION}{MP_PRERELEASE}")
     }
@@ -598,7 +598,7 @@ impl MpMenuController {
 
     /// Opens the menu straight onto the Chat box, ready to type (the chat key). Only while
     /// connected and when the menu is closed; returns whether it opened.
-    /// The aimed-at player's page (beta.7, interact key): Players > that player, menu opened.
+    /// The aimed-at player's page (0.7.0, interact key): Players > that player, menu opened.
     pub fn open_player_page(&mut self, player_id: u16) -> bool {
         if self.ui.menu.is_open() || !self.can_open_player(player_id) {
             return false;
@@ -749,7 +749,7 @@ impl MpMenuController {
         }
     }
 
-    /// Who talks right now (you first), for the mid-right voice list (beta.9).
+    /// Who talks right now (you first), for the mid-right voice list (0.9.0).
     fn voice_rows(&self, now: std::time::Instant) -> Vec<vicelink_mp_ui::VoiceRow> {
         use vicelink_mp_ui::VoiceRow;
         let mut v = Vec::new();
@@ -2254,7 +2254,7 @@ fn build_mp_menu(
         "Message",
         TextInputField::new("Type a message, Enter to send", crate::chat::MAX_CHAT_INPUT_CHARS),
     )];
-    // beta.9: two rows instead of one per message — pick with Left/Right, send with Enter.
+    // 0.9.0: two rows instead of one per message — pick with Left/Right, send with Enter.
     chat_items.push(MenuItem::choice(
         "chat_quick",
         "Quick message",
@@ -2476,7 +2476,7 @@ fn build_mp_menu(
     .with_wide(true)
     .with_max_visible_rows(14);
 
-    // beta.9: no technical rows (paths, hook owner, position); those stay in the log.
+    // 0.9.0: no technical rows (paths, hook owner, position); those stay in the log.
     let _ = about;
     let about_page = MenuPage::new(
         "about",
@@ -2730,11 +2730,11 @@ mod tests {
         assert!(!ctrl.ui.is_visible());
         assert!(ctrl.ui.hud.is_empty());
 
-        // Open menu -> bottom-right shows "Vice Link 1.0.2-beta.11", top-left stays empty.
+        // Open menu -> bottom-right shows "Vice Link 0.12.0", top-left stays empty.
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.is_open());
         assert_eq!(ctrl.ui.hud.top_left, "");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.11");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.12.0");
 
         // Navigate to Settings -> Preview HUD -> turn On.
         ctrl.handle_event(InputEvent::Right); // Host
@@ -2749,7 +2749,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.11");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.12.0");
 
         // Close menu -> Preview HUD stays visible with both corners.
         let fx = ctrl.handle_event(InputEvent::ToggleOpen);
@@ -2757,7 +2757,7 @@ mod tests {
         assert!(!ctrl.ui.menu.is_open());
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.11");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.12.0");
 
         // Verify layout renders the em-dash and middle dot without falling back to '?' and emits
         // zero background rectangles when menu is closed.
@@ -2842,7 +2842,7 @@ mod tests {
         // Live HUD is always shown while connected, even when menu is closed.
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "46 ms · 3/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 1.0.2-beta.11");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.12.0");
 
         // With presence notice active.
         ctrl.sync_session(&connected_snap, &host_snap, Some("Alex joined"));
@@ -3021,7 +3021,7 @@ mod tests {
                 .find(|i| i.id == id)
                 .and_then(MenuItem::right_text)
         };
-        assert_eq!(val("about_version").as_deref(), Some("Vice Link 1.0.2-beta.11"));
+        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.12.0"));
         // Technical rows (load path, hook owner, position) are not shown to players any more.
         for gone in ["about_load_path", "about_menu_detected", "about_hub_owner", "about_player_pos"] {
             assert!(val(gone).is_none(), "{gone} still on the About page");

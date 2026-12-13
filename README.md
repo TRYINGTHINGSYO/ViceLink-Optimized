@@ -3,7 +3,7 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-1.0.2--beta.8-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.12.0-ff78aa">
   <img alt="game build" src="https://img.shields.io/badge/game%20build-1.0.2.1-6ee6ff">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-beta%20(testing)-ffd26e">
@@ -14,7 +14,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. Features new in beta.5 to beta.8 are **still being tested**; see [Status](#status).
+> **Status:** beta. Features new in 0.5.0 to 0.12.0 are **still being tested**; see [Status](#status).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -44,10 +44,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v1.0.2-beta.8-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v1.0.2-beta.8-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v0.12.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v0.12.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v1.0.2-beta.8-source.zip` | The source code of this release. |
+| `ViceLink-v0.12.0-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -65,7 +65,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v1.0.2-beta.8-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v0.12.0-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---
@@ -117,14 +117,15 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Area | State |
 |---|---|
 | Player and vehicle sync, chat, Server Browser, hosting by link | ✅ Used in real sessions (LarpCity and VODKA) |
-| PvP (shots, damage, weapons on copies, kill feed) | 🧪 In testing (fixed from test logs in beta.2–4) |
-| MP character, respawn at spawn points, death screen, notifications, scoreboard key | 🧪 In testing (beta.5–6) |
-| Chat commands, admins, Light World | 🧪 In testing (beta.6) |
-| Proximity voice chat | 🧪 In testing (beta.6) |
-| Teleport in a vehicle, 1v1 duels and their settings, stereo voice, stats, new name and look | 🧪 In testing (beta.7, built and unit-tested, not yet played) |
-| Weapons and shots on copies, fist fights, getting out of cars, hair and face | 🧪 Rebuilt from test logs in beta.10, not yet played |
-| Leaning out of the car window when shooting from a car | 🧪 New in beta.11, not yet played |
-| Shared NPCs and zones (`shared_npcs`, off by default) | 🧪 Played once: needs safer limits (beta.9), off while tested |
+| PvP (shots, damage, weapons on copies, kill feed) | 🧪 In testing (fixed from test logs in 0.2.0–0.4.0) |
+| MP character, respawn at spawn points, death screen, notifications, scoreboard key | 🧪 In testing (0.5.0–0.6.0) |
+| Chat commands, admins, Light World | 🧪 In testing (0.6.0) |
+| Proximity voice chat | 🧪 In testing (0.6.0) |
+| Teleport in a vehicle, 1v1 duels and their settings, stereo voice, stats, new name and look | 🧪 In testing (0.7.0, built and unit-tested, not yet played) |
+| Weapons and shots on copies, fist fights, getting out of cars, hair and face | 🧪 Rebuilt from test logs in 0.10.0, not yet played |
+| Leaning out of the car window when shooting from a car | 🧪 New in 0.11.0, not yet played |
+| Traffic clearing out of sight only, trains left alone, `trains` setting | 🧪 New in 0.12.0, not yet played |
+| Shared NPCs and zones (`shared_npcs`, off by default) | 🧪 Played once: needs safer limits (0.9.0), off while tested |
 | Accounts and server list on Cloudflare | 🧪 Server list live; Fluxer sign-in waits for the app setup |
 
 **Known limits**

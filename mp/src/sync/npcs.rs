@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Shared NPCs and zones (`sync_npcs`, beta.8). Design: `docs/research/npc-sync/NOTES.md`.
+//! Shared NPCs and zones (`sync_npcs`, 0.8.0). Design: `docs/research/npc-sync/NOTES.md`.
 //!
 //! Runs only when the server granted `caps::NPC_SYNC` (host setting `npc_sync`, default off).
 //! The server puts each player in a zone (`ZoneState`):
@@ -31,7 +31,7 @@ use crate::sync::world::with_world;
 use crate::sync::{SessionStartInfo, SyncModule, TickCtx};
 
 /// An owner shares people this close to it…
-// Kept small on purpose (beta.9): 48 copies of many models within 200 m used up the game's
+// Kept small on purpose (0.9.0): 48 copies of many models within 200 m used up the game's
 // model-load slots on a follower and the game stopped itself (fatal 0x21 in request_model_by_id).
 pub const SHARE_RADIUS_M: f32 = 90.0;
 /// …and keeps sharing them until they are this far.
@@ -587,7 +587,7 @@ impl SyncModule for NpcModule {
         if self.granted {
             self.log(format!("on: shared NPCs for this session (you are player #{}), waiting for your zone", self.local_id));
         } else {
-            self.log("off: the server did not turn on npc_sync (or is older than beta.8): you keep your own people");
+            self.log("off: the server did not turn on npc_sync (or is older than 0.8.0): you keep your own people");
         }
     }
 
@@ -770,7 +770,8 @@ pub struct LiveNpcBackend {
 
 impl Default for LiveNpcBackend {
     fn default() -> Self {
-        let mut clearer = AmbientClearer::new(ClearConfig::default());
+        // The host's people replace the local ones, so local ones go even in view.
+        let mut clearer = AmbientClearer::new(ClearConfig { keep_in_view: false, ..ClearConfig::default() });
         clearer.set_peds_only(true);
         Self {
             pools: WorldPools::new(),

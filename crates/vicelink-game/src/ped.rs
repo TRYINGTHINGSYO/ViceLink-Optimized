@@ -499,7 +499,7 @@ pub struct LocalPlayerReader {
     shoot_seen: Option<std::time::Instant>,
 }
 
-/// The game's aim and shoot readings drop out for a frame or two between shots (beta.9 logs:
+/// The game's aim and shoot readings drop out for a frame or two between shots (0.9.0 logs:
 /// Walk/Aiming flipped every ~300 ms, and copies flickered with it). Both are held this long.
 pub const AIM_SEND_HOLD: std::time::Duration = std::time::Duration::from_millis(200);
 
@@ -766,7 +766,7 @@ fn read_local_player_inner(
     }
 
     // 8f. Aiming (`PLAYER::IS_PLAYER_FREE_AIMING(0)` + `get_player_comp` lock-on bit).
-    // In a car the flag is the game's own drive-by query, so the copy can lean out (beta.11).
+    // In a car the flag is the game's own drive-by query, so the copy can lean out (0.11.0).
     let aiming_now = if on_foot {
         is_local_player_aiming(gt, ctx, ent_id)
     } else {
@@ -818,7 +818,7 @@ fn read_local_player_inner(
     {
         discrete.set(DiscreteFlags::MELEE, true);
     }
-    // beta.9 logs: `ped_is_in_melee` is not in any table, so punches never reached the wire.
+    // 0.9.0 logs: `ped_is_in_melee` is not in any table, so punches never reached the wire.
     if !discrete.contains(DiscreteFlags::MELEE)
         && let Some(h) = handle
         && crate::natives::call(
@@ -2453,7 +2453,7 @@ pub fn apply_discrete_state(
 
     // Vehicle seated hold.
     if !next.on_foot() {
-        // Drive-by (beta.10): the in-vehicle shooting flag arrived but this branch returned before
+        // Drive-by (0.10.0): the in-vehicle shooting flag arrived but this branch returned before
         // any bullet, so shots from a car never showed. Fire from above the seat toward the aim
         // point (sent from the shooter's camera), nudged out of the car body.
         if opts.sync_fire
@@ -2486,7 +2486,7 @@ pub fn apply_discrete_state(
                 }
             }
         }
-        // Drive-by pose (beta.11): the game's seated aim task leans the copy out toward the
+        // Drive-by pose (0.11.0): the game's seated aim task leans the copy out toward the
         // shooter's aim point; it fires nothing, the zero-damage bullets above stay the shots.
         let remote_aiming = next.discrete_flags.contains(DiscreteFlags::AIMING)
             || next.discrete_flags.contains(DiscreteFlags::SHOOTING)

@@ -35,7 +35,7 @@ const MAX_RESPONSE_BYTES: usize = 16 * 1024;
 pub struct MasterUrl {
     pub host: String,
     pub port: u16,
-    /// `https://` (beta.5: the Cloudflare list service), sent through WinHTTP.
+    /// `https://` (0.5.0: the Cloudflare list service), sent through WinHTTP.
     pub secure: bool,
 }
 

@@ -90,11 +90,11 @@ pub use vehicle::{
 pub const MAGIC: [u8; 4] = *b"VLMP";
 /// Legacy v1/v2 co-op wire magic (`MYCP`), recognized so v3 peers emit a clear version-mismatch error.
 pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
-/// Protocol version number (4 since 1.0.2-beta.10: `PlayerState` carries a shot counter, so
+/// Protocol version number (4 since 0.10.0: `PlayerState` carries a shot counter, so
 /// older builds must not read it as the old layout).
 pub const PROTO_VERSION: u8 = 4;
 /// Human-readable MP release version string.
-pub const MP_VERSION: &str = "1.0.2";
+pub const MP_VERSION: &str = "0.12.0";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
 pub const HEADER_SIZE: usize = 18;
 /// Maximum UDP datagram size produced or accepted (MTU-safe).
@@ -150,16 +150,16 @@ pub mod caps {
     /// Friend codes ([`crate::EventPayload::FriendId`], tag 18).
     pub const FRIENDS: u32 = 1 << 11;
     /// Server chat commands (`/w`, `/me`, `/l`, admin commands) and server notices
-    /// (whispers, emotes, nearby chat, spawn points) over `$VLMP:` session events (1.0.2-beta.5).
+    /// (whispers, emotes, nearby chat, spawn points) over `$VLMP:` session events (0.5.0).
     /// A client only sends `/` commands to a server that negotiated this, so an older server never
     /// relays a whisper to everyone.
     pub const SERVER_EXTRAS: u32 = 1 << 12;
-    /// Proximity voice (`PacketType::Voice`, 1.0.2-beta.5).
+    /// Proximity voice (`PacketType::Voice`, 0.5.0).
     pub const VOICE: u32 = 1 << 13;
-    /// 1v1 duels (`/duel`, `$VLMP:D*` session events, 1.0.2-beta.7). Only players with this
+    /// 1v1 duels (`/duel`, `$VLMP:D*` session events, 0.7.0). Only players with this
     /// can be challenged, so an older mod never sees an invite it can't answer.
     pub const DUEL: u32 = 1 << 14;
-    /// Shared NPCs and zones (beta.8): `ZoneState` events (tag 19), ped `EntityAdmit*` /
+    /// Shared NPCs and zones (0.8.0): `ZoneState` events (tag 19), ped `EntityAdmit*` /
     /// `EntityState` only between a zone owner and its followers, and client `EntityDespawn`.
     /// The mod always offers it; a server grants it only when its host turned `npc_sync` on.
     pub const NPC_SYNC: u32 = 1 << 15;

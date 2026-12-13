@@ -613,7 +613,7 @@ impl HostManager {
             duel_arena_m: f32::from(config.duel_arena_m),
             npc_sync: config.npc_sync,
             duel_own_weapons: config.duel_own_weapons,
-            // The list service we browse with also vouches for Fluxer sign-ins (beta.5).
+            // The list service we browse with also vouches for Fluxer sign-ins (0.5.0).
             accounts_url: if config.master_url.starts_with("https://") {
                 config.master_url.trim_end_matches('/').to_owned()
             } else {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Shared NPCs and zones (beta.8, `npc_sync` in `server.ini`, default off). Design:
+//! Shared NPCs and zones (0.8.0, `npc_sync` in `server.ini`, default off). Design:
 //! `docs/research/npc-sync/NOTES.md`.
 //!
 //! - Once a second [`assign_zones`] puts every `NPC_SYNC` client in a zone: an owner shares the

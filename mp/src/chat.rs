@@ -79,7 +79,7 @@ pub fn push_line(name: &str, text: &str, now: Instant) {
     GENERATION.fetch_add(1, Ordering::Release);
 }
 
-// ---- chat commands (beta.5) ------------------------------------------------------------------
+// ---- chat commands (0.5.0) ------------------------------------------------------------------
 
 /// The server answers `/` commands (negotiated `caps::SERVER_EXTRAS`).
 static SERVER_COMMANDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

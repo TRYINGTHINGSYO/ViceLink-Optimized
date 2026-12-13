@@ -118,7 +118,7 @@ pub struct PlayerState {
     pub state_id: PlayerDiscreteState,
     /// Optional world-space aim target when aiming/shooting.
     pub aim_target: Option<[f32; 3]>,
-    /// Running count of shots the player really fired (wraps; beta.10). Receivers fire one
+    /// Running count of shots the player really fired (wraps; 0.10.0). Receivers fire one
     /// mirrored bullet per step, so the copy's shots match the real rhythm and sound.
     pub shots: u8,
 }

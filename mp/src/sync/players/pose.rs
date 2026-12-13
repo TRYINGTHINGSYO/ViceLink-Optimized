@@ -35,7 +35,7 @@ pub const POSE_IDLE_SEND_INTERVAL: Duration = Duration::from_millis(100);
 /// Smooth cross-fade ramp duration (ms) when entering `PoseDriven` or fading out in `BlendingOut`.
 pub const POSE_CROSSFADE_MS: f32 = 150.0;
 /// Stale pose timeout (ms) without a valid incoming pose before transitioning to `BlendingOut`.
-// beta.10: was 250 ms, the same as a normal network stutter (beta.9 logs: copies switched pose ->
+// 0.10.0: was 250 ms, the same as a normal network stutter (0.9.0 logs: copies switched pose ->
 // task animation -> pose 74 times in 10 minutes). Short gaps now hold the last pose.
 pub const POSE_STALE_TIMEOUT_MS: f64 = 500.0;
 /// Pelvis displacement threshold (m) that counts as motion for 30 Hz active send cadence.
@@ -118,7 +118,7 @@ pub struct PoseModeInput {
     /// `true` while the remote player is dead.
     pub remote_is_dead: bool,
     /// `true` while the remote holds a weapon: the game's own task animation must drive the copy,
-    /// because the gun is attached to the live skeleton, not to the skinned network pose (beta.9:
+    /// because the gun is attached to the live skeleton, not to the skinned network pose (0.9.0:
     /// guns floated beside the hand). Blends out smoothly like a stale pose.
     pub armed: bool,
     /// `true` when we have a compatible, decoded pose ready for this humanoid copy.

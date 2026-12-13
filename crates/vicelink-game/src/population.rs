@@ -33,8 +33,55 @@ use crate::pools::SlotBitset;
 use crate::rva::RvaTable;
 use crate::vehicle::{read_vehicle_seats, veh_id_names_slot};
 
-/// Default clear radius around the local player in meters.
-pub const DEFAULT_CLEAR_RADIUS_M: f32 = 150.0;
+/// Default clear radius around the local player in meters. With [`ClearConfig::keep_in_view`]
+/// the far ring is only cleared behind the camera, so it can reach well past what you see
+/// (0.12.0: at 150 m, cars driving in from farther vanished in front of the player).
+pub const DEFAULT_CLEAR_RADIUS_M: f32 = 400.0;
+
+/// [`ClearConfig::keep_in_view`]: entities in front of the camera and nearer than this stay.
+pub const VIEW_KEEP_M: f32 = 350.0;
+/// Cosine of the widest angle from the camera's forward axis still kept (about 72 degrees, past
+/// the half-width of any normal field of view, so a slight turn never shows a delete).
+pub const VIEW_KEEP_COS: f32 = 0.3;
+
+/// `true` when `p` may be on screen for a camera at `cam.0` looking along unit `cam.1`. A zero
+/// direction means "unknown": everything nearer than [`VIEW_KEEP_M`] counts as visible. `None`
+/// keeps everything.
+pub fn may_be_in_view(cam: Option<([f32; 3], [f32; 3])>, p: [f32; 3]) -> bool {
+    let Some((c, f)) = cam else {
+        return true;
+    };
+    let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !len.is_finite() || len > VIEW_KEEP_M {
+        return false;
+    }
+    let unknown_dir = f[0] == 0.0 && f[1] == 0.0 && f[2] == 0.0;
+    unknown_dir || len < 1e-3 || (d[0] * f[0] + d[1] * f[1] + d[2] * f[2]) / len >= VIEW_KEEP_COS
+}
+
+/// Train engines and carriages are never deleted: removing part of a train made the game send new
+/// trains onto the remains (0.11.0 test: about 20 trains piled up). Same test as
+/// `IS_THIS_MODEL_A_TRAIN` (`0x04A89A20` -> `0x0213BC50`): vehicle model info (`[+0x99] & 7 == 5`)
+/// whose vehicle type `[+0x1DC]` is 12 or 13.
+pub fn is_train_vehicle(slab: &PoolSlab, ent: usize, rvas: &RvaTable) -> bool {
+    let Some(mi) = slab
+        .read_field_in_entity::<u64>(ent, rvas.entity_model_info_off as usize)
+        .filter(|&m| (USER_MIN_ADDR as u64..USER_MAX_ADDR as u64).contains(&m))
+    else {
+        return false;
+    };
+    is_train_model_info(veh_read::<u8>((mi + 0x99) as usize), veh_read::<u32>((mi + 0x1DC) as usize))
+}
+
+/// The model-info half of [`is_train_vehicle`] (`kind` = `[+0x99]`, `vtype` = `[+0x1DC]`).
+pub fn is_train_model_info(kind: Option<u8>, vtype: Option<u32>) -> bool {
+    kind.is_some_and(|k| k & 7 == 5) && vtype.is_some_and(|t| t & !1 == 12)
+}
+
+/// Crew seen in a train lately are kept by the ped pass too (it may run on a tick when the
+/// train's own slot is not scanned).
+const TRAIN_CREW_MEMORY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Default number of pool slots scanned per pool per frame (keeps scan well under 0.1 ms).
 pub const DEFAULT_SLOTS_PER_POOL_PER_TICK: usize = 48;
@@ -158,7 +205,7 @@ pub fn set_vehicle_density(_gt: &GameThread, base: u64, rvas: &RvaTable, mult: f
     wrote > 0
 }
 
-/// Light World densities (beta.5): no moving traffic and no wandering pedestrians, while parked
+/// Light World densities (0.5.0): no moving traffic and no wandering pedestrians, while parked
 /// cars, scenario peds (shopkeepers, people sitting or working, gang hangouts) and the area
 /// cap stay as the game has them. Addresses checked against the game's own setters:
 /// `_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME` (handler 0x04BDBD40 → 0x03B6D500) writes
@@ -202,8 +249,11 @@ pub struct ClearConfig {
     /// Light World: only cars with someone inside (moving traffic) and their occupants; parked
     /// cars and people on foot stay.
     pub traffic_only: bool,
-    /// NPC-sync follower (beta.8): only people on foot; cars and everyone sitting in one stay.
+    /// NPC-sync follower (0.8.0): only people on foot; cars and everyone sitting in one stay.
     pub peds_only: bool,
+    /// Delete only what the camera cannot show (behind it, or beyond [`VIEW_KEEP_M`]), so
+    /// nothing vanishes in front of the player (0.12.0).
+    pub keep_in_view: bool,
 }
 
 impl Default for ClearConfig {
@@ -214,6 +264,7 @@ impl Default for ClearConfig {
             new_entity_grace: NEW_ENTITY_GRACE,
             traffic_only: false,
             peds_only: false,
+            keep_in_view: true,
         }
     }
 }
@@ -272,6 +323,10 @@ pub struct ClearStepReport {
     pub peds_removed: u32,
     pub vehicles_removed: u32,
     pub slots_scanned: u32,
+    /// Old enough to go, but kept because the camera may show them.
+    pub kept_in_view: u32,
+    /// Train engines and carriages left alone.
+    pub trains_kept: u32,
     /// Set when `step()` returned early before scanning pools.
     pub early_return: Option<ClearEarlyReturn>,
 }
@@ -288,17 +343,21 @@ impl ClearStepReport {
             peds_removed: 0,
             vehicles_removed: 0,
             slots_scanned: 0,
+            kept_in_view: 0,
+            trains_kept: 0,
             early_return: Some(reason),
         }
     }
 }
 
 /// One candidate slot selected by [`scan_ambient_candidates`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AmbientCandidate {
     pub slot: usize,
     pub flags: u32,
     pub entity: u64,
+    /// World position read by the scan.
+    pub pos: [f32; 3],
 }
 
 /// Walks up to `max_slots` entries in `slab` starting at `*cursor` (wrapping
@@ -403,6 +462,7 @@ pub fn scan_ambient_candidates(
                 slot,
                 flags: fl,
                 entity: ent,
+                pos,
             });
         }
     }
@@ -431,6 +491,8 @@ pub struct AmbientClearer {
     cand_scratch: Vec<AmbientCandidate>,
     /// When each candidate `(entity, slot flags)` was first seen; see [`NEW_ENTITY_GRACE`].
     first_seen: AgeTracker,
+    /// Peds last seen sitting in a train, and when (see [`TRAIN_CREW_MEMORY`]).
+    train_crew: std::collections::HashMap<u64, std::time::Instant>,
 }
 
 /// Entities newer than this are never deleted: a car or ped another menu (or a script) just
@@ -490,6 +552,7 @@ impl AmbientClearer {
             occupant_scratch: Vec::with_capacity(32),
             cand_scratch: Vec::with_capacity(16),
             first_seen: AgeTracker::default(),
+            train_crew: std::collections::HashMap::new(),
         }
     }
 
@@ -752,6 +815,14 @@ impl AmbientClearer {
         let now = std::time::Instant::now();
         let grace = self.config.new_entity_grace;
         self.first_seen.prune(now);
+        self.train_crew.retain(|_, t| now.saturating_duration_since(*t) < TRAIN_CREW_MEMORY);
+        let cam = if self.config.keep_in_view {
+            // No camera read: judge by distance from the player alone.
+            Some(crate::camera::read_camera_frame(base, rvas).map_or((center, [0.0; 3]), |c| (c.pos, c.forward)))
+        } else {
+            None
+        };
+        let keep_in_view = self.config.keep_in_view;
 
         // 5. Incremental vehicle pool scan & destroy (ambient occupants first, then vehicle).
         if let Some(veh_slab) = self.veh_slab
@@ -787,10 +858,17 @@ impl AmbientClearer {
                 {
                     continue;
                 }
+                let train = is_train_vehicle(&veh_slab, cand.entity as usize, rvas);
+                if train {
+                    report.trains_kept += 1;
+                } else if keep_in_view && may_be_in_view(cam, cand.pos) {
+                    report.kept_in_view += 1;
+                    continue;
+                }
 
                 // Inspect occupants if `get_veh_seat_mgr` is available.
                 self.occupant_scratch.clear();
-                let mut has_protected_occupant = false;
+                let mut has_protected_occupant = train;
                 if has_seat_mgr {
                     let seats = read_vehicle_seats(
                         gt,
@@ -819,6 +897,11 @@ impl AmbientClearer {
                 }
 
                 if has_protected_occupant {
+                    if train {
+                        for &occ in &self.occupant_scratch {
+                            self.train_crew.insert(occ, now);
+                        }
+                    }
                     // Protect everyone inside this vehicle from the ped pass too.
                     if let Some(ped_slab) = self.ped_slab {
                         for &occ in &self.occupant_scratch {
@@ -918,6 +1001,13 @@ impl AmbientClearer {
                     .first_seen
                     .old_enough((cand.entity, cand.flags), now, grace)
                 {
+                    continue;
+                }
+                if self.train_crew.contains_key(&cand.entity) {
+                    continue;
+                }
+                if keep_in_view && may_be_in_view(cam, cand.pos) {
+                    report.kept_in_view += 1;
                     continue;
                 }
                 if is_ped_a_player(gt, base, rvas, Some(&ped_slab), cand.entity) {
@@ -1382,6 +1472,7 @@ mod tests {
             max_destroys_per_tick: 16,
             traffic_only: false,
             peds_only: false,
+            keep_in_view: false,
         });
         let mut budget = FrameBudget::start_frame();
         let exclude = [remote_copy_ped, remote_copy_veh];
@@ -1421,6 +1512,7 @@ mod tests {
             max_destroys_per_tick: 16,
             traffic_only: true,
             peds_only: false,
+            keep_in_view: false,
         });
         let r = light.step(&gt, base, &rvas, 150.0, &exclude, &mut FrameBudget::start_frame());
         let destroyed = DESTROYED_LOG.lock().unwrap().clone();
@@ -1471,6 +1563,7 @@ mod tests {
             max_destroys_per_tick: 8,
             traffic_only: false,
             peds_only: false,
+            keep_in_view: false,
         });
         let mut budget = FrameBudget::start_frame();
 
@@ -1499,6 +1592,32 @@ mod tests {
         assert!(!t.old_enough((0x1000, 7), t0 + g - Duration::from_millis(1), g));
         assert!(t.old_enough((0x1000, 7), t0 + g, g), "after grace");
         assert!(!t.old_enough((0x1000, 8), t0 + g, g), "same address, new generation");
+    }
+
+    #[test]
+    fn only_what_the_camera_cannot_show_is_deleted() {
+        use super::{VIEW_KEEP_M, may_be_in_view};
+        let cam = Some(([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+        assert!(may_be_in_view(cam, [0.0, 50.0, 0.0]), "ahead");
+        assert!(may_be_in_view(cam, [40.0, 30.0, 0.0]), "ahead to the side (53 degrees)");
+        assert!(!may_be_in_view(cam, [0.0, -30.0, 0.0]), "behind");
+        assert!(!may_be_in_view(cam, [30.0, -1.0, 0.0]), "beside, past the edge");
+        assert!(!may_be_in_view(cam, [0.0, VIEW_KEEP_M + 1.0, 0.0]), "ahead but too far");
+        let no_dir = Some(([0.0, 0.0, 0.0], [0.0; 3]));
+        assert!(may_be_in_view(no_dir, [0.0, -30.0, 0.0]), "direction unknown: keep everything near");
+        assert!(!may_be_in_view(no_dir, [0.0, VIEW_KEEP_M + 1.0, 0.0]));
+        assert!(may_be_in_view(None, [0.0, VIEW_KEEP_M + 1.0, 0.0]), "None keeps everything");
+    }
+
+    #[test]
+    fn trains_are_told_apart_by_their_model_info() {
+        use super::is_train_model_info as t;
+        assert!(t(Some(5), Some(12)) && t(Some(0x85), Some(13)), "vehicle model, type 12/13");
+        assert!(!t(Some(5), Some(0)), "car");
+        assert!(!t(Some(5), Some(5)), "heli");
+        assert!(!t(Some(5), Some(14)));
+        assert!(!t(Some(3), Some(12)), "not a vehicle model");
+        assert!(!t(None, Some(12)) && !t(Some(5), None), "unreadable");
     }
 
     #[test]

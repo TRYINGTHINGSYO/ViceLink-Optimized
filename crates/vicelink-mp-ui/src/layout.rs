@@ -234,7 +234,7 @@ pub fn build_layout(
         }
     }
 
-    // 1b. Death screen, notifications, scoreboard (beta.5), under the menu.
+    // 1b. Death screen, notifications, scoreboard (0.5.0), under the menu.
     if state.hud_visible {
         crate::overlays::draw(&mut builder, &state.hud, vw, vh, scale);
     }

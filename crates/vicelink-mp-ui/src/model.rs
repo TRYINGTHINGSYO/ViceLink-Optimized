@@ -15,19 +15,19 @@ pub struct Hud {
     pub chat: Vec<String>,
     /// Round trip to the host, drawn as signal bars before the top-left text.
     pub ping_ms: Option<u32>,
-    /// Notifications stacked top-right, newest last (beta.5).
+    /// Notifications stacked top-right, newest last (0.5.0).
     pub toasts: Vec<Toast>,
-    /// Death screen while the local player is down (beta.5).
+    /// Death screen while the local player is down (0.5.0).
     pub death: Option<DeathCard>,
-    /// Scoreboard while its key is held (beta.5).
+    /// Scoreboard while its key is held (0.5.0).
     pub scoreboard: Option<Scoreboard>,
-    /// 1v1 duel: invite card, score bar, countdown / end card (beta.7).
+    /// 1v1 duel: invite card, score bar, countdown / end card (0.7.0).
     pub duel: Option<DuelHud>,
-    /// Small hint under the crosshair, e.g. "[G]  Ahmed" while aiming at a player (beta.7).
+    /// Small hint under the crosshair, e.g. "[G]  Ahmed" while aiming at a player (0.7.0).
     pub prompt: Option<String>,
-    /// Who is talking right now, drawn mid-right without a panel (beta.9).
+    /// Who is talking right now, drawn mid-right without a panel (0.9.0).
     pub voice: Vec<VoiceRow>,
-    /// "Name joined" / "Name left" card, top centre (beta.9).
+    /// "Name joined" / "Name left" card, top centre (0.9.0).
     pub banner: Option<PlayerBanner>,
 }
 
@@ -199,7 +199,7 @@ impl Hud {
         self
     }
 
-    /// Same HUD with notifications, death screen and scoreboard (beta.5).
+    /// Same HUD with notifications, death screen and scoreboard (0.5.0).
     /// Same HUD with the voice list and the join / leave card.
     pub fn with_people(mut self, voice: Vec<VoiceRow>, banner: Option<PlayerBanner>) -> Self {
         self.voice = voice;
@@ -243,7 +243,7 @@ impl Hud {
     }
 
     #[inline]
-    /// Same HUD with the duel overlay and the aim hint (beta.7).
+    /// Same HUD with the duel overlay and the aim hint (0.7.0).
     pub fn with_duel(mut self, duel: Option<DuelHud>, prompt: Option<String>) -> Self {
         self.duel = duel;
         self.prompt = prompt;

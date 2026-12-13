@@ -119,7 +119,7 @@ pub enum NetEvent {
         reason: ByeReason,
     },
     RosterUpdated(Vec<RosterPlayer>),
-    /// beta.5 server notices: whispers, emotes, nearby chat, server lines, spawn points.
+    /// 0.5.0 server notices: whispers, emotes, nearby chat, server lines, spawn points.
     ServerNotice(SessionEvent),
     Message(InboundMsg),
 }
@@ -138,7 +138,7 @@ pub enum OutboundState {
 pub enum OutboundEvent {
     Reliable(EventPayload),
     EntityAdmitRequest(EntityAdmitRequest),
-    /// Owner removes one of its shared peds (NPC sync, beta.8).
+    /// Owner removes one of its shared peds (NPC sync, 0.8.0).
     EntityDespawn(EntityDespawn),
     Leave,
 }

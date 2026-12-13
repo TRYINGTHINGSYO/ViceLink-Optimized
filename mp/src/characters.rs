@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The character picker's list (beta.5): `mp/data/characters.txt`, people only, built from
+//! The character picker's list (0.5.0): `mp/data/characters.txt`, people only, built from
 //! Kerosene's peds.txt (MIT, see `mp/data/LICENSE-Kerosene.txt`).
 //!
 //! A name is the game's 64-bit model key by [`model_key`] (MurmurHash3 x64-128 low half of the

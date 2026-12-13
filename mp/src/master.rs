@@ -443,7 +443,7 @@ pub fn delete_heartbeat(master_url: &str, server_id: &str, secret: &str) -> Resu
     parse_delete_response(status, &body)
 }
 
-/// `POST /v1/auth/start` reply (beta.5 accounts, `cloud/src/index.js`).
+/// `POST /v1/auth/start` reply (0.5.0 accounts, `cloud/src/index.js`).
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct AuthStart {
     pub login_id: String,
@@ -474,7 +474,7 @@ fn auth_post(master_url: &str, endpoint: &str, bearer: Option<&str>, body: &[u8]
     auth_request("POST", master_url, endpoint, bearer, body)
 }
 
-/// Replaces our online profile (`PUT /v1/profile`, beta.7: the stats).
+/// Replaces our online profile (`PUT /v1/profile`, 0.7.0: the stats).
 pub fn put_profile(master_url: &str, token: &str, body: &[u8]) -> Result<(), String> {
     let (status, resp) = auth_request("PUT", master_url, "/v1/profile", Some(token), body)?;
     if status == 200 { Ok(()) } else { Err(extract_http_error(status, &resp)) }
@@ -569,7 +569,7 @@ fn http_delete(
 }
 
 /// HTTP(S) through WinHTTP (system proxy and certificate store); shared with the dedicated
-/// server (`vicelink_mp_server::winhttp`, beta.5).
+/// server (`vicelink_mp_server::winhttp`, 0.5.0).
 fn winhttp_request(
     method: &str,
     url: &ParsedHttpUrl,

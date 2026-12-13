@@ -1,4 +1,4 @@
-# Shared NPCs and zones ("bubble" sync), 1.0.2-beta.8 design
+# Shared NPCs and zones ("bubble" sync), 0.8.0 design
 
 Status: 🧪 built and unit/e2e-tested headless; **not yet played**. On by default since the release build (`npc_sync = true`); `false` turns it off.
 
@@ -125,7 +125,7 @@ failed: <reason>`, `copy #net removed (<reason>)`, `follower: hiding own ambient
 3. N3: Light World on both: shopkeepers/gang members appear once, not twice.
 4. N4: the owner shoots a person: it falls on the follower's screen and stays until the owner's game removes it.
 5. N5: the owner leaves the session: the follower's copies go (`removed (owner left)`), nothing left behind.
-6. N6: an old client (beta.7) in the same session sees its own people and nothing breaks.
+6. N6: an old client (0.7.0) in the same session sees its own people and nothing breaks.
 
 Known limits: copies wear the model's default look (outfit/variation is not synced yet); a follower cannot hurt
 copies (they are invincible, so both screens agree); peds in cars are not shared (traffic cars are not synced).

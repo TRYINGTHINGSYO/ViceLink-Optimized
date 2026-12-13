@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Chat commands (beta.5): `/w` `/me` `/l` `/players` `/help`, and for admins (`/login`)
+//! Chat commands (0.5.0): `/w` `/me` `/l` `/players` `/help`, and for admins (`/login`)
 //! `/kick` `/ban` `/unban` `/announce`. Only clients that negotiated [`caps::SERVER_EXTRAS`] send
 //! them, so an older server never relays a whisper to everyone. Replies and notices go out as
 //! server (`sender_id == 0`) session events, which players can't fake. Message text is never

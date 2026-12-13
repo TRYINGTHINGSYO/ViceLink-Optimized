@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Proximity voice (beta.5): push-to-talk capture, per-speaker jitter queues, mixing and
+//! Proximity voice (0.5.0): push-to-talk capture, per-speaker jitter queues, mixing and
 //! playback on the `mp-voice` thread (winmm, 16 kHz; mono mic, stereo out). Frames go to and come from the
 //! `mp-net` thread through [`take_outgoing`] / [`on_incoming`]; the game thread is never involved.
 //! Distance volume comes from the server (`VoiceMsg::gain`); direction (left / right) from the
-//! game thread, which publishes each speaker's pan from the camera ([`set_pans`], beta.7).
+//! game thread, which publishes each speaker's pan from the camera ([`set_pans`], 0.7.0).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};

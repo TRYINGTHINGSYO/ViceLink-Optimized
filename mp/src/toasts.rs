@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Notifications and the death screen (beta.5): process-wide state the game thread and the
+//! Notifications and the death screen (0.5.0): process-wide state the game thread and the
 //! network side write and the UI thread reads every poll, turning age into fade and slide.
 //!
 //! - A notification slides in from the right over [`FADE_IN`], stays [`SHOW`], fades over
@@ -49,7 +49,7 @@ struct Entry {
     at: Instant,
 }
 
-/// The newest join / leave, shown as its own card (beta.9), not in the notification stack.
+/// The newest join / leave, shown as its own card (0.9.0), not in the notification stack.
 struct PlayerEvent {
     name: String,
     what: String,

@@ -295,7 +295,7 @@ struct RemotePlayer {
     last_seat_try: Option<Instant>,
     /// Car-entry animation in progress: `(vehicle copy, started)`.
     enter_task: Option<(u64, Instant)>,
-    /// When the copy started getting out of its car with the game's animation (beta.10).
+    /// When the copy started getting out of its car with the game's animation (0.10.0).
     exit_task: Option<Instant>,
     /// The car the copy was last seated in, checked once on foot so it is never left inside.
     last_car: u64,
@@ -396,9 +396,9 @@ pub struct PlayerSyncModule {
     local_reader: LocalPlayerReader,
     /// Our own ped (for "who damaged this copy" checks).
     local_entity: u64,
-    /// Real shots fired by the local player, for the wire `shots` counter (beta.10).
+    /// Real shots fired by the local player, for the wire `shots` counter (0.10.0).
     local_shots: crate::sync::players::track::LocalShotCounter,
-    /// Weapons we carry, last sent as `Loadout`, and when we last looked / sent (beta.10).
+    /// Weapons we carry, last sent as `Loadout`, and when we last looked / sent (0.10.0).
     loadout: LocalLoadout,
     /// What each remote player carries, given to their copy one weapon per tick.
     remote_loadouts: HashMap<u16, RemoteLoadout>,
@@ -742,7 +742,7 @@ fn resolve_seat_vehicle(w: &crate::sync::world::SyncWorld, net_id: u32) -> Optio
 
 /// Attack held with a gun in hand = shooting (aimed, hip fire or drive-by), even when the game's own
 /// shooting reads stay false (1.0.2 tests: they never fired). Sets BOTH the discrete flag (local
-/// combat) and `flags`, the field `to_wire_state` sends (beta.3 set only the first: no remote shots).
+/// combat) and `flags`, the field `to_wire_state` sends (0.3.0 set only the first: no remote shots).
 fn mark_local_shooting(local: &mut vicelink_game::ped::LocalPedState, attack: bool) {
     if attack && crate::weapons::fires_bullets(local.weapon_hash) {
         local.discrete_flags.set(DiscreteFlags::SHOOTING, true);
@@ -1003,7 +1003,7 @@ impl SyncModule for PlayerSyncModule {
         }
     }
 
-    // beta.5: kill notices are notifications and the death screen now, not top-left text.
+    // 0.5.0: kill notices are notifications and the death screen now, not top-left text.
 
     fn on_message(&mut self, msg: &InboundMsg) {
         if !self.session_active {
@@ -2200,7 +2200,7 @@ impl SyncModule for PlayerSyncModule {
                             seat_log = Some(format!("[seat] '{}' (#{player_id}): copy was still in the car, {}", remote.name, if animated { "getting it out" } else { "taken out" }));
                         }
                         if let Some((veh, _)) = remote.enter_task.take() {
-                            // Remote got out before the copy got in: stop the entry (beta.9 left it
+                            // Remote got out before the copy got in: stop the entry (0.9.0 left it
                             // running, so the copy kept climbing in while walking away) and take
                             // it out again if the game already seated it.
                             seat::stop_copy_tasks(gt, &ped_ctx, copy.entity);
@@ -2337,7 +2337,7 @@ impl SyncModule for PlayerSyncModule {
                             let d = ((here[0] - car[0]).powi(2) + (here[1] - car[1]).powi(2) + (here[2] - car[2]).powi(2)).sqrt();
                             Some(d).filter(|d| *d <= seat::ENTER_TASK_MAX_DIST_M)
                         };
-                        // Seat change inside the same car (beta.9: the copy ran the "get in" task from
+                        // Seat change inside the same car (0.9.0: the copy ran the "get in" task from
                         // inside for 6 s). Take it out of its old seat first, then warp.
                         let moving_seats = task_age.is_none()
                             && seat::copy_in_any_seat(gt, &ped_ctx, copy.entity, veh_entity)
@@ -3430,7 +3430,7 @@ const PALETTE_CLAVICLES: [usize; 2] = [12, 16];
 
 /// Clears the synced rotation/position of both arm chains (clavicle and everything below it),
 /// so the pose hook keeps the copy's own arm animation for them.
-/// beta.3 let armed copies' arms follow their own animation so the weapon sat in the hand, but the
+/// 0.3.0 let armed copies' arms follow their own animation so the weapon sat in the hand, but the
 /// sleeves/cloth bones stayed synced and drifted off the arms (test 2). Off until the weapon itself
 /// is moved to the synced hand instead.
 const ARM_RELEASE_WHEN_ARMED: bool = false;
@@ -3639,7 +3639,7 @@ fn tick_copy_weapon(
     }
     let handle = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped);
     let n = |key: &str, fallback: u64, args: &[Arg]| natives::call(gt, ped_ctx.base, ped_ctx.rvas.get(key).unwrap_or(fallback), args);
-    // The body's own "no weapon" hash (0xeba4bbde on MP bodies). beta.9 logs: it was read back as
+    // The body's own "no weapon" hash (0xeba4bbde on MP bodies). 0.9.0 logs: it was read back as
     // a wrong weapon (453 misses on the host), so empty-handed copies were re-equipped every 0.5 s,
     // cutting punches and other animations short.
     let fists = handle
@@ -3664,7 +3664,7 @@ fn tick_copy_weapon(
     if !due {
         return;
     }
-    // beta.9 logs: the inner equip call (args 1,0,1,1,0) was often ignored on gun swaps. Put the
+    // 0.9.0 logs: the inner equip call (args 1,0,1,1,0) was often ignored on gun swaps. Put the
     // weapon in hand through the SET_CURRENT_PED_WEAPON native with the local player's arguments.
     let set_in_hand = |hash: u32| {
         handle.is_some_and(|h| {

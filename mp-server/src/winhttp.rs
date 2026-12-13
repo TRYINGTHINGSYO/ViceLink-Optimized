@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Blocking HTTP(S) client on WinHTTP (system proxy settings and certificate store), shared by
 //! the mod's server browser and the dedicated server's list heartbeat and account checks
-//! (beta.5: the Cloudflare list service is https-only). Not for the game thread.
+//! (0.5.0: the Cloudflare list service is https-only). Not for the game thread.
 
 /// One request. `headers` are `(name, value)` pairs.
 pub struct Request<'a> {

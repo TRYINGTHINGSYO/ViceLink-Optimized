@@ -250,7 +250,7 @@ pub fn enter_anim_enabled() -> bool {
 
 /// Copies this close to the car play the real entry; farther ones are warped.
 pub const ENTER_TASK_MAX_DIST_M: f32 = 10.0;
-/// The entry animation gets this long before the warp seats the copy anyway. beta.8 logs: every
+/// The entry animation gets this long before the warp seats the copy anyway. 0.8.0 logs: every
 /// entry hit the old 3 s limit and was warped mid-animation (door + climb in takes longer), so
 /// players saw a teleport. The copy is now seated as soon as the game has it in the seat.
 pub const ENTER_TASK_MAX: Duration = Duration::from_secs(6);
@@ -310,12 +310,12 @@ pub fn copy_seat_check(gt: &GameThread, ctx: &PedContext<'_>, ped: u64, veh: u64
 }
 
 /// `TASK_LEAVE_ANY_VEHICLE` handler (hash `0xC090DDB8AFB2AB20`, `(ped, delay, flags)`, read from
-/// the exe, beta.10).
+/// the exe, 0.10.0).
 const RVA_TASK_LEAVE_ANY_VEHICLE: u64 = 0x044C_7440;
 /// A copy still in its seat after this long is taken out without the animation.
 pub const EXIT_TASK_MAX: Duration = Duration::from_millis(2500);
 
-/// Starts the game's own get-out animation on the copy (beta.9 copies popped out of the car).
+/// Starts the game's own get-out animation on the copy (0.9.0 copies popped out of the car).
 pub fn task_leave_vehicle(gt: &GameThread, ctx: &PedContext<'_>, ped: u64) -> bool {
     use vicelink_game::natives::{self, Arg};
     let Some(h) = get_script_handle(gt, ctx.base, ctx.rvas, ped) else { return false };

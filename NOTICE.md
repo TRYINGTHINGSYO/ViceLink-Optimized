@@ -4,7 +4,7 @@
 
 **Vice Link is a modified version of GotTwoApples MP.** Based on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/GotTwoApples
 
-The changes since GotTwoApples MP 1.0.2 (beta.1 to beta.7, December 2026) are listed in [CHANGELOG.md](CHANGELOG.md):
+The changes since GotTwoApples MP 1.0.2 (0.1.0 to 0.7.0, December 2026) are listed in [CHANGELOG.md](CHANGELOG.md):
 - the new name and look;
 - the renamed files: `ViceLink.dll`, `vicelink-server`, `vicelink-master`;
 - MP characters, voice chat, chat commands and admins, 1v1 duels, teleport;

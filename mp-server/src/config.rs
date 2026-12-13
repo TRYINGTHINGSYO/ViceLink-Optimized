@@ -199,21 +199,21 @@ pub struct Config {
     pub server_caps: u32,
     /// Capability bits that every connecting client MUST advertise (default `0` = none mandatory).
     pub required_caps: u32,
-    /// beta.5: kick players still in a story character (Jason/Lucia) after
+    /// 0.5.0: kick players still in a story character (Jason/Lucia) after
     /// [`crate::server::STORY_CHARACTER_GRACE`] (they get the picker on connect). Default off.
     pub require_character: bool,
-    /// beta.5: where players come back after a death (nearest to where they died); empty = in place.
+    /// 0.5.0: where players come back after a death (nearest to where they died); empty = in place.
     pub spawn_points: Vec<([f32; 3], f32)>,
-    /// beta.5: `/l` nearby chat reach in metres.
+    /// 0.5.0: `/l` nearby chat reach in metres.
     pub nearby_chat_m: f32,
-    /// beta.5: `/login <password>` makes a player admin for the session (`/kick`, `/ban`,
+    /// 0.5.0: `/login <password>` makes a player admin for the session (`/kick`, `/ban`,
     /// `/unban`, `/announce`). Empty = no admins.
     pub admin_password: String,
-    /// Proximity voice reach in metres; 0 = voice off (beta.5).
+    /// Proximity voice reach in metres; 0 = voice off (0.5.0).
     pub voice_range_m: f32,
-    /// Shared NPCs and zones (beta.8): grants `caps::NPC_SYNC`. Default off until proven in game.
+    /// Shared NPCs and zones (0.8.0): grants `caps::NPC_SYNC`. Default off until proven in game.
     pub npc_sync: bool,
-    /// 1v1 duels (`/duel`, beta.7).
+    /// 1v1 duels (`/duel`, 0.7.0).
     pub duel: bool,
     /// Kills that win a duel (1..=50).
     pub duel_first_to: u8,
@@ -226,11 +226,11 @@ pub struct Config {
     /// `true` (default): each duelist fights with the weapons they carry, nothing given or taken;
     /// `false`: both get `duel_loadout` (it stays in their inventory afterwards).
     pub duel_own_weapons: bool,
-    /// `/tp`: `off`, `ask` (the other player accepts) or `on` (beta.5).
+    /// `/tp`: `off`, `ask` (the other player accepts) or `on` (0.5.0).
     pub teleport: TeleportMode,
-    /// List service that checks `/auth` tickets (beta.5, https). Empty = no account checks.
+    /// List service that checks `/auth` tickets (0.5.0, https). Empty = no account checks.
     pub accounts_url: String,
-    /// beta.5: where `/ban` keeps its list (one `name` or `ip:<addr>` per line); `None` = memory only.
+    /// 0.5.0: where `/ban` keeps its list (one `name` or `ip:<addr>` per line); `None` = memory only.
     pub bans_file: Option<PathBuf>,
     /// When `true`, `HELLO::mp_version` must exactly match [`vicelink_mp_proto::MP_VERSION`].
     /// When `false` (default), non-empty versions only need to match the major version number.
@@ -499,7 +499,7 @@ impl Config {
             "admin_password" => {
                 self.admin_password = v.trim().to_owned();
             }
-            // beta.9: renamed so the beta.8 template's `npc_sync = true` turns off; old key ignored.
+            // 0.9.0: renamed so the 0.8.0 template's `npc_sync = true` turns off; old key ignored.
             "npc_sync" => {}
             "shared_npcs" => {
                 self.npc_sync = parse_bool(v).ok_or_else(|| format!("shared_npcs: expected true/false, got {v}"))?;

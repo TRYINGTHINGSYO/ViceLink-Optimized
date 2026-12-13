@@ -103,7 +103,7 @@ fn dist_3d(a: [f32; 3], b: [f32; 3]) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// The player under the crosshair (beta.7), 0 = nobody. Written each game frame.
+/// The player under the crosshair (0.7.0), 0 = nobody. Written each game frame.
 static AIMED: AtomicU16 = AtomicU16::new(0);
 /// Aim reach from the camera (the third-person camera sits a few metres behind you).
 pub const AIM_MAX_M: f32 = 20.0;
@@ -143,7 +143,7 @@ pub fn pick_aimed(cam_pos: [f32; 3], forward: [f32; 3], peers: &[(u16, [f32; 3])
 /// Far point sent as the aim target when the line of sight hits no player.
 pub const AIM_FAR_M: f32 = 50.0;
 
-/// Where the local player aims (beta.10): on the camera's line of sight, at the distance of the
+/// Where the local player aims (0.10.0): on the camera's line of sight, at the distance of the
 /// player it passes (so copies point their gun and bullets at that player), otherwise
 /// [`AIM_FAR_M`] ahead. Walls are not checked.
 pub fn aim_point(cam_pos: [f32; 3], forward: [f32; 3], peers: &[(u16, [f32; 3])]) -> [f32; 3] {

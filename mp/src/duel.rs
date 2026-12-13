@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! 1v1 duels, mod side (beta.7). The server referees (see `mp-server/src/server/duel.rs`);
+//! 1v1 duels, mod side (0.7.0). The server referees (see `mp-server/src/server/duel.rs`);
 //! this keeps what the player sees and what their game must do:
 //! - the invite card (Y accept / X decline by default, 20 s) with a chime;
 //! - a 3-2-1-FIGHT countdown while both are held still, then the same weapons for both
@@ -85,7 +85,7 @@ struct State {
     ended: Option<Ended>,
     /// Every running duel on the server: duelist -> opponent.
     pairs: HashMap<u16, u16>,
-    /// "X wants to teleport to you" (beta.9): answered with the same keys, `/accept` / `/deny`.
+    /// "X wants to teleport to you" (0.9.0): answered with the same keys, `/accept` / `/deny`.
     tp_ask: Option<(String, Instant)>,
 }
 

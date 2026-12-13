@@ -339,14 +339,14 @@ pub struct PlayerTrack {
     shot_count: u16,
     /// `shots` of the previous packet and its sender time (`None` before the first packet).
     last_shots: Option<(u8, f64)>,
-    /// Shots counted from packets, waiting for playback to reach their sender time (beta.9).
+    /// Shots counted from packets, waiting for playback to reach their sender time (0.9.0).
     pending_shots: VecDeque<f64>,
     /// `(playback delay used, local time)` of the last sample (see [`slew_delay`]).
     delay_used: Option<(f64, f64)>,
 }
 
 /// Moves the playback delay toward `want` at most 0.5 ms per ms when it grows and 0.1 ms per ms
-/// when it shrinks, so playback runs at 0.5-1.1x instead of freezing or skipping (beta.9 logs:
+/// when it shrinks, so playback runs at 0.5-1.1x instead of freezing or skipping (0.9.0 logs:
 /// the delay jumped 400 -> 129 -> 100 -> 373 ms between windows).
 fn slew_delay(prev: Option<(f64, f64)>, want: f64, now_ms: f64) -> f64 {
     let Some((used, at)) = prev else { return want };
@@ -360,7 +360,7 @@ fn slew_delay(prev: Option<(f64, f64)>, want: f64, now_ms: f64) -> f64 {
 pub const AUTO_FIRE_INTERVAL_MS: f64 = 100.0;
 /// Most shots added for one packet (a long packet gap must not spray a burst).
 const MAX_SHOTS_PER_PACKET: u16 = 3;
-/// An automatic weapon fires again only once the trigger has been held this long. beta.8 logs:
+/// An automatic weapon fires again only once the trigger has been held this long. 0.8.0 logs:
 /// one pistol pull keeps the flag set 95-126 ms, which the old rule turned into two shots.
 pub const AUTO_HOLD_MS: f64 = 150.0;
 /// Shots kept waiting for playback.
@@ -428,7 +428,7 @@ fn queue_real_shots(pending: &mut VecDeque<f64>, last: &mut Option<(u8, f64)>, s
 
 /// Sender: counts the local player's real shots for the wire `shots` field. Uses the drop of the
 /// clip ammo once it has been seen to fall while shooting with that weapon; until then (and for
-/// weapons without a clip) it estimates from the SHOOTING flag like beta.9 did.
+/// weapons without a clip) it estimates from the SHOOTING flag like 0.9.0 did.
 #[derive(Default)]
 pub struct LocalShotCounter {
     shots: u8,
@@ -908,7 +908,7 @@ mod shot_count_tests {
     #[test]
     fn single_shots_auto_fire_and_unarmed() {
         let (mut q, mut fire) = (VecDeque::new(), None);
-        // Pistol: one pull holding the flag 126 ms is one shot (beta.8 made it two).
+        // Pistol: one pull holding the flag 126 ms is one shot (0.8.0 made it two).
         count_shots(&mut q, &mut fire, &st(true, 7), 0.0, false);
         count_shots(&mut q, &mut fire, &st(true, 7), 126.0, false);
         assert_eq!(q.len(), 1, "single-shot gun: one shot per press");

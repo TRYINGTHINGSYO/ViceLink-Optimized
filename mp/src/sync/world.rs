@@ -66,7 +66,7 @@ pub struct SyncWorld {
     pub local_vehicle_entity: u64,
     /// The local character body and the hidden story ped (`sync::character`): never cleared.
     pub local_character_peds: Vec<u64>,
-    /// Shared NPC copies we spawned (`sync::npcs`, beta.8). Written by the npcs module only.
+    /// Shared NPC copies we spawned (`sync::npcs`, 0.8.0). Written by the npcs module only.
     pub npc_copies: HashSet<u64>,
 }
 

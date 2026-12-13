@@ -578,7 +578,7 @@ impl WorldEnvModule {
                 id = WEATHER_FIRST;
                 ok = self.backend.set_weather_persist(ctx.game, ctx.title_base, ctx.rvas, id);
             }
-            // The lock must be released when the session ends (it was left on before beta.10).
+            // The lock must be released when the session ends (it was left on before 0.10.0).
             self.weather_forced |= ok;
             self.send_pending |= ok;
             self.log_info(ctx.logger, format!("[world_env] host set weather {cur:?} -> {id} (ok={ok})"));

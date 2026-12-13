@@ -82,11 +82,11 @@ pub struct Client {
     pub friend_id: Option<u64>,
     /// Since when this player's states show a story character (Jason/Lucia); `None` = an MP one.
     pub story_since: Option<Instant>,
-    /// `/login` succeeded this session (beta.5).
+    /// `/login` succeeded this session (0.5.0).
     pub is_admin: bool,
     /// Wrong `/login` passwords so far.
     pub login_failures: u8,
-    /// Fluxer name the list service vouched for through `/auth` (beta.5).
+    /// Fluxer name the list service vouched for through `/auth` (0.5.0).
     pub account: Option<String>,
     pub reliable: ReliableChannel,
     pub needs_reliable_ack: bool,
@@ -124,15 +124,15 @@ pub struct Server {
     vehicle_looks: HashMap<u32, (u16, VehicleLooksState)>,
     /// Current driver of each vehicle `net_id` and when its last `VehicleState` arrived.
     vehicle_owners: HashMap<u32, (u16, Instant)>,
-    /// Names/IPs refused at the door (`bans.txt`, beta.5).
+    /// Names/IPs refused at the door (`bans.txt`, 0.5.0).
     pub bans: Bans,
     /// `/auth` checks running on their own threads: `(player id, name at ask time, result)`.
     account_checks: commands::AccountChecks,
     /// Open `/tp` asks: target id → (who asked, when).
     teleport_asks: HashMap<u16, (u16, Instant)>,
-    /// 1v1 duels and their invites (beta.7).
+    /// 1v1 duels and their invites (0.7.0).
     duels: duel::Duels,
-    /// Shared NPC zones (beta.8, `npc_sync`).
+    /// Shared NPC zones (0.8.0, `npc_sync`).
     zones: npc::Zones,
 }
 
@@ -1196,7 +1196,7 @@ impl Server {
         // Zone states come from the server only.
         delivered.retain(|ev| !matches!(ev.payload, EventPayload::ZoneState { .. }));
         let died = delivered.iter().any(|ev| matches!(ev.payload, EventPayload::Death { .. }));
-        // Chat commands are answered by the server, never relayed (beta.5).
+        // Chat commands are answered by the server, never relayed (0.5.0).
         let extras = self.clients[idx].caps & caps::SERVER_EXTRAS != 0;
         let (commands, delivered): (Vec<_>, Vec<_>) = delivered.into_iter().partition(|ev| {
             extras && matches!(&ev.payload, EventPayload::Chat { text } if text.starts_with('/'))
@@ -1267,7 +1267,7 @@ impl Server {
                     if matches!(ev.payload, EventPayload::Health { .. })
                         && (self.clients[i].caps & caps::HEALTH) == 0
                     {
-                        // Tag 17 only to clients that know it (1.0.2-beta.2+).
+                        // Tag 17 only to clients that know it (0.2.0+).
                         continue;
                     }
                     if matches!(ev.payload, EventPayload::PedLooks(_))
@@ -2535,7 +2535,7 @@ mod tests {
             10,
             Payload::Hello(Hello {
                 nonce: 2,
-                mp_version: "1.0.1".into(),
+                mp_version: "0.1.0".into(),
                 player_name: "LegacyBob".into(),
                 caps: legacy_caps,
                 password: String::new(),
@@ -2662,7 +2662,7 @@ mod tests {
             10,
             Payload::Hello(Hello {
                 nonce: 5,
-                mp_version: "1.0.1".into(),
+                mp_version: "0.1.0".into(),
                 player_name: "LegacyEve".into(),
                 caps: legacy_caps,
                 password: String::new(),
@@ -2723,7 +2723,7 @@ mod tests {
             10,
             Payload::Hello(Hello {
                 nonce: 2,
-                mp_version: "1.0.1".into(),
+                mp_version: "0.1.0".into(),
                 player_name: "LegacyBob".into(),
                 caps: legacy_caps,
                 password: String::new(),
@@ -2858,7 +2858,7 @@ mod tests {
             10,
             Payload::Hello(Hello {
                 nonce: 5,
-                mp_version: "1.0.1".into(),
+                mp_version: "0.1.0".into(),
                 player_name: "LegacyEve".into(),
                 caps: legacy_caps,
                 password: String::new(),
@@ -2921,7 +2921,7 @@ mod tests {
             10,
             Payload::Hello(Hello {
                 nonce: 2,
-                mp_version: "1.0.1".into(),
+                mp_version: "0.1.0".into(),
                 player_name: "LegacyBob".into(),
                 caps: legacy_caps,
                 password: String::new(),

@@ -12,13 +12,13 @@ use vicelink_mp_ui::{MAX_OFFSET_PCT, MIN_OFFSET_PCT, MenuAnchor, MenuPlacement};
 pub const DEFAULT_MENU_KEY_VK: u32 = 0x7A;
 /// Default chat key: `]` (`VK_OEM_6`; T opens the phone).
 pub const DEFAULT_CHAT_KEY_VK: u32 = 0xDD;
-/// Hold to show the scoreboard (beta.5): the key left of 1 (` on US keyboards, VK_OEM_3).
+/// Hold to show the scoreboard (0.5.0): the key left of 1 (` on US keyboards, VK_OEM_3).
 pub const DEFAULT_SCOREBOARD_KEY_VK: u32 = 0xC0;
-/// Push-to-talk (beta.5): `N`.
+/// Push-to-talk (0.5.0): `N`.
 pub const DEFAULT_VOICE_KEY_VK: u32 = 0x4E;
-/// Aim at a player and press (beta.7): their page opens (Challenge to 1v1, Teleport, Friend): `G`.
+/// Aim at a player and press (0.7.0): their page opens (Challenge to 1v1, Teleport, Friend): `G`.
 pub const DEFAULT_INTERACT_KEY_VK: u32 = 0x47;
-/// Answer a 1v1 invite (beta.7): `Y` accepts, `X` declines (N is voice).
+/// Answer a 1v1 invite (0.7.0): `Y` accepts, `X` declines (N is voice).
 pub const DEFAULT_DUEL_ACCEPT_KEY_VK: u32 = 0x59;
 pub const DEFAULT_DUEL_DECLINE_KEY_VK: u32 = 0x58;
 /// Default debug key for re-running the Phase 0 skeleton diagnostic probe (`VK_HOME`, off LarpCity F5/F7-F10).
@@ -43,7 +43,7 @@ static EMPTY_WORLD_LIVE: AtomicBool = AtomicBool::new(true);
 /// Process-wide live `[sync] pose_sync` setting (default `true`, on by default in MP).
 static POSE_SYNC_LIVE: AtomicBool = AtomicBool::new(true);
 
-/// Live `light_world`: with Empty World on, clear only traffic (beta.5).
+/// Live `light_world`: with Empty World on, clear only traffic (0.5.0).
 static LIGHT_WORLD_LIVE: AtomicBool = AtomicBool::new(true);
 
 #[inline]
@@ -182,13 +182,13 @@ pub struct MpConfig {
     pub profile: bool,
     /// Force Empty World (no ambient traffic or pedestrians) while in an MP session (default `true`).
     pub empty_world: bool,
-    /// With `empty_world`: keep shops, gang spots and parked cars; stop only traffic (beta.5).
+    /// With `empty_world`: keep shops, gang spots and parked cars; stop only traffic (0.5.0).
     pub light_world: bool,
     /// Key that opens the chat box while in a session (default `]`).
     pub chat_key: u32,
     /// Held: the scoreboard shows (0 = off).
     pub scoreboard_key: u32,
-    /// Proximity voice on (beta.5).
+    /// Proximity voice on (0.5.0).
     pub voice: bool,
     /// Held: your microphone is on (0 = never talk, only listen).
     pub voice_key: u32,
@@ -230,7 +230,7 @@ pub struct MpConfig {
     pub duel_arena_m: u16,
     /// Duelists fight with the weapons they carry (true) or both get the server's duel set.
     pub duel_own_weapons: bool,
-    /// When hosting, shared NPCs and zones (beta.8, test feature, default `false`).
+    /// When hosting, shared NPCs and zones (0.8.0, test feature, default `false`).
     pub npc_sync: bool,
     /// Our random friend id (`friend_key`, hex); generated on first start.
     pub friend_key: u64,
@@ -250,6 +250,8 @@ pub struct MpConfig {
     pub police: bool,
     /// `[sync]` Random street events (muggers, frisks ...) while in a session (default `false`).
     pub random_events: bool,
+    /// `[sync]` Random trains while in a session (default `true`; `false` = no new trains).
+    pub trains: bool,
     /// `[sync]` Copies play the real get-in animation near the car (default `true`).
     pub enter_vehicle_anim: bool,
     /// `[debug]` Phase 0 read-only `crSkeleton` diagnostic probe (default `false`).
@@ -313,6 +315,7 @@ impl Default for MpConfig {
             pose_sync: true,
             police: false,
             random_events: false,
+            trains: true,
             enter_vehicle_anim: true,
             skeleton_probe: false,
             mirror_ped: false,
@@ -502,7 +505,7 @@ impl MpConfig {
                     }
                 }
                 "duel_weapons" => cfg.duel_own_weapons = !val.eq_ignore_ascii_case("set"),
-                // beta.9: renamed so every saved `npc_sync = true` (the beta.8 default) turns off;
+                // 0.9.0: renamed so every saved `npc_sync = true` (the 0.8.0 default) turns off;
                 // the old key is read and ignored.
                 "npc_sync" => {}
                 "shared_npcs" => {
@@ -545,6 +548,11 @@ impl MpConfig {
                 "random_events" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.random_events = b;
+                    }
+                }
+                "trains" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.trains = b;
                     }
                 }
                 "skeleton_probe" | "debug_skeleton_probe" => {
@@ -661,6 +669,7 @@ impl MpConfig {
         out.push_str(&format!("pose_sync = {}\r\n", self.pose_sync));
         out.push_str(&format!("police = {} ; false = no wanted level and no police in a session\r\n", self.police));
         out.push_str(&format!("random_events = {} ; false = no random street events (shops stay open)\r\n", self.random_events));
+        out.push_str(&format!("trains = {} ; false = no random trains in a session\r\n", self.trains));
         out.push_str(&format!("enter_vehicle_anim = {} ; false = copies warp into cars\r\n", self.enter_vehicle_anim));
         out.push_str("\r\n[debug]\r\n");
         out.push_str(&format!("skeleton_probe = {}\r\n", self.skeleton_probe));
@@ -696,7 +705,7 @@ impl MpConfig {
         crate::voice::set_volume(self.voice_volume);
         crate::sync::combat::set_host_pvp_setting(self.pvp);
         set_live_pose_sync(self.pose_sync);
-        crate::sync::world_rules::set_live(self.police, self.random_events);
+        crate::sync::world_rules::set_live(self.police, self.random_events, self.trains);
         crate::sync::players::seat::set_enter_anim_enabled(self.enter_vehicle_anim);
         crate::sync::markers::set_nameplates_enabled(self.nameplates);
         crate::sync::markers::set_player_blips_enabled(self.player_blips);
@@ -1014,6 +1023,7 @@ mod tests {
             pose_sync: false,
             police: true,
             random_events: true,
+            trains: false,
             enter_vehicle_anim: false,
             skeleton_probe: true,
             mirror_ped: true,

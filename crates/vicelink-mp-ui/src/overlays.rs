@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! beta.5 HUD overlays: notifications (top right), the death screen (dim + card at the bottom
+//! 0.5.0 HUD overlays: notifications (top right), the death screen (dim + card at the bottom
 //! centre with a countdown ring) and the scoreboard (centre, while its key is held).
 //!
 //! Same look as the menu: dark glass panels (~80% opaque), a thin light accent, one color per

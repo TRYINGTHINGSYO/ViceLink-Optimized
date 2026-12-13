@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Proximity voice (1.0.2-beta.5): `PacketType::Voice = 20`, gated by [`crate::caps::VOICE`].
+//! Proximity voice (0.5.0): `PacketType::Voice = 20`, gated by [`crate::caps::VOICE`].
 //!
 //! One packet carries one 20 ms frame of 16 kHz mono speech as 4-bit IMA ADPCM
 //! ([`FRAME_SAMPLES`] samples → 4 bytes of state + 160 bytes, about 66 kbit/s while talking and

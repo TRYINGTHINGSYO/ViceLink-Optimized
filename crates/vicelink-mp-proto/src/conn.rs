@@ -19,7 +19,7 @@ pub struct Hello {
     /// Capability bitmask ([`crate::caps`]) supported/requested by the client.
     pub caps: u32,
     /// Server password, at most [`MAX_PASSWORD_BYTES`] bytes. Empty = none, and then it is not
-    /// written at all, so the packet stays byte-identical for servers older than 1.0.2-beta.2.
+    /// written at all, so the packet stays byte-identical for servers older than 0.2.0.
     pub password: String,
 }
 

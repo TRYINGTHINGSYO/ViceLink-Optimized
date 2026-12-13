@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Fluxer sign-in (beta.5). The list service (`cloud/`) does the OAuth with Fluxer; the mod only
+//! Fluxer sign-in (0.5.0). The list service (`cloud/`) does the OAuth with Fluxer; the mod only
 //! opens the page, polls for the result and keeps the token in `account.dat` next to `mp.ini`
 //! (kept out of `mp.ini` so sharing a config never shares the sign-in). On joining a server that
 //! checks accounts, a one-use ticket is sent as `/auth <ticket>`; the token itself never leaves

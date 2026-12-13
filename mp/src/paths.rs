@@ -8,7 +8,7 @@ use vicelink_game::rva::detect_larp_root;
 
 /// Data folder next to the DLL.
 pub const DATA_DIR_NAME: &str = "ViceLink";
-/// Names before the Vice Link rename (1.0.2-beta.6 and older).
+/// Names before the Vice Link rename (0.6.0 and older).
 pub const OLD_DATA_DIR_NAME: &str = "GotTwoApplesMP";
 pub const OLD_DLL_NAME: &str = "GotTwoApplesMP.dll";
 

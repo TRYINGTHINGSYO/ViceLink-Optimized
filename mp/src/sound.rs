@@ -16,7 +16,7 @@ use crate::sync::TickCtx;
 
 /// (sound set hash, sound hash, script it came from), as read from the game's scripts.
 /// Only the "shared" sets are loaded in free roam; the other 13 the scripts use gave set id -1
-/// every time (beta.8 log), so they were dropped.
+/// every time (0.8.0 log), so they were dropped.
 pub const GAME_SOUNDS: [(u32, u32, &str); 4] = [
     (0x52056AAE, 0xE7D00E40, "shared"),
     (0x52056AAE, 0x3CA3713B, "shared"),
@@ -40,7 +40,7 @@ const WATCH_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The running script thread's context: `[TLS slot 0] + 0x1478` (read by 0x04F61F00 as
 /// `ctx -> [+8] thread -> +0x348 id`). Null on our main-tick call, so the game gave every sound
-/// no owner script and never made it "ready" (beta.8 log: play flag stuck at 1, slot+0x18 null).
+/// no owner script and never made it "ready" (0.8.0 log: play flag stuck at 1, slot+0x18 null).
 const TLS_SCRIPT_CTX: usize = 0x1478;
 const THREAD_ID_OFF: usize = 0x348;
 const THREAD_STATE_OFF: usize = 0x344;

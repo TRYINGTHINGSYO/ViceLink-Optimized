@@ -129,7 +129,7 @@ impl SyncModule for PresenceModule {
         }
     }
 
-    // beta.5: joins and leaves are notifications (`crate::toasts`), not top-left text.
+    // 0.5.0: joins and leaves are notifications (`crate::toasts`), not top-left text.
 }
 
 #[cfg(test)]

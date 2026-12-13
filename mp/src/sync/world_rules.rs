@@ -11,6 +11,10 @@
 //!   s3-missions-blips.md` §3.1F: safe for transient scripts, never for story controllers).
 //!   Shops (`worldshops`, `gunnut`), banks and story scripts are never on the list.
 //!
+//! - **No random trains** (`trains = false`): `SET_RANDOM_TRAINS(false)` for the session (handler
+//!   `0x04A90F80` -> `0x04AA0530`, a plain global switch), restored at the end. Trains already
+//!   running stay; the ambient clearer never deletes trains either way.
+//!
 //! Every action is logged before it is made, so a crash points at its line.
 
 use std::collections::HashSet;
@@ -25,10 +29,12 @@ use crate::sync::{SessionStartInfo, SyncModule, TickCtx};
 
 static POLICE_LIVE: AtomicBool = AtomicBool::new(false);
 static RANDOM_EVENTS_LIVE: AtomicBool = AtomicBool::new(false);
+static TRAINS_LIVE: AtomicBool = AtomicBool::new(true);
 
-pub fn set_live(police: bool, random_events: bool) {
+pub fn set_live(police: bool, random_events: bool, trains: bool) {
     POLICE_LIVE.store(police, Ordering::Release);
     RANDOM_EVENTS_LIVE.store(random_events, Ordering::Release);
+    TRAINS_LIVE.store(trains, Ordering::Release);
 }
 
 /// Random street encounters stopped when `random_events = false`. Names from the game's
@@ -75,6 +81,7 @@ const RVA_SET_CREATE_RANDOM_COPS_H: u64 = 0x04BE_37F0;
 const RVA_GET_PLAYER_WANTED_LEVEL_H: u64 = 0x0053_C100;
 const RVA_CLEAR_PLAYER_WANTED_LEVEL_H: u64 = 0x03EB_8530;
 const RVA_REQUEST_THREAD_EXIT: u64 = 0x0448_15E0;
+const RVA_SET_RANDOM_TRAINS: u64 = 0x04A9_0F80;
 
 #[derive(Default)]
 pub struct WorldRulesModule {
@@ -85,6 +92,8 @@ pub struct WorldRulesModule {
     last_police_apply: Option<Instant>,
     /// Police rules applied this session (restore on end).
     police_applied: bool,
+    /// Random trains switched off this session (restore on end).
+    trains_off: bool,
     stopped: HashSet<u32>,
     stopped_total: u32,
 }
@@ -162,6 +171,22 @@ impl WorldRulesModule {
         }
     }
 
+    fn set_random_trains(&mut self, ctx: &TickCtx<'_>, on: bool) {
+        let Some(gt) = ctx.game else { return };
+        let r = ctx.rvas.get("native.set_random_trains").unwrap_or(RVA_SET_RANDOM_TRAINS);
+        let _ = vicelink_game::natives::call(gt, ctx.title_base, r, &[vicelink_game::natives::Arg::Bool(on)]);
+        self.trains_off = !on;
+    }
+
+    fn tick_trains(&mut self, ctx: &TickCtx<'_>) {
+        let want_off = !TRAINS_LIVE.load(Ordering::Acquire);
+        if want_off == self.trains_off {
+            return;
+        }
+        self.log(ctx.logger, format!("[world] random trains {}", if want_off { "off (trains = false)" } else { "on again" }));
+        self.set_random_trains(ctx, !want_off);
+    }
+
     fn tick_events(&mut self, ctx: &TickCtx<'_>) {
         if RANDOM_EVENTS_LIVE.load(Ordering::Acquire) {
             return;
@@ -220,11 +245,16 @@ impl SyncModule for WorldRulesModule {
                 self.set_police_globals(ctx, true);
                 self.police_applied = false;
             }
+            if self.trains_off {
+                self.log(ctx.logger, "[world] session over: random trains on again".into());
+                self.set_random_trains(ctx, true);
+            }
             return;
         }
         if self.last_police.is_none_or(|t| ctx.now.saturating_duration_since(t) >= POLICE_INTERVAL) {
             self.last_police = Some(ctx.now);
             self.tick_police(ctx);
+            self.tick_trains(ctx);
         }
         if self.last_event_scan.is_none_or(|t| ctx.now.saturating_duration_since(t) >= EVENT_SCAN_INTERVAL) {
             self.last_event_scan = Some(ctx.now);
