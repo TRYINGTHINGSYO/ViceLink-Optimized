@@ -8,6 +8,7 @@ use crate::model::{
     PillState, ServerEntry, StatusPill, TextInputField, UiState,
 };
 use crate::quad::{MAX_QUADS, QuadInstance, Rgba};
+use crate::theme as t;
 
 /// Plain axis-aligned screen rectangle in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -46,11 +47,9 @@ pub struct LayoutOutput {
     pub confirm_panel: Option<Rect>,
 }
 
-// HUD colors (plain shadowed text, zero background rects).
+// Plain status text (no status pill), the corner version badge and chat.
 const COLOR_HUD_TOP_LEFT: Rgba = Rgba::new(235, 240, 245, 235);
-/// Server status pill: the menu's dark glass, a little lighter on the eye.
-const HUD_PILL: Rgba = Rgba::new(10, 12, 16, 178);
-const COLOR_HUD_BOTTOM_RIGHT: Rgba = Rgba::new(210, 215, 222, 165);
+const COLOR_HUD_BOTTOM_RIGHT: Rgba = Rgba::new(170, 178, 190, 160);
 const COLOR_CHAT: Rgba = Rgba::new(245, 245, 245, 240);
 /// Chat name colors (light enough to read on any scene); `PvP` lines are red.
 const CHAT_NAME_COLORS: [Rgba; 8] = [
@@ -67,43 +66,14 @@ const CHAT_NAME_COLORS: [Rgba; 8] = [
 /// Same name, same color, on every screen (FNV-1a of the name).
 pub fn chat_name_color(name: &str) -> Rgba {
     if name == "PvP" {
-        return REV_SIGNAL_RED;
+        return t::BAD;
     }
     let h = name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
     CHAT_NAME_COLORS[(h % CHAT_NAME_COLORS.len() as u32) as usize]
 }
 
-// Clean AAA menu palette.
-const REV_PANEL_BG: Rgba = Rgba::new(14, 7, 26, 232);
-const REV_PANEL_BORDER: Rgba = Rgba::new(255, 140, 200, 42);
-const REV_TOP_ACCENT: Rgba = Rgba::new(255, 120, 170, 235);
-const REV_ACCENT_COOL: Rgba = Rgba::new(110, 230, 255, 235);
-const REV_DIVIDER: Rgba = Rgba::new(255, 150, 210, 60);
-const REV_HAIRLINE: Rgba = Rgba::new(255, 255, 255, 18);
-const REV_ROW_SELECTED: Rgba = Rgba::new(255, 132, 182, 250);
-const REV_ROW_SELECTED_DIV: Rgba = Rgba::new(14, 17, 22, 44);
-const REV_SUBTLE_FILL: Rgba = Rgba::new(255, 255, 255, 12);
-const REV_INPUT_BG: Rgba = Rgba::new(255, 255, 255, 16);
-const REV_INPUT_BG_ON_SEL: Rgba = Rgba::new(255, 196, 222, 255);
-const REV_DARK_TEXT: Rgba = Rgba::new(26, 6, 30, 255);
-const REV_DARK_MUTED: Rgba = Rgba::new(92, 30, 70, 255);
-const REV_TEXT_PRIMARY: Rgba = Rgba::new(240, 243, 248, 255);
-const REV_TEXT_SECONDARY: Rgba = Rgba::new(212, 218, 228, 245);
-const REV_TEXT_MUTED: Rgba = Rgba::new(176, 160, 196, 230);
-const REV_TEXT_DISABLED: Rgba = Rgba::new(110, 116, 126, 190);
-const REV_SIGNAL_GREEN: Rgba = Rgba::new(72, 206, 118, 255);
-const REV_SIGNAL_GREEN_DARK: Rgba = Rgba::new(28, 138, 70, 255);
-const REV_SIGNAL_AMBER: Rgba = Rgba::new(234, 179, 58, 255);
-const REV_SIGNAL_AMBER_DARK: Rgba = Rgba::new(176, 118, 16, 255);
-const REV_SIGNAL_RED: Rgba = Rgba::new(224, 82, 82, 255);
-const REV_SIGNAL_RED_DARK: Rgba = Rgba::new(184, 46, 46, 255);
-const REV_TUNNEL_BLUE: Rgba = Rgba::new(118, 176, 238, 255);
-const REV_TUNNEL_BLUE_DARK: Rgba = Rgba::new(38, 96, 168, 255);
-const REV_DIRECT_STRIPE: Rgba = Rgba::new(188, 196, 208, 150);
-const REV_BAR_OFF: Rgba = Rgba::new(255, 255, 255, 34);
-const REV_BAR_OFF_DARK: Rgba = Rgba::new(14, 17, 22, 45);
-const REV_SCROLL_TRACK: Rgba = Rgba::new(255, 255, 255, 22);
-const REV_SCROLL_THUMB: Rgba = Rgba::new(110, 230, 255, 170);
+/// Selected row / tile / button: a soft rose tint (0.15.0; rows were inverted pink before).
+pub(crate) const SEL_FILL: Rgba = t::ACCENT_SOFT;
 
 const MAX_REVAMP_BROWSER_ROWS: usize = 8;
 
@@ -187,50 +157,23 @@ pub fn build_layout(
     let vh = viewport_h as f32;
     let scale = out.scale;
     let mut builder = QuadBuilder::new(atlas);
+    builder.view = [vw, vh];
 
-    // 1. Server status (0.13.0): a small glass pill at the top centre, like the menu panels:
-    // signal bars, then "ms · players · host"; its thin bottom line takes the signal colour.
-    // A 1v1 score bar owns the top centre, so the pill steps aside while one is shown.
+    // 1. Top centre, stacked: the server-update banner (0.15.0), then the status pill and its
+    // event line. A 1v1 score bar owns the top centre, so the pill steps aside while one is shown.
+    let mut top = (10.0 * scale).round();
     if state.hud_visible {
+        if let Some(n) = &state.hud.notice {
+            top = draw_notice(&mut builder, n, vw, top, scale) + (8.0 * scale).round();
+        }
         if let Some(st) = state.hud.status.as_ref().filter(|_| state.hud.duel.is_none()) {
-            out.hud_top_left = Some(draw_status_pill(&mut builder, st, &state.hud, vw, scale));
+            let (pill, bottom) = draw_status_pill(&mut builder, st, &state.hud, vw, top, scale);
+            out.hud_top_left = Some(pill);
+            top = bottom;
         } else if !state.hud.top_left.is_empty() && state.hud.duel.is_none() {
-            let font_px = (13.0 * scale).round();
-            let pad_x = (12.0 * scale).round();
-            let pad_y = (6.0 * scale).round();
-            let ext = atlas.measure_text(font_px, &state.hud.top_left);
-            let bar_w = (3.0 * scale).round().max(2.0);
-            let gap = (2.0 * scale).round().max(1.0);
-            let bars_w = if state.hud.ping_ms.is_some() { 4.0 * (bar_w + gap) + (6.0 * scale).round() } else { 0.0 };
-            let w = (pad_x * 2.0 + bars_w + ext.width).round();
-            let h = (pad_y * 2.0 + ext.height).round();
-            let x0 = ((vw - w) / 2.0).round().max(0.0);
-            let y0 = (8.0 * scale).round();
-            let lit = state.hud.ping_ms.map(crate::model::ping_bars);
-            let signal = match lit {
-                Some(4 | 3) => REV_SIGNAL_GREEN,
-                Some(2) => REV_SIGNAL_AMBER,
-                Some(_) => REV_SIGNAL_RED,
-                None => REV_BAR_OFF,
-            };
-            builder.push_rect(x0, y0, w, h, HUD_PILL);
-            let edge = (2.0 * scale).round().max(1.0);
-            builder.push_rect(x0, y0 + h - edge, w, edge, Rgba::new(signal.r, signal.g, signal.b, 170));
-            let mut x = x0 + pad_x;
-            let y = y0 + pad_y;
-            if let Some(lit) = lit {
-                let full_h = ext.height.max(8.0).round();
-                let bottom = y + full_h;
-                for i in 0..4u8 {
-                    let bh = (full_h * f32::from(i + 1) / 4.0).round();
-                    let c = if i < lit { signal } else { REV_BAR_OFF };
-                    builder.push_rect(x, bottom - bh, bar_w, bh, c);
-                    x += bar_w + gap;
-                }
-                x += (6.0 * scale).round();
-            }
-            builder.push_text(x, y, font_px, &state.hud.top_left, COLOR_HUD_TOP_LEFT, true);
-            out.hud_top_left = Some(Rect::new(x0, y0, w, h));
+            let pill = draw_plain_status(&mut builder, &state.hud, vw, top, scale);
+            out.hud_top_left = Some(pill);
+            top = pill.bottom();
         }
         if !state.hud.bottom_right.is_empty() {
             let font_px = (12.0 * scale).round();
@@ -239,43 +182,23 @@ pub fn build_layout(
             let ext = atlas.measure_text(font_px, &state.hud.bottom_right);
             let x = (vw - ext.width - margin_x).floor().max(0.0);
             let y = (vh - ext.height - margin_y).floor().max(0.0);
-            builder.push_text(
-                x,
-                y,
-                font_px,
-                &state.hud.bottom_right,
-                COLOR_HUD_BOTTOM_RIGHT,
-                true,
-            );
+            builder.push_text(x, y, font_px, &state.hud.bottom_right, COLOR_HUD_BOTTOM_RIGHT, true);
             out.hud_bottom_right = Some(Rect::new(x, y, ext.width, ext.height));
         }
     }
 
     // 1b. Death screen, notifications, scoreboard (0.5.0), under the menu.
     if state.hud_visible {
-        crate::overlays::draw(&mut builder, &state.hud, vw, vh, scale);
+        crate::overlays::draw(&mut builder, &state.hud, vw, vh, scale, top);
     }
 
     // 2. MP menu.
     if state.menu.open {
         if let Some(page) = state.menu.current_page() {
-            out.menu_panel = Some(layout_menu_page_revamp(
-                &mut builder,
-                &state.menu,
-                page,
-                vw,
-                vh,
-                scale,
-            ));
+            out.menu_panel = Some(layout_menu_page_revamp(&mut builder, &state.menu, page, vw, vh, scale));
         }
         if let Some(dlg) = &state.menu.confirm_dialog {
-            out.confirm_panel = Some(layout_confirm_dialog_revamp(
-                &mut builder,
-                dlg,
-                vw,
-                vh,
-                scale,
-            ));
+            out.confirm_panel = Some(layout_confirm_dialog_revamp(&mut builder, dlg, vw, vh, scale));
         }
     }
 
@@ -283,8 +206,8 @@ pub fn build_layout(
     //    right-anchored or centered menus never push chat off-screen.
     if state.hud_visible && !state.hud.chat.is_empty() {
         let font_px = (14.0 * scale).round();
-        let line_h = (19.0 * scale).round();
-        let gap = (14.0 * scale).round();
+        let line_h = (20.0 * scale).round();
+        let gap = (16.0 * scale).round();
         let chat_min_w = (260.0 * scale).round();
         let chat_h = (state.hud.chat.len() as f32 * line_h).max(line_h);
         let (x, mut y) = match out.menu_panel {
@@ -293,10 +216,7 @@ pub fn build_layout(
                 if right_x + chat_min_w <= vw - gap {
                     (right_x, p.y.min((vh - chat_h - gap).max(gap)))
                 } else if p.x - gap >= chat_min_w + gap {
-                    (
-                        gap,
-                        (vh * 0.30).round().min((vh - chat_h - gap).max(gap)),
-                    )
+                    (gap, (vh * 0.30).round().min((vh - chat_h - gap).max(gap)))
                 } else if p.y >= chat_h + gap * 2.0 {
                     (gap, (p.y - chat_h - gap).max(gap))
                 } else {
@@ -345,116 +265,75 @@ fn visible_tail_for_input(atlas: &FontAtlas, px: f32, value: &str, max_w: f32) -
     acc
 }
 
-/// Height of the Vice Link banner on a panel `panel_w` wide (0 without the image).
+/// Height of the Vice Link banner inside a panel `panel_w` wide (0 without the image).
 fn banner_height(panel_w: f32, scale: f32) -> f32 {
     if crate::icons::icon_atlas().is_some_and(|a| a.uv(crate::icons::BANNER_KEY).is_some()) {
-        (panel_w / 4.0).min(120.0 * scale).round()
+        ((panel_w - 16.0 * scale) / 4.0).min(112.0 * scale).round()
     } else {
         0.0
     }
 }
 
-/// Draws the banner over the top `h` px of `panel`; returns the part of the panel below it.
-fn draw_revamp_banner(b: &mut QuadBuilder<'_>, panel: Rect, h: f32, scale: f32) -> Rect {
-    if h <= 0.0 {
-        return panel;
+/// Draws a menu panel `w` wide holding `content_h` px under the banner, placed by the menu's
+/// anchor. Returns the whole panel and the part under the banner.
+#[allow(clippy::too_many_arguments)]
+fn menu_frame(b: &mut QuadBuilder<'_>, menu: &Menu, w: f32, content_h: f32, vw: f32, vh: f32, scale: f32) -> (Rect, Rect) {
+    let safe_margin = (24.0 * scale).round();
+    let inset = (8.0 * scale).round();
+    let bh = banner_height(w, scale);
+    let top = if bh > 0.0 { inset + bh } else { 0.0 };
+    let h = (top + content_h).min((vh - safe_margin).max(120.0));
+    let (x, y) = resolve_panel_origin(menu.placement, w, h, vw, vh, scale);
+    t::panel(b, x, y, w, h, t::R_PANEL, t::SURFACE, scale, 255);
+    if bh > 0.0 {
+        b.push_image_cover(x + inset, y + inset, w - inset * 2.0, bh, (t::R_CARD * scale).round(), crate::icons::BANNER_KEY);
     }
-    b.push_image_cover(panel.x, panel.y, panel.w, h, crate::icons::BANNER_KEY);
-    let accent_h = (2.0 * scale).round().max(2.0);
-    b.push_rect(panel.x, panel.y + h - accent_h, panel.w * 0.5, accent_h, REV_TOP_ACCENT);
-    b.push_rect(panel.x + panel.w * 0.5, panel.y + h - accent_h, panel.w * 0.5, accent_h, REV_ACCENT_COOL);
-    Rect::new(panel.x, panel.y + h, panel.w, panel.h - h)
+    (Rect::new(x, y, w, h), Rect::new(x, y + top, w, h - top))
 }
 
-fn draw_revamp_panel_frame(b: &mut QuadBuilder<'_>, panel: Rect, scale: f32) {
-    let sep_h = (1.0 * scale).round().max(1.0);
-    let accent_h = (2.0 * scale).round().max(2.0);
-    b.push_rect(panel.x, panel.y, panel.w, panel.h, REV_PANEL_BG);
-    // Crisp top accent rule + subtle 1 px outer perimeter.
-    b.push_rect(panel.x, panel.y, panel.w, accent_h, REV_TOP_ACCENT);
-    b.push_rect(
-        panel.x,
-        panel.bottom() - sep_h,
-        panel.w,
-        sep_h,
-        REV_PANEL_BORDER,
-    );
-    b.push_rect(panel.x, panel.y, sep_h, panel.h, REV_PANEL_BORDER);
-    b.push_rect(
-        panel.right() - sep_h,
-        panel.y,
-        sep_h,
-        panel.h,
-        REV_PANEL_BORDER,
-    );
-}
-
-fn draw_revamp_header(
-    b: &mut QuadBuilder<'_>,
-    panel: Rect,
-    pad_x: f32,
-    header_h: f32,
-    page: &MenuPage,
-    right_readout: &str,
-    scale: f32,
-) {
-    let title_px = (18.0 * scale).round();
-    let crumb_px = (12.0 * scale).round();
-    let inner_w = (panel.w - pad_x * 2.0).max(80.0);
-
-    let title_upper = page.title.to_uppercase();
-    let title_text = b.atlas.truncate_to_width(title_px, &title_upper, inner_w);
-    let title_y = panel.y + (11.0 * scale).round();
-    b.push_text(
-        panel.x + pad_x,
-        title_y,
-        title_px,
-        &title_text,
-        REV_TEXT_PRIMARY,
-        false,
-    );
-
-    let crumb = if page.id == "root" {
-        "VICE LINK / MULTIPLAYER".to_owned()
-    } else {
-        format!("VICE LINK / {}", title_upper)
-    };
-    let right_w = if right_readout.is_empty() {
-        0.0
-    } else {
-        b.atlas.measure_text(crumb_px, right_readout).width + (12.0 * scale).round()
-    };
-    let crumb_max_w = (inner_w - right_w).max(40.0);
-    let crumb_text = b.atlas.truncate_to_width(crumb_px, &crumb, crumb_max_w);
-    let crumb_y = panel.y + (34.0 * scale).round();
-    b.push_text(
-        panel.x + pad_x,
-        crumb_y,
-        crumb_px,
-        &crumb_text,
-        REV_TEXT_MUTED,
-        false,
-    );
-
+/// Page header: a small rose eyebrow, the title in the display face, a readout on the right and
+/// a divider. Returns its height.
+fn draw_header(b: &mut QuadBuilder<'_>, body: Rect, pad_x: f32, page: &MenuPage, right_readout: &str, scale: f32) -> f32 {
+    let header_h = (66.0 * scale).round();
+    let eyebrow_px = (11.0 * scale).round();
+    let title_px = (24.0 * scale).round();
+    let inner_w = (body.w - pad_x * 2.0).max(80.0);
+    let eyebrow = if page.id == "root" { "VICE LINK  \u{00B7}  MULTIPLAYER" } else { "VICE LINK" };
+    let ey = body.y + (14.0 * scale).round();
+    b.push_text(body.x + pad_x, ey, eyebrow_px, eyebrow, t::ACCENT, false);
     if !right_readout.is_empty() {
-        let fitted = b
-            .atlas
-            .truncate_to_width(crumb_px, right_readout, (inner_w * 0.5).max(40.0));
-        let ext = b.atlas.measure_text(crumb_px, &fitted);
-        let rx = (panel.right() - pad_x - ext.width).floor().max(panel.x + pad_x);
-        b.push_text(rx, crumb_y, crumb_px, &fitted, REV_TEXT_MUTED, false);
+        let px = (12.0 * scale).round();
+        let fitted = b.atlas.truncate_to_width(px, right_readout, (inner_w * 0.5).max(40.0));
+        let ext = b.atlas.measure_text(px, &fitted);
+        let rx = (body.right() - pad_x - ext.width).floor().max(body.x + pad_x);
+        b.push_text(rx, ey - (1.0 * scale).round(), px, &fitted, t::MUTED, false);
     }
-
-    let sep_h = (1.0 * scale).round().max(1.0);
-    b.push_rect(panel.x, panel.y + header_h, panel.w, sep_h, REV_DIVIDER);
+    let title = b.atlas.truncate_to_width(title_px, &page.title, inner_w);
+    b.push_text(body.x + pad_x, body.y + (28.0 * scale).round(), title_px, &title, t::TEXT, false);
+    b.push_rect(body.x + pad_x, body.y + header_h - 1.0, body.w - pad_x * 2.0, scale.round().max(1.0), t::DIVIDER);
+    header_h
 }
 
-const PILL_FILL: Rgba = Rgba::new(10, 12, 16, 200);
-const PILL_FILL_ENDED: Rgba = Rgba::new(46, 12, 14, 215);
-const PILL_SEP: Rgba = Rgba::new(255, 255, 255, 36);
-const PILL_MUTED: Rgba = Rgba::new(154, 161, 173, 235);
-const PILL_HOST: Rgba = Rgba::new(127, 227, 168, 255);
-const PILL_PLAYER: Rgba = Rgba::new(169, 193, 255, 255);
+/// The plain status line (no [`StatusPill`]): one small glass pill with signal bars and the text.
+fn draw_plain_status(b: &mut QuadBuilder<'_>, hud: &crate::model::Hud, vw: f32, y0: f32, scale: f32) -> Rect {
+    let font_px = (13.0 * scale).round();
+    let pad_x = (14.0 * scale).round();
+    let h = (32.0 * scale).round();
+    let ext = b.atlas.measure_text(font_px, &hud.top_left);
+    let bars_w = if hud.ping_ms.is_some() { (18.0 * scale).round() + (8.0 * scale).round() } else { 0.0 };
+    let w = (pad_x * 2.0 + bars_w + ext.width).round();
+    let x0 = ((vw - w) / 2.0).round().max(0.0);
+    t::panel(b, x0, y0, w, h, h / scale / 2.0, t::SURFACE, scale, 255);
+    let mut x = x0 + pad_x;
+    if let Some(ms) = hud.ping_ms {
+        let full = (12.0 * scale).round();
+        x += t::signal_bars(b, x, y0 + ((h + full) * 0.5).round(), full, crate::model::ping_bars(ms), t::ping_color(ms), scale) + (8.0 * scale).round();
+    }
+    b.push_text(x, y0 + ((h - ext.height) * 0.5).round(), font_px, &hud.top_left, COLOR_HUD_TOP_LEFT, true);
+    Rect::new(x0, y0, w, h)
+}
+
+const PILL_FILL_ENDED: Rgba = Rgba::new(52, 16, 22, 230);
 
 /// One pass over the pill's contents from `x`: measures (`draw = false`) or draws. Returns the
 /// x after the last item.
@@ -462,18 +341,22 @@ const PILL_PLAYER: Rgba = Rgba::new(169, 193, 255, 255);
 fn status_pill_items(b: &mut QuadBuilder<'_>, st: &StatusPill, ping: Option<u32>, mut x: f32, y: f32, line_h: f32, scale: f32, draw: bool) -> f32 {
     let px = (13.0 * scale).round();
     let tag_px = (10.5 * scale).round();
-    let gap = (10.0 * scale).round();
+    let gap = (11.0 * scale).round();
     let text_y = y + ((line_h - b.atlas().measure_text(px, "Ag").height) * 0.5).floor();
     let (dot_col, title_col) = match st.state {
-        PillState::Live => (REV_SIGNAL_GREEN, REV_TEXT_PRIMARY),
-        PillState::Connecting => (REV_SIGNAL_AMBER, REV_TEXT_PRIMARY),
-        PillState::Ended => (REV_SIGNAL_RED, Rgba::new(255, 214, 214, 255)),
+        PillState::Live => (t::GOOD, t::TEXT),
+        PillState::Connecting => (t::WARN, t::TEXT),
+        PillState::Ended => (t::BAD, Rgba::new(255, 218, 218, 255)),
     };
-    let dot = (7.0 * scale).round().max(4.0);
+    // The live dot sits in a soft halo of its own color.
+    let dot = (8.0 * scale).round().max(4.0);
+    let halo = (16.0 * scale).round();
     if draw {
-        b.push_round_rect(x, y + ((line_h - dot) * 0.5).round(), dot, dot, dot * 0.5, dot_col);
+        let cy = y + line_h * 0.5;
+        b.push_round_rect((x + dot * 0.5 - halo * 0.5).round(), (cy - halo * 0.5).round(), halo, halo, halo * 0.5, t::alpha(dot_col, 46));
+        b.push_round_rect(x, (cy - dot * 0.5).round(), dot, dot, dot * 0.5, dot_col);
     }
-    x += dot + (8.0 * scale).round();
+    x += dot + (10.0 * scale).round();
     let title = b.atlas().truncate_to_width(px, &st.title, 320.0 * scale);
     if draw {
         b.push_text(x, text_y, px, &title, title_col, true);
@@ -486,7 +369,7 @@ fn status_pill_items(b: &mut QuadBuilder<'_>, st: &StatusPill, ping: Option<u32>
         *x += gap;
         if draw {
             let sh = (14.0 * scale).round();
-            b.push_rect(*x, y + ((line_h - sh) * 0.5).round(), 1.0f32.max(scale.round()), sh, PILL_SEP);
+            b.push_rect(*x, y + ((line_h - sh) * 0.5).round(), scale.round().max(1.0), sh, t::HAIRLINE);
         }
         *x += gap;
     };
@@ -501,80 +384,128 @@ fn status_pill_items(b: &mut QuadBuilder<'_>, st: &StatusPill, ping: Option<u32>
         let ih = (px * 1.15).round();
         let iy = y + ((line_h - ih) * 0.5).round();
         let key = u32::from(crate::icons::ui::PERSON);
-        let iw = if draw { b.push_icon_tinted(x, iy, ih, key, PILL_MUTED) } else { crate::icons::icon_atlas().filter(|a| a.uv(key).is_some()).map_or(0.0, |a| (ih * a.aspect(key)).round()) };
+        let iw = if draw { b.push_icon_tinted(x, iy, ih, key, t::MUTED) } else { crate::icons::icon_atlas().filter(|a| a.uv(key).is_some()).map_or(0.0, |a| (ih * a.aspect(key)).round()) };
         if iw > 0.0 {
             x += iw + (5.0 * scale).round();
         }
-        text(b, &mut x, &format!("{n}/{max}"), REV_TEXT_PRIMARY);
+        text(b, &mut x, &format!("{n}/{max}"), t::TEXT);
     }
     sep(b, &mut x);
-    let lit = ping.map(crate::model::ping_bars);
-    let signal = match lit {
-        Some(4 | 3) => REV_SIGNAL_GREEN,
-        Some(2) => REV_SIGNAL_AMBER,
-        Some(_) => REV_SIGNAL_RED,
-        None => REV_BAR_OFF,
-    };
-    let bar_w = (3.0 * scale).round().max(2.0);
     let full_h = (12.0 * scale).round();
     let bottom = y + ((line_h + full_h) * 0.5).round();
-    for i in 0..4u8 {
-        if draw {
-            let bh = (full_h * f32::from(i + 1) / 4.0).round();
-            b.push_rect(x, bottom - bh, bar_w, bh, if lit.is_some_and(|l| i < l) { signal } else { REV_BAR_OFF });
-        }
-        x += bar_w + (2.0 * scale).round().max(1.0);
+    let (lit, col) = ping.map_or((0, t::BAR_OFF), |ms| (crate::model::ping_bars(ms), t::ping_color(ms)));
+    let bars_w = 4.0 * (3.0 * scale).round().max(2.0) + 3.0 * (2.0 * scale).round().max(1.0);
+    if draw {
+        t::signal_bars(b, x, bottom, full_h, lit, col, scale);
     }
-    x += (4.0 * scale).round();
-    text(b, &mut x, &ping.map_or_else(|| "\u{2014} ms".to_owned(), |p| format!("{p} ms")), REV_TEXT_PRIMARY);
+    x += bars_w + (6.0 * scale).round();
+    text(b, &mut x, &ping.map_or_else(|| "\u{2014} ms".to_owned(), |p| format!("{p} ms")), t::TEXT);
     if st.hosting.is_some() || st.elapsed_s.is_some() {
         sep(b, &mut x);
     }
     if let Some(hosting) = st.hosting {
-        let (label, col) = if hosting { ("HOST", PILL_HOST) } else { ("PLAYER", PILL_PLAYER) };
-        let tw = b.atlas().measure_text(tag_px, label).width;
-        let tp = (6.0 * scale).round();
-        let th = (tag_px + 5.0 * scale).round();
-        if draw {
-            let ty = y + ((line_h - th) * 0.5).round();
-            b.push_round_rect(x, ty, tw + tp * 2.0, th, (4.0 * scale).round(), Rgba::new(col.r, col.g, col.b, 42));
-            let ext_h = b.atlas().measure_text(tag_px, label).height;
-            b.push_text(x + tp, ty + ((th - ext_h) * 0.5).floor(), tag_px, label, col, false);
-        }
-        x += tw + tp * 2.0 + (8.0 * scale).round();
+        let (label, col) = if hosting { ("HOST", t::GOOD) } else { ("PLAYER", t::INFO) };
+        let th = (tag_px + 7.0 * scale).round();
+        let w = if draw { t::chip(b, x, y + ((line_h - th) * 0.5).round(), th, tag_px, label, col, scale) } else { t::chip_width(b, tag_px, label, scale) };
+        x += w + (9.0 * scale).round();
     }
     if let Some(s) = st.elapsed_s {
-        text(b, &mut x, &crate::model::format_elapsed(s), PILL_MUTED);
+        text(b, &mut x, &crate::model::format_elapsed(s), t::MUTED);
     }
     x
 }
 
-/// The server status pill at the top centre (0.14.0) and its event line; returns the pill rect.
-fn draw_status_pill(b: &mut QuadBuilder<'_>, st: &StatusPill, hud: &crate::model::Hud, vw: f32, scale: f32) -> Rect {
-    let pad_x = (12.0 * scale).round();
-    let pad_y = (6.0 * scale).round();
-    let line_h = (17.0 * scale).round();
+/// The server status pill at the top centre and its event line; returns the pill rect and the
+/// y under everything it drew.
+fn draw_status_pill(b: &mut QuadBuilder<'_>, st: &StatusPill, hud: &crate::model::Hud, vw: f32, y0: f32, scale: f32) -> (Rect, f32) {
+    let pad_x = (14.0 * scale).round();
+    let pad_y = (8.0 * scale).round();
+    let line_h = (18.0 * scale).round();
     let inner = status_pill_items(b, st, hud.ping_ms, 0.0, 0.0, line_h, scale, false);
     let w = (inner + pad_x * 2.0).round();
     let h = line_h + pad_y * 2.0;
     let x0 = ((vw - w) / 2.0).round().max(0.0);
-    let y0 = (8.0 * scale).round();
-    let fill = if st.state == PillState::Ended { PILL_FILL_ENDED } else { PILL_FILL };
-    b.push_round_rect(x0, y0, w, h, (9.0 * scale).round(), fill);
+    let fill = if st.state == PillState::Ended { PILL_FILL_ENDED } else { t::SURFACE };
+    t::panel(b, x0, y0, w, h, h / scale / 2.0, fill, scale, 255);
     status_pill_items(b, st, hud.ping_ms, x0 + pad_x, y0 + pad_y, line_h, scale, true);
+    let mut bottom = y0 + h + (8.0 * scale).round();
     // The join / leave card already sits under the pill; other events get a small line.
     if let Some(ev) = st.event.as_deref().filter(|e| !e.is_empty() && hud.banner.is_none()) {
         let px = (12.0 * scale).round();
         let ev = b.atlas().truncate_to_width(px, ev, 420.0 * scale);
         let ext = b.atlas().measure_text(px, &ev);
-        let ep = (10.0 * scale).round();
-        let eh = (ext.height + 6.0 * scale).round();
+        let ep = (11.0 * scale).round();
+        let eh = (24.0 * scale).round();
         let ex = ((vw - ext.width - ep * 2.0) / 2.0).round();
         let ey = y0 + h + (6.0 * scale).round();
-        b.push_round_rect(ex, ey, ext.width + ep * 2.0, eh, (7.0 * scale).round(), Rgba::new(10, 12, 16, 166));
-        b.push_text(ex + ep, ey + ((eh - ext.height) * 0.5).floor(), px, &ev, Rgba::new(207, 211, 218, 255), true);
+        b.push_round_rect(ex, ey, ext.width + ep * 2.0, eh, eh * 0.5, Rgba::new(15, 18, 24, 190));
+        b.push_text(ex + ep, ey + ((eh - ext.height) * 0.5).floor(), px, &ev, t::TEXT2, true);
+        bottom = ey + eh + (8.0 * scale).round();
     }
-    Rect::new(x0, y0, w, h)
+    (Rect::new(x0, y0, w, h), bottom)
+}
+
+/// The server-update banner (0.15.0) at `y` (top centre); returns the y under it.
+fn draw_notice(b: &mut QuadBuilder<'_>, n: &crate::model::NoticeView, vw: f32, y: f32, scale: f32) -> f32 {
+    use crate::model::NoticePhase;
+    let w = (460.0 * scale).round().min(vw - (24.0 * scale).round());
+    let h = (92.0 * scale).round();
+    let pad = (18.0 * scale).round();
+    let x = ((vw - w) / 2.0).round();
+    // Slides down from above the screen as it appears.
+    let y = (y - f32::from(n.slide) / 255.0 * (y + h + 24.0 * scale)).round();
+    let urgent = n.phase == NoticePhase::Countdown && n.secs_left <= 10;
+    let accent = if urgent { t::WARN } else { t::ACCENT };
+    t::panel(b, x, y, w, h, 14.0, t::SURFACE_SOLID, scale, 255);
+    if urgent {
+        b.push_outline(x, y, w, h, (14.0 * scale).round(), scale.max(1.0), t::alpha(t::WARN, 110));
+    }
+    // A round badge with the update icon (or "!").
+    let badge = (40.0 * scale).round();
+    let by = y + (16.0 * scale).round();
+    b.push_round_rect(x + pad, by, badge, badge, badge * 0.5, t::alpha(accent, 40));
+    let ih = (22.0 * scale).round();
+    if b.push_icon_tinted(x + pad + ((badge - ih) * 0.5).round(), by + ((badge - ih) * 0.5).round(), ih, u32::from(crate::icons::ui::PROGRESS), accent) <= 0.0 {
+        let px = (22.0 * scale).round();
+        let ext = b.atlas.measure_text(px, "!");
+        b.push_text((x + pad + (badge - ext.width) * 0.5).round(), (by + (badge - ext.height) * 0.5).round(), px, "!", accent, false);
+    }
+    // Right: the countdown, or what is happening now.
+    let right = x + w - pad;
+    let (big, big_px, big_col) = match n.phase {
+        NoticePhase::Countdown => (crate::model::format_countdown(n.secs_left), (36.0 * scale).round(), if urgent { t::WARN } else { t::TEXT }),
+        NoticePhase::Restarting => ("Restarting\u{2026}".to_owned(), (18.0 * scale).round(), t::ACCENT),
+        NoticePhase::Reconnecting => ("Reconnecting\u{2026}".to_owned(), (18.0 * scale).round(), t::INFO),
+    };
+    let big_ext = b.atlas.measure_text(big_px, &big);
+    let big_y = by + ((badge - big_ext.height) * 0.5).round();
+    // The digits keep their place while they change: right edge fixed, width of "0:00" reserved.
+    let slot = b.atlas.measure_text(big_px, "0:00").width.max(big_ext.width);
+    b.push_text((right - big_ext.width).round(), big_y, big_px, &big, big_col, false);
+    // Middle: title and reason.
+    let tx = x + pad + badge + (14.0 * scale).round();
+    let text_w = (right - slot - (16.0 * scale).round() - tx).max(40.0);
+    let title_px = (17.0 * scale).round();
+    let reason_px = (13.0 * scale).round();
+    let title = b.atlas.truncate_to_width(title_px, &n.title, text_w);
+    b.push_text(tx, by - (1.0 * scale).round(), title_px, &title, t::TEXT, false);
+    let reason = match n.phase {
+        NoticePhase::Countdown => n.reason.clone(),
+        NoticePhase::Restarting => "The server is restarting now".to_owned(),
+        NoticePhase::Reconnecting => "You will be back in a moment".to_owned(),
+    };
+    let reason = b.atlas.truncate_to_width(reason_px, &reason, text_w);
+    b.push_text(tx, by + (22.0 * scale).round(), reason_px, &reason, t::TEXT2, false);
+    // Thin bar along the bottom, draining with the time left.
+    let bar_h = (4.0 * scale).round().max(2.0);
+    let bar_y = y + h - pad + (2.0 * scale).round();
+    let bar_w = w - pad * 2.0;
+    b.push_round_rect(x + pad, bar_y, bar_w, bar_h, bar_h * 0.5, t::BAR_OFF);
+    let fill = (bar_w * f32::from(n.left_permille.min(1000)) / 1000.0).round();
+    if fill >= 1.0 {
+        b.push_round_rect(x + pad, bar_y, fill.max(bar_h), bar_h, bar_h * 0.5, accent);
+    }
+    y + h
 }
 
 /// The key bar: (key, what it does) pairs for the page and the selected row. Arrow keys that only
@@ -596,37 +527,16 @@ fn revamp_footer_keys(menu: &Menu, page: &MenuPage) -> Vec<(&'static str, String
     vec![("Enter", enter), ("Esc", back)]
 }
 
+/// The footer: a divider and the key hints (the first one, what Enter does, in rose).
 #[allow(clippy::too_many_arguments)]
-fn draw_revamp_footer(
-    b: &mut QuadBuilder<'_>,
-    panel: Rect,
-    pad_x: f32,
-    y: f32,
-    footer_h: f32,
-    menu: &Menu,
-    page: &MenuPage,
-    scale: f32,
-) {
-    let sep_h = (1.0 * scale).round().max(1.0);
-    b.push_rect(panel.x, y, panel.w, sep_h, REV_DIVIDER);
-    let px = (11.5 * scale).round();
-    let cap_pad = (5.0 * scale).round();
-    let cap_h = (px + 6.0 * scale).round();
-    let cap_y = y + sep_h + ((footer_h - cap_h) * 0.5).floor();
+fn draw_revamp_footer(b: &mut QuadBuilder<'_>, panel: Rect, pad_x: f32, y: f32, footer_h: f32, menu: &Menu, page: &MenuPage, scale: f32) {
+    b.push_rect(panel.x + pad_x, y, panel.w - pad_x * 2.0, scale.round().max(1.0), t::DIVIDER);
+    let px = (12.0 * scale).round();
+    let cap_h = (22.0 * scale).round();
+    let cap_y = y + ((footer_h - cap_h) * 0.5).floor();
     let mut x = panel.x + pad_x;
-    let right = panel.right() - pad_x;
     for (i, (key, what)) in revamp_footer_keys(menu, page).iter().enumerate() {
-        let kw = b.atlas.measure_text(px, key).width;
-        let ext = b.atlas.measure_text(px, what);
-        let ty = cap_y + ((cap_h - ext.height) * 0.5).floor();
-        // The first pair (what Enter does) is the one to notice: its cap is the accent color.
-        let (cap_bg, key_col) = if i == 0 { (REV_TOP_ACCENT, REV_DARK_TEXT) } else { (REV_INPUT_BG, REV_TEXT_PRIMARY) };
-        b.push_rect(x, cap_y, kw + cap_pad * 2.0, cap_h, cap_bg);
-        b.push_text(x + cap_pad, ty, px, key, key_col, false);
-        x += kw + cap_pad * 2.0 + (6.0 * scale).round();
-        let fitted = b.atlas.truncate_to_width(px, what, (right - x).max(0.0));
-        b.push_text(x, ty, px, &fitted, if i == 0 { REV_TEXT_PRIMARY } else { REV_TEXT_MUTED }, false);
-        x += b.atlas.measure_text(px, &fitted).width + (16.0 * scale).round();
+        x += t::key_hint(b, x, cap_y, cap_h, px, key, what, i == 0, scale, 255) + (18.0 * scale).round();
     }
 }
 
@@ -661,38 +571,27 @@ fn split_leading_icon(label: &str) -> (Option<u32>, &str) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_scrollbar(
-    b: &mut QuadBuilder<'_>,
-    x: f32,
-    y: f32,
-    h: f32,
-    offset: usize,
-    visible_count: usize,
-    total_count: usize,
-    scale: f32,
-) {
+fn draw_scrollbar(b: &mut QuadBuilder<'_>, x: f32, y: f32, h: f32, offset: usize, visible_count: usize, total_count: usize, scale: f32) {
     if total_count <= visible_count || visible_count == 0 || h <= 4.0 {
         return;
     }
-    let bar_w = (2.0 * scale).round().max(2.0);
-    b.push_rect(x, y, bar_w, h, REV_SCROLL_TRACK);
-    let thumb_h = ((visible_count as f32 / total_count as f32) * h)
-        .max((14.0 * scale).round())
-        .min(h);
+    let bar_w = (3.0 * scale).round().max(2.0);
+    b.push_round_rect(x, y, bar_w, h, bar_w * 0.5, Rgba::new(255, 255, 255, 18));
+    let thumb_h = ((visible_count as f32 / total_count as f32) * h).max((18.0 * scale).round()).min(h);
     let max_off = (total_count - visible_count) as f32;
     let frac = (offset as f32 / max_off).clamp(0.0, 1.0);
-    let thumb_y = y + frac * (h - thumb_h);
-    b.push_rect(x, thumb_y, bar_w, thumb_h, REV_SCROLL_THUMB);
+    b.push_round_rect(x, y + frac * (h - thumb_h), bar_w, thumb_h, bar_w * 0.5, Rgba::new(255, 255, 255, 90));
 }
 
-fn layout_menu_page_revamp(
-    b: &mut QuadBuilder<'_>,
-    menu: &Menu,
-    page: &MenuPage,
-    vw: f32,
-    vh: f32,
-    scale: f32,
-) -> Rect {
+/// The selected row's highlight: rose tint and a short rose bar on its left.
+fn draw_selection(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, scale: f32) {
+    b.push_round_rect(x, y, w, h, (t::R_CARD * scale).round(), SEL_FILL);
+    let bar_w = (3.0 * scale).round().max(2.0);
+    let inset = (h * 0.26).round();
+    b.push_round_rect(x + (4.0 * scale).round(), y + inset, bar_w, h - inset * 2.0, bar_w * 0.5, t::ACCENT);
+}
+
+fn layout_menu_page_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage, vw: f32, vh: f32, scale: f32) -> Rect {
     if page.id == "browser" {
         return layout_server_browser_revamp(b, menu, page, vw, vh, scale);
     }
@@ -701,22 +600,19 @@ fn layout_menu_page_revamp(
     }
 
     let safe_margin = (24.0 * scale).round();
-    let base_w = if page.wide { 540.0 } else { 420.0 };
-    let panel_w = (base_w * scale)
-        .round()
-        .min((vw - safe_margin * 2.0).max(220.0));
+    let base_w = if page.wide { 560.0 } else { 440.0 };
+    let panel_w = (base_w * scale).round().min((vw - safe_margin * 2.0).max(220.0));
 
-    let pad_x = (16.0 * scale).round();
-    let sep_h = (1.0 * scale).round().max(1.0);
-    let header_h = (56.0 * scale).round();
-    let row_h = (34.0 * scale).round();
-    let input_row_h = (54.0 * scale).round();
-    let footer_h = (26.0 * scale).round();
+    let pad_x = (20.0 * scale).round();
+    let row_h = (40.0 * scale).round();
+    let input_row_h = (66.0 * scale).round();
+    let footer_h = (46.0 * scale).round();
+    let header_h = (66.0 * scale).round();
+    let list_pad = (8.0 * scale).round();
     let item_px = (14.0 * scale).round();
     let hint_px = (12.0 * scale).round();
 
     let visible = page.visible_range();
-    let vis_len = visible.len();
     let mut rows_total_h = 0.0f32;
     for idx in visible.clone() {
         rows_total_h += match page.items[idx].kind {
@@ -725,403 +621,222 @@ fn layout_menu_page_revamp(
         };
     }
 
-    let banner_h = banner_height(panel_w, scale);
-    let panel_h = (banner_h + header_h + sep_h + rows_total_h + sep_h + footer_h)
-        .min((vh - safe_margin).max(120.0));
-    let (panel_x, panel_y) = resolve_panel_origin(menu.placement, panel_w, panel_h, vw, vh, scale);
-    let full = Rect::new(panel_x, panel_y, panel_w, panel_h);
+    let (full, panel) = menu_frame(b, menu, panel_w, header_h + list_pad * 2.0 + rows_total_h + footer_h, vw, vh, scale);
+    let counter = if page.items.is_empty() { String::new() } else { format!("{} / {}", page.selected + 1, page.items.len()) };
+    draw_header(b, panel, pad_x, page, &counter, scale);
 
-    draw_revamp_panel_frame(b, full, scale);
-    let panel = draw_revamp_banner(b, full, banner_h, scale);
-
-    let counter = if page.items.is_empty() {
-        String::new()
-    } else {
-        format!("{} / {}", page.selected + 1, page.items.len())
-    };
-    draw_revamp_header(b, panel, pad_x, header_h, page, &counter, scale);
-
-    let mut cursor_y = panel.y + header_h + sep_h;
+    let mut cursor_y = panel.y + header_h + list_pad;
     let rows_start_y = cursor_y;
     let has_scroll = page.items.len() > page.max_visible_rows;
-    let scrollbar_pad = if has_scroll { (8.0 * scale).round() } else { 0.0 };
+    let scrollbar_pad = if has_scroll { (10.0 * scale).round() } else { 0.0 };
     let inner_w = (panel.w - pad_x * 2.0 - scrollbar_pad).max(60.0);
     let row_right_edge = panel.right() - pad_x - scrollbar_pad;
+    let sel_x = panel.x + pad_x - (10.0 * scale).round();
+    let sel_w = inner_w + (20.0 * scale).round();
 
-    for (pos_in_vis, idx) in visible.enumerate() {
+    for idx in visible {
         let item = &page.items[idx];
         let is_selected = idx == page.selected && item.is_selectable();
         let cur_h = match &item.kind {
             MenuItemKind::TextInput(field) => {
                 if is_selected {
-                    b.push_rect(
-                        panel.x + sep_h,
-                        cursor_y,
-                        panel.w - sep_h * 2.0,
-                        input_row_h,
-                        REV_ROW_SELECTED,
-                    );
+                    draw_selection(b, sel_x, cursor_y, sel_w, input_row_h, scale);
                 }
-                layout_text_input_row_revamp(
-                    b,
-                    panel.x + pad_x,
-                    cursor_y,
-                    inner_w,
-                    input_row_h,
-                    &item.label,
-                    field,
-                    is_selected,
-                    item_px,
-                    hint_px,
-                    scale,
-                );
+                layout_text_input_row_revamp(b, panel.x + pad_x + (6.0 * scale).round(), cursor_y, inner_w - (6.0 * scale).round(), input_row_h, &item.label, field, is_selected, item_px, hint_px, scale);
                 input_row_h
             }
             _ => {
                 if is_selected {
-                    b.push_rect(
-                        panel.x + sep_h,
-                        cursor_y,
-                        panel.w - sep_h * 2.0,
-                        row_h,
-                        REV_ROW_SELECTED,
-                    );
+                    draw_selection(b, sel_x, cursor_y, sel_w, row_h, scale);
                 }
-                layout_standard_row_revamp(
-                    b,
-                    panel.x + pad_x,
-                    row_right_edge,
-                    cursor_y,
-                    inner_w,
-                    row_h,
-                    item,
-                    is_selected,
-                    item_px,
-                    scale,
-                );
+                layout_standard_row_revamp(b, panel.x + pad_x + (6.0 * scale).round(), row_right_edge, cursor_y, inner_w - (6.0 * scale).round(), row_h, item, is_selected, item_px, scale);
                 row_h
             }
         };
-
-        if !is_selected && pos_in_vis + 1 < vis_len {
-            b.push_rect(
-                panel.x + pad_x,
-                cursor_y + cur_h - sep_h,
-                inner_w,
-                sep_h,
-                REV_HAIRLINE,
-            );
-        }
         cursor_y += cur_h;
     }
 
     if has_scroll {
-        draw_scrollbar(
-            b,
-            panel.right() - (7.0 * scale).round(),
-            rows_start_y + (4.0 * scale).round(),
-            (rows_total_h - (8.0 * scale).round()).max(12.0),
-            page.scroll_offset,
-            page.max_visible_rows,
-            page.items.len(),
-            scale,
-        );
+        draw_scrollbar(b, panel.right() - (9.0 * scale).round(), rows_start_y + (4.0 * scale).round(), (rows_total_h - (8.0 * scale).round()).max(12.0), page.scroll_offset, page.max_visible_rows, page.items.len(), scale);
     }
 
-    draw_revamp_footer(b, panel, pad_x, cursor_y, footer_h, menu, page, scale);
+    draw_revamp_footer(b, panel, pad_x, cursor_y + list_pad, footer_h, menu, page, scale);
     full
 }
 
-/// The home page: a grid of cards, each with the game's icon, a name and one line under it.
+/// The home page: a grid of cards, each with the game's icon in a soft badge, a name and one line
+/// under it.
 fn layout_menu_tiles_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage, vw: f32, vh: f32, scale: f32) -> Rect {
     let cols = crate::model::TILE_COLS;
     let safe_margin = (24.0 * scale).round();
-    let panel_w = (640.0 * scale).round().min((vw - safe_margin * 2.0).max(260.0));
-    let pad_x = (16.0 * scale).round();
-    let gap = (8.0 * scale).round();
-    let sep_h = (1.0 * scale).round().max(1.0);
-    let header_h = (56.0 * scale).round();
-    let footer_h = (30.0 * scale).round();
-    let tile_h = (62.0 * scale).round();
+    let panel_w = (660.0 * scale).round().min((vw - safe_margin * 2.0).max(260.0));
+    let pad_x = (20.0 * scale).round();
+    let gap = (10.0 * scale).round();
+    let header_h = (66.0 * scale).round();
+    let footer_h = (46.0 * scale).round();
+    let tile_h = (66.0 * scale).round();
     let rows = page.items.len().div_ceil(cols).max(1);
-    let grid_h = rows as f32 * tile_h + (rows as f32 - 1.0) * gap + gap * 2.0;
+    let grid_h = rows as f32 * tile_h + (rows as f32 - 1.0) * gap + pad_x * 2.0 - gap;
 
-    let banner_h = banner_height(panel_w, scale);
-    let panel_h = (banner_h + header_h + sep_h + grid_h + footer_h).min((vh - safe_margin).max(120.0));
-    let (panel_x, panel_y) = resolve_panel_origin(menu.placement, panel_w, panel_h, vw, vh, scale);
-    let full = Rect::new(panel_x, panel_y, panel_w, panel_h);
-    draw_revamp_panel_frame(b, full, scale);
-    let panel = draw_revamp_banner(b, full, banner_h, scale);
-    draw_revamp_header(b, panel, pad_x, header_h, page, "", scale);
+    let (full, panel) = menu_frame(b, menu, panel_w, header_h + grid_h + footer_h, vw, vh, scale);
+    draw_header(b, panel, pad_x, page, "", scale);
 
     let tile_w = ((panel.w - pad_x * 2.0 - gap * (cols as f32 - 1.0)) / cols as f32).floor();
-    let top = panel.y + header_h + sep_h + gap;
-    let (label_px, detail_px) = ((14.0 * scale).round(), (11.5 * scale).round());
-    let icon_h = (26.0 * scale).round();
+    let top = panel.y + header_h + pad_x - gap * 0.5;
+    let (label_px, detail_px) = ((14.0 * scale).round(), (12.0 * scale).round());
+    let badge = (36.0 * scale).round();
+    let icon_h = (22.0 * scale).round();
+    let r = (10.0 * scale).round();
     for (i, item) in page.items.iter().enumerate() {
-        let (r, c) = (i / cols, i % cols);
+        let (row, c) = (i / cols, i % cols);
         let x = panel.x + pad_x + c as f32 * (tile_w + gap);
-        let y = top + r as f32 * (tile_h + gap);
+        let y = (top + row as f32 * (tile_h + gap)).round();
         let sel = i == page.selected && item.is_selectable();
-        b.push_rect(x, y, tile_w, tile_h, if sel { REV_ROW_SELECTED } else { REV_SUBTLE_FILL });
-        if !sel {
-            b.push_rect(x, y, (3.0 * scale).round(), tile_h, REV_DIVIDER);
+        if sel {
+            b.push_round_rect(x, y, tile_w, tile_h, r, SEL_FILL);
+            b.push_outline(x, y, tile_w, tile_h, r, (1.5 * scale).max(1.0), t::ACCENT_LINE);
+        } else {
+            b.push_round_rect(x, y, tile_w, tile_h, r, t::RAISED);
         }
         let (icon, text) = split_leading_icon(&item.label);
-        let ix = x + (12.0 * scale).round();
-        let tx = ix + if icon.is_some() { icon_h + (10.0 * scale).round() } else { 0.0 };
-        if let Some(key) = icon {
-            b.push_icon_tinted(ix, y + ((tile_h - icon_h) * 0.5).floor(), icon_h, key, if sel { REV_DARK_TEXT } else { REV_ACCENT_COOL });
+        let bx = x + (12.0 * scale).round();
+        let by = y + ((tile_h - badge) * 0.5).round();
+        let mut tx = x + (14.0 * scale).round();
+        if let Some(key) = icon.filter(|&k| crate::icons::icon_atlas().is_some_and(|a| a.uv(k).is_some())) {
+            b.push_round_rect(bx, by, badge, badge, (8.0 * scale).round(), if sel { t::alpha(t::ACCENT, 60) } else { Rgba::new(255, 255, 255, 14) });
+            let icol = if !item.enabled { t::DISABLED } else if sel { t::TEXT } else { t::ACCENT };
+            b.push_icon_tinted(bx + ((badge - icon_h) * 0.5).round(), by + ((badge - icon_h) * 0.5).round(), icon_h, key, icol);
+            tx = bx + badge + (12.0 * scale).round();
         }
         let text_w = (x + tile_w - tx - (8.0 * scale).round()).max(20.0);
         let label = b.atlas.truncate_to_width(label_px, text, text_w);
-        let (label_col, detail_col) = if !item.enabled {
-            (REV_TEXT_DISABLED, REV_TEXT_DISABLED)
-        } else if sel {
-            (REV_DARK_TEXT, REV_DARK_MUTED)
-        } else {
-            (REV_TEXT_PRIMARY, REV_TEXT_MUTED)
-        };
+        let (label_col, detail_col) = if !item.enabled { (t::DISABLED, t::DISABLED) } else if sel { (t::TEXT, t::TEXT2) } else { (t::TEXT, t::MUTED) };
         if item.detail.is_empty() {
             let ext = b.atlas.measure_text(label_px, &label);
             b.push_text(tx, y + ((tile_h - ext.height) * 0.5).floor(), label_px, &label, label_col, false);
         } else {
-            b.push_text(tx, y + (13.0 * scale).round(), label_px, &label, label_col, false);
+            b.push_text(tx, y + (14.0 * scale).round(), label_px, &label, label_col, false);
             let detail = b.atlas.truncate_to_width(detail_px, &item.detail, text_w);
-            b.push_text(tx, y + (34.0 * scale).round(), detail_px, &detail, detail_col, false);
+            b.push_text(tx, y + (35.0 * scale).round(), detail_px, &detail, detail_col, false);
         }
     }
     draw_revamp_footer(b, panel, pad_x, panel.y + panel.h - footer_h, footer_h, menu, page, scale);
     full
 }
 
-/// A section title inside a page: accent icon and caps text, then a thin line to the right edge.
+/// A section title inside a page: icon and small caps text in muted grey, a hairline to the right.
 fn draw_section_header(b: &mut QuadBuilder<'_>, x: f32, right_edge: f32, y: f32, row_h: f32, label: &str, scale: f32) {
-    let px = (12.0 * scale).round();
+    let px = (11.0 * scale).round();
     let (icon, text) = split_leading_icon(label);
-    let icon_h = (px * 1.35).round();
-    let base = y + row_h - (9.0 * scale).round();
+    let icon_h = (px * 1.4).round();
+    let base = y + row_h - (10.0 * scale).round();
     let mut tx = x;
     if let Some(key) = icon {
-        tx += b.push_icon_tinted(x, base - icon_h + (2.0 * scale).round(), icon_h, key, REV_TOP_ACCENT) + (7.0 * scale).round();
+        tx += b.push_icon_tinted(x, base - icon_h + (2.0 * scale).round(), icon_h, key, t::ACCENT) + (8.0 * scale).round();
     }
     let title = text.to_uppercase();
     let ext = b.atlas.measure_text(px, &title);
-    b.push_text(tx, base - ext.height, px, &title, REV_TOP_ACCENT, false);
-    let line_x = tx + ext.width + (10.0 * scale).round();
+    b.push_text(tx, base - ext.height, px, &title, t::MUTED, false);
+    let line_x = tx + ext.width + (12.0 * scale).round();
     let line_y = base - (ext.height * 0.5).round();
     if right_edge > line_x {
-        b.push_rect(line_x, line_y, right_edge - line_x, (1.0 * scale).round().max(1.0), REV_DIVIDER);
+        b.push_rect(line_x, line_y, right_edge - line_x, scale.round().max(1.0), t::DIVIDER);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn layout_standard_row_revamp(
-    b: &mut QuadBuilder<'_>,
-    x: f32,
-    right_edge: f32,
-    y: f32,
-    inner_w: f32,
-    row_h: f32,
-    item: &MenuItem,
-    is_selected: bool,
-    item_px: f32,
-    scale: f32,
-) {
+fn layout_standard_row_revamp(b: &mut QuadBuilder<'_>, x: f32, right_edge: f32, y: f32, inner_w: f32, row_h: f32, item: &MenuItem, is_selected: bool, item_px: f32, scale: f32) {
     if item.id.starts_with("sec_") {
-        draw_section_header(b, x, right_edge, y, row_h, &item.label, scale);
+        draw_section_header(b, x - (6.0 * scale).round(), right_edge, y, row_h, &item.label, scale);
         return;
     }
-    let label_col = if !item.enabled && !matches!(item.kind, MenuItemKind::Label { .. }) {
-        REV_TEXT_DISABLED
+    let is_label = matches!(item.kind, MenuItemKind::Label { .. });
+    let label_col = if !item.enabled && !is_label {
+        t::DISABLED
     } else if is_selected {
-        REV_DARK_TEXT
-    } else if matches!(item.kind, MenuItemKind::Label { .. }) {
-        REV_TEXT_MUTED
+        t::TEXT
+    } else if is_label {
+        t::MUTED
     } else {
-        REV_TEXT_SECONDARY
+        t::TEXT2
     };
+    let gap = (12.0 * scale).round();
+    let switch_w = (30.0 * scale).round();
 
+    // What sits at the right edge: text (and for a toggle, a switch after it).
     let right_display: Option<(String, Rgba)> = match &item.kind {
-        MenuItemKind::Action => None,
-        MenuItemKind::Submenu { .. } => Some((
-            ">".to_owned(),
-            if is_selected {
-                REV_DARK_TEXT
-            } else {
-                REV_TEXT_MUTED
-            },
-        )),
-        MenuItemKind::Label { value } => (!value.is_empty()).then(|| (value.clone(), REV_TEXT_PRIMARY)),
-        MenuItemKind::Toggle {
-            value,
-            on_text,
-            off_text,
-        } => {
-            let text = if *value { on_text } else { off_text }.to_uppercase();
-            let col = if is_selected {
-                if *value {
-                    REV_SIGNAL_GREEN_DARK
-                } else {
-                    REV_DARK_MUTED
-                }
-            } else if *value {
-                REV_SIGNAL_GREEN
-            } else {
-                REV_TEXT_MUTED
-            };
-            Some((text, col))
+        MenuItemKind::Action | MenuItemKind::TextInput(_) => None,
+        MenuItemKind::Submenu { .. } => Some(("\u{203A}".to_owned(), if is_selected { t::ACCENT } else { t::MUTED })),
+        MenuItemKind::Label { value } => (!value.is_empty()).then(|| (value.clone(), t::TEXT)),
+        MenuItemKind::Toggle { value, on_text, off_text } => {
+            // The switch says on / off; custom words ("Public") are still shown next to it.
+            let text = if *value { on_text } else { off_text };
+            let plain = matches!(text.as_str(), "On" | "Off" | "ON" | "OFF");
+            Some((if plain { String::new() } else { text.clone() }, if *value { t::TEXT2 } else { t::MUTED }))
         }
         MenuItemKind::Choice { options, selected } => options.get(*selected).map(|opt| {
-            let formatted = if is_selected && options.len() > 1 {
-                format!("< {opt} >")
-            } else {
-                opt.clone()
-            };
-            let col = if is_selected {
-                REV_DARK_TEXT
-            } else {
-                REV_TEXT_PRIMARY
-            };
-            (formatted, col)
+            let formatted = if is_selected && options.len() > 1 { format!("\u{2039}  {opt}  \u{203A}") } else { opt.clone() };
+            (formatted, if is_selected { t::TEXT } else { t::TEXT2 })
         }),
-        MenuItemKind::TextInput(_) => None,
-        MenuItemKind::ServerRow(entry) => {
-            let txt = format!("{} / {}", entry.players, entry.max_players);
-            let col = if is_selected {
-                REV_DARK_TEXT
-            } else {
-                REV_TEXT_MUTED
-            };
-            Some((txt, col))
-        }
+        MenuItemKind::ServerRow(entry) => Some((format!("{} / {}", entry.players, entry.max_players), if is_selected { t::TEXT } else { t::MUTED })),
     };
-
-    let gap = (12.0 * scale).round();
-    let pip_size = if matches!(item.kind, MenuItemKind::Toggle { .. }) {
-        (7.0 * scale).round().max(5.0)
-    } else {
-        0.0
-    };
-    let pip_pad = if pip_size > 0.0 {
-        pip_size + (6.0 * scale).round()
-    } else {
-        0.0
-    };
+    let switch_pad = if matches!(item.kind, MenuItemKind::Toggle { .. }) { switch_w + (10.0 * scale).round() } else { 0.0 };
 
     let min_label_w = b.atlas.measure_text(item_px, &item.label).width.min(inner_w * 0.48);
-    let right_max_w = (inner_w - min_label_w - gap - pip_pad).max(36.0);
-    let fitted_right = right_display
-        .as_ref()
-        .map(|(t, col)| (b.atlas.truncate_to_width(item_px, t, right_max_w), *col));
-    let right_w = fitted_right
-        .as_ref()
-        .map(|(t, _)| b.atlas.measure_text(item_px, t).width + pip_pad + gap)
-        .unwrap_or(0.0);
+    let right_max_w = (inner_w - min_label_w - gap - switch_pad).max(36.0);
+    let fitted_right = right_display.as_ref().map(|(text, col)| (b.atlas.truncate_to_width(item_px, text, right_max_w), *col));
+    let right_w = fitted_right.as_ref().map_or(0.0, |(text, _)| b.atlas.measure_text(item_px, text).width + gap) + switch_pad;
 
     let (icon, label_text) = split_leading_icon(&item.label);
     let icon_h = (item_px * 1.3).round();
-    let icon_w = if icon.is_some() { icon_h + (8.0 * scale).round() } else { 0.0 };
+    let icon_w = if icon.is_some() { icon_h + (10.0 * scale).round() } else { 0.0 };
     let label_max_w = (inner_w - right_w - icon_w).max(36.0);
     let label = b.atlas.truncate_to_width(item_px, label_text, label_max_w);
     let label_ext = b.atlas.measure_text(item_px, &label);
     let ty = y + ((row_h - label_ext.height) * 0.5).floor();
     if let Some(key) = icon {
-        let icon_col = if is_selected { REV_DARK_TEXT } else { REV_ACCENT_COOL };
+        let icon_col = if !item.enabled { t::DISABLED } else if is_selected { t::ACCENT } else { t::MUTED };
         b.push_icon_tinted(x, y + ((row_h - icon_h) * 0.5).floor(), icon_h, key, icon_col);
     }
     b.push_text(x + icon_w, ty, item_px, &label, label_col, false);
 
-    if let Some((rt, rcol)) = fitted_right {
+    let mut rx_end = right_edge;
+    if let MenuItemKind::Toggle { value, .. } = item.kind {
+        let sh = (16.0 * scale).round();
+        t::switch(b, (right_edge - switch_w).floor(), y + ((row_h - sh) * 0.5).floor(), value, scale);
+        rx_end -= switch_pad;
+    }
+    if let Some((rt, rcol)) = fitted_right.filter(|(text, _)| !text.is_empty()) {
         let rt_ext = b.atlas.measure_text(item_px, &rt);
-        let rx = (right_edge - rt_ext.width).floor().max(x);
-        if pip_size > 0.0
-            && let MenuItemKind::Toggle { value, .. } = item.kind
-        {
-            let pip_x = (rx - pip_pad).floor();
-            let pip_y = y + ((row_h - pip_size) * 0.5).floor();
-            let pip_col = if value {
-                if is_selected {
-                    REV_SIGNAL_GREEN_DARK
-                } else {
-                    REV_SIGNAL_GREEN
-                }
-            } else if is_selected {
-                REV_BAR_OFF_DARK
-            } else {
-                REV_BAR_OFF
-            };
-            b.push_rect(pip_x, pip_y, pip_size, pip_size, pip_col);
-        }
+        let rx = (rx_end - rt_ext.width).floor().max(x);
         b.push_text(rx, ty, item_px, &rt, rcol, false);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn layout_text_input_row_revamp(
-    b: &mut QuadBuilder<'_>,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    label: &str,
-    field: &TextInputField,
-    is_selected: bool,
-    item_px: f32,
-    hint_px: f32,
-    scale: f32,
-) {
-    let top_pad = (5.0 * scale).round();
-    let label_col = if is_selected {
-        REV_DARK_MUTED
-    } else {
-        REV_TEXT_MUTED
-    };
-    b.push_text(x, y + top_pad, hint_px, label, label_col, false);
-
-    let box_y = y + (22.0 * scale).round();
-    let box_h = (h - (27.0 * scale).round()).max((20.0 * scale).round());
-    let box_bg = if is_selected {
-        REV_INPUT_BG_ON_SEL
-    } else {
-        REV_INPUT_BG
-    };
-    b.push_rect(x, box_y, w, box_h, box_bg);
-
-    // Emit exactly +2 rects only while editing (1 px bottom underline + 1 px cursor bar),
-    // preserving the `rects_editing == rects_before + 2` invariant.
-    let border_h = (1.0 * scale).round().max(1.0);
-    let accent_col = if is_selected {
-        REV_DARK_TEXT
-    } else {
-        REV_TEXT_PRIMARY
-    };
-    if field.editing {
-        b.push_rect(x, box_y + box_h - border_h, w, border_h, accent_col);
+fn layout_text_input_row_revamp(b: &mut QuadBuilder<'_>, x: f32, y: f32, w: f32, h: f32, label: &str, field: &TextInputField, is_selected: bool, item_px: f32, hint_px: f32, scale: f32) {
+    let (icon, label) = split_leading_icon(label);
+    let mut lx = x;
+    if let Some(key) = icon {
+        lx += b.push_icon_tinted(x, y + (8.0 * scale).round(), (hint_px * 1.3).round(), key, if is_selected { t::ACCENT } else { t::MUTED }) + (6.0 * scale).round();
     }
+    b.push_text(lx, y + (9.0 * scale).round(), hint_px, label, if is_selected { t::TEXT2 } else { t::MUTED }, false);
 
-    let text_pad = (8.0 * scale).round();
+    let box_y = y + (28.0 * scale).round();
+    let box_h = (h - (36.0 * scale).round()).max((22.0 * scale).round());
+    let w = w - (8.0 * scale).round();
+    let r = (t::R_CHIP * scale).round();
+    b.push_round_rect(x, box_y, w, box_h, r, if is_selected { Rgba::new(0, 0, 0, 70) } else { Rgba::new(0, 0, 0, 50) });
+    // Editing: a rose ring around the box and a rose caret.
+    let line = scale.max(1.0);
+    b.push_outline(x, box_y, w, box_h, r, line, if field.editing { t::ACCENT_LINE } else { t::HAIRLINE });
+
+    let text_pad = (10.0 * scale).round();
     let inner_w = (w - text_pad * 2.0).max(16.0);
     let (display, color, show_cursor) = if field.value.is_empty() && !field.editing {
-        (
-            b.atlas.truncate_to_width(item_px, &field.placeholder, inner_w),
-            if is_selected {
-                REV_DARK_MUTED
-            } else {
-                REV_TEXT_MUTED
-            },
-            false,
-        )
+        (b.atlas.truncate_to_width(item_px, &field.placeholder, inner_w), t::MUTED, false)
     } else {
-        (
-            visible_tail_for_input(b.atlas, item_px, &field.value, inner_w),
-            if is_selected {
-                REV_DARK_TEXT
-            } else {
-                REV_TEXT_PRIMARY
-            },
-            field.editing,
-        )
+        (visible_tail_for_input(b.atlas, item_px, &field.value, inner_w), t::TEXT, field.editing)
     };
 
     let ext = b.atlas.measure_text(item_px, &display);
@@ -1132,277 +847,142 @@ fn layout_text_input_row_revamp(
         let prefix: String = field.value.chars().take(field.cursor).collect();
         let prefix_w = b.atlas.measure_text(item_px, &prefix).width.min(inner_w);
         let cur_x = (x + text_pad + prefix_w).round();
-        let cur_w = (1.0 * scale).round().max(1.0);
-        let cur_y = box_y + (4.0 * scale).round();
-        let cur_h = (box_h - (8.0 * scale).round()).max(8.0);
-        b.push_rect(cur_x, cur_y, cur_w, cur_h, accent_col);
+        let cur_w = (2.0 * scale).round().max(1.0);
+        let cur_y = box_y + (6.0 * scale).round();
+        let cur_h = (box_h - (12.0 * scale).round()).max(8.0);
+        b.push_rect(cur_x, cur_y, cur_w, cur_h, t::ACCENT);
     }
 }
 
-fn layout_server_browser_revamp(
-    b: &mut QuadBuilder<'_>,
-    menu: &Menu,
-    page: &MenuPage,
-    vw: f32,
-    vh: f32,
-    scale: f32,
-) -> Rect {
+fn layout_server_browser_revamp(b: &mut QuadBuilder<'_>, menu: &Menu, page: &MenuPage, vw: f32, vh: f32, scale: f32) -> Rect {
     let safe_margin = (24.0 * scale).round();
-    let panel_w = (760.0 * scale)
-        .round()
-        .min((vw - safe_margin * 2.0).max(320.0));
+    let panel_w = (800.0 * scale).round().min((vw - safe_margin * 2.0).max(320.0));
 
-    let pad_x = (16.0 * scale).round();
-    let sep_h = (1.0 * scale).round().max(1.0);
-    let header_h = (58.0 * scale).round();
-    let refresh_bar_h = (30.0 * scale).round();
+    let pad_x = (20.0 * scale).round();
+    let header_h = (66.0 * scale).round();
+    let toolbar_h = (52.0 * scale).round();
     let col_hdr_h = (24.0 * scale).round();
-    let row_h = (46.0 * scale).round();
-    let empty_h = (58.0 * scale).round();
-    let footer_h = (26.0 * scale).round();
+    let row_h = (58.0 * scale).round();
+    let row_gap = (6.0 * scale).round();
+    let empty_h = (88.0 * scale).round();
+    let footer_h = (46.0 * scale).round();
 
-    let refresh_idx = page
-        .items
-        .iter()
-        .position(|i| i.id == "browser_refresh");
-    let status_text = page
-        .items
-        .iter()
-        .find(|i| i.id == "browser_status" || i.id == "browser_empty")
-        .map(|i| i.label.to_uppercase())
-        .unwrap_or_default();
-
+    let refresh_idx = page.items.iter().position(|i| i.id == "browser_refresh");
+    let status_text = page.items.iter().find(|i| i.id == "browser_status" || i.id == "browser_empty").map(|i| i.label.clone()).unwrap_or_default();
     let server_indices: Vec<usize> = page
         .items
         .iter()
         .enumerate()
-        .filter_map(|(i, item)| {
-            if matches!(item.kind, MenuItemKind::ServerRow(_))
-                || (item.id.starts_with("browser_server_") || item.id.starts_with("server_"))
-            {
-                Some(i)
-            } else {
-                None
-            }
-        })
+        .filter(|(_, item)| matches!(item.kind, MenuItemKind::ServerRow(_)) || item.id.starts_with("browser_server_") || item.id.starts_with("server_"))
+        .map(|(i, _)| i)
         .collect();
 
-    let refresh_section_h = if refresh_idx.is_some() {
-        refresh_bar_h + sep_h
-    } else {
-        0.0
-    };
-    let fixed_h = header_h + sep_h + refresh_section_h + col_hdr_h + sep_h + sep_h + footer_h;
-    let max_rows_by_vh = ((vh - safe_margin - fixed_h) / row_h).floor().max(1.0) as usize;
-    let vis_cap = page
-        .max_visible_rows
-        .clamp(1, MAX_REVAMP_BROWSER_ROWS)
-        .min(max_rows_by_vh);
+    let fixed_h = header_h + toolbar_h + col_hdr_h + footer_h + row_gap;
+    let max_rows_by_vh = ((vh - safe_margin - fixed_h - banner_height(panel_w, scale) - 8.0 * scale) / (row_h + row_gap)).floor().max(1.0) as usize;
+    let vis_cap = page.max_visible_rows.clamp(1, MAX_REVAMP_BROWSER_ROWS).min(max_rows_by_vh);
     let vis_server_count = server_indices.len().min(vis_cap);
-    let rows_area_h = if server_indices.is_empty() {
-        empty_h
-    } else {
-        vis_server_count as f32 * row_h
-    };
+    let rows_area_h = if server_indices.is_empty() { empty_h } else { vis_server_count as f32 * (row_h + row_gap) };
 
-    let banner_h = banner_height(panel_w, scale);
-    let panel_h = (banner_h + fixed_h + rows_area_h).min((vh - safe_margin).max(180.0));
+    let (full, panel) = menu_frame(b, menu, panel_w, fixed_h + rows_area_h, vw, vh, scale);
+    let readout = if server_indices.is_empty() { String::new() } else { format!("{} servers online", server_indices.len()) };
+    draw_header(b, panel, pad_x, page, &readout, scale);
 
-    let (panel_x, panel_y) = resolve_panel_origin(menu.placement, panel_w, panel_h, vw, vh, scale);
-    let full = Rect::new(panel_x, panel_y, panel_w, panel_h);
-
-    draw_revamp_panel_frame(b, full, scale);
-    let panel = draw_revamp_banner(b, full, banner_h, scale);
-    draw_revamp_header(b, panel, pad_x, header_h, page, &status_text, scale);
-
-    let mut cy = panel.y + header_h + sep_h;
+    let mut cy = panel.y + header_h;
     let inner_w = (panel.w - pad_x * 2.0).max(100.0);
 
-    // Refresh action bar.
+    // Toolbar: the Refresh button, and the list's state on the right.
     if let Some(r_idx) = refresh_idx {
         let r_item = &page.items[r_idx];
         let r_sel = page.selected == r_idx && r_item.is_selectable();
-        let bg = if r_sel { REV_ROW_SELECTED } else { REV_SUBTLE_FILL };
-        b.push_rect(panel.x + sep_h, cy, panel.w - sep_h * 2.0, refresh_bar_h, bg);
-
-        let bar_px = (12.5 * scale).round();
-        let lbl = "REFRESH SERVER LIST";
-        let lbl_ext = b.atlas.measure_text(bar_px, lbl);
-        let ty = cy + ((refresh_bar_h - lbl_ext.height) * 0.5).floor();
-        let lbl_col = if r_sel { REV_DARK_TEXT } else { REV_TEXT_SECONDARY };
-        b.push_text(panel.x + pad_x, ty, bar_px, lbl, lbl_col, false);
-
-        let r_hint = "ENTER";
-        let r_ext = b.atlas.measure_text(bar_px, r_hint);
-        let r_col = if r_sel { REV_DARK_MUTED } else { REV_TEXT_MUTED };
-        b.push_text(
-            (panel.right() - pad_x - r_ext.width).floor(),
-            ty,
-            bar_px,
-            r_hint,
-            r_col,
-            false,
-        );
-        cy += refresh_bar_h;
-        b.push_rect(panel.x, cy, panel.w, sep_h, REV_HAIRLINE);
-        cy += sep_h;
+        let bh = (32.0 * scale).round();
+        let by = cy + ((toolbar_h - bh) * 0.5).round();
+        let px = (13.0 * scale).round();
+        let lbl = "Refresh list";
+        let lw = b.atlas.measure_text(px, lbl).width;
+        let bw = (lw + (28.0 * scale).round()).round();
+        let r = (t::R_CARD * scale).round();
+        if r_sel {
+            b.push_round_rect(panel.x + pad_x, by, bw, bh, r, SEL_FILL);
+            b.push_outline(panel.x + pad_x, by, bw, bh, r, scale.max(1.0), t::ACCENT_LINE);
+        } else {
+            b.push_round_rect(panel.x + pad_x, by, bw, bh, r, t::RAISED);
+            b.push_outline(panel.x + pad_x, by, bw, bh, r, scale.max(1.0), t::HAIRLINE);
+        }
+        let ext = b.atlas.measure_text(px, lbl);
+        b.push_text(panel.x + pad_x + (14.0 * scale).round(), by + ((bh - ext.height) * 0.5).round(), px, lbl, if r_sel { t::TEXT } else { t::TEXT2 }, false);
+        if !status_text.is_empty() && !server_indices.is_empty() {
+            let spx = (12.0 * scale).round();
+            let st = b.atlas.truncate_to_width(spx, &status_text, inner_w * 0.5);
+            let sext = b.atlas.measure_text(spx, &st);
+            b.push_text(panel.right() - pad_x - sext.width, by + ((bh - sext.height) * 0.5).round(), spx, &st, t::MUTED, false);
+        }
     }
+    cy += toolbar_h;
 
-    // Column headers: NAME | PLAYERS | PING.
-    let col_px = (11.5 * scale).round();
+    // Column headers: SERVER | PLAYERS | PING.
+    let col_px = (11.0 * scale).round();
     let has_scroll = server_indices.len() > vis_cap;
-    let scroll_pad = if has_scroll { (8.0 * scale).round() } else { 0.0 };
-    let join_box_w = (42.0 * scale).round();
-    let name_col_x = panel.x + pad_x + (11.0 * scale).round();
-    let ping_col_right = panel.right() - join_box_w - (14.0 * scale).round() - scroll_pad;
-    let players_col_right = ping_col_right - (128.0 * scale).round();
-
-    let hdr_ext = b.atlas.measure_text(col_px, "NAME");
+    let scroll_pad = if has_scroll { (10.0 * scale).round() } else { 0.0 };
+    let name_col_x = panel.x + pad_x + (16.0 * scale).round();
+    let ping_col_right = panel.right() - pad_x - (34.0 * scale).round() - scroll_pad;
+    let players_col_right = ping_col_right - (120.0 * scale).round();
+    let hdr_ext = b.atlas.measure_text(col_px, "SERVER");
     let hdr_y = cy + ((col_hdr_h - hdr_ext.height) * 0.5).floor();
-    b.push_text(name_col_x, hdr_y, col_px, "NAME", REV_TEXT_MUTED, false);
-
+    b.push_text(name_col_x, hdr_y, col_px, "SERVER", t::MUTED, false);
     let pl_w = b.atlas.measure_text(col_px, "PLAYERS").width;
-    b.push_text(
-        (players_col_right - pl_w).floor(),
-        hdr_y,
-        col_px,
-        "PLAYERS",
-        REV_TEXT_MUTED,
-        false,
-    );
-
+    b.push_text((players_col_right - pl_w).floor(), hdr_y, col_px, "PLAYERS", t::MUTED, false);
     let pg_w = b.atlas.measure_text(col_px, "PING").width;
-    b.push_text(
-        (ping_col_right - pg_w).floor(),
-        hdr_y,
-        col_px,
-        "PING",
-        REV_TEXT_MUTED,
-        false,
-    );
-
-    cy += col_hdr_h;
-    b.push_rect(panel.x, cy, panel.w, sep_h, REV_DIVIDER);
-    cy += sep_h;
+    b.push_text((ping_col_right - pg_w).floor(), hdr_y, col_px, "PING", t::MUTED, false);
+    cy += col_hdr_h + row_gap;
 
     let rows_start_y = cy;
     if server_indices.is_empty() {
-        let msg = if status_text.is_empty() {
-            "NO PUBLIC SERVERS RIGHT NOW"
-        } else {
-            status_text.as_str()
-        };
-        let msg_px = (13.0 * scale).round();
+        let msg = if status_text.is_empty() { "No public servers right now" } else { status_text.as_str() };
+        let msg_px = (15.0 * scale).round();
         let fitted = b.atlas.truncate_to_width(msg_px, msg, inner_w);
         let ext = b.atlas.measure_text(msg_px, &fitted);
-        let mx = panel.x + ((panel.w - ext.width) * 0.5).floor();
-        let my = cy + ((empty_h - ext.height) * 0.5).floor();
-        b.push_text(mx, my, msg_px, &fitted, REV_TEXT_MUTED, false);
+        let my = cy + (22.0 * scale).round();
+        b.push_text(panel.x + ((panel.w - ext.width) * 0.5).floor(), my, msg_px, &fitted, t::TEXT2, false);
+        let hint = "Host a game, or join a friend by link";
+        let hpx = (12.0 * scale).round();
+        let hext = b.atlas.measure_text(hpx, hint);
+        b.push_text(panel.x + ((panel.w - hext.width) * 0.5).floor(), my + (26.0 * scale).round(), hpx, hint, t::MUTED, false);
         cy += empty_h;
     } else {
-        // Compute server scroll window around selected server row.
-        let sel_srv_pos = server_indices
-            .iter()
-            .position(|&idx| idx == page.selected)
-            .unwrap_or(0);
+        // Scroll window around the selected server row.
+        let sel_srv_pos = server_indices.iter().position(|&idx| idx == page.selected).unwrap_or(0);
         let max_srv_off = server_indices.len().saturating_sub(vis_cap);
-        let srv_start = if sel_srv_pos >= vis_cap {
-            (sel_srv_pos + 1 - vis_cap).min(max_srv_off)
-        } else {
-            0
-        };
+        let srv_start = if sel_srv_pos >= vis_cap { (sel_srv_pos + 1 - vis_cap).min(max_srv_off) } else { 0 };
         let srv_slice = &server_indices[srv_start..(srv_start + vis_cap).min(server_indices.len())];
-
-        for (pos, &item_idx) in srv_slice.iter().enumerate() {
+        let card_x = panel.x + pad_x;
+        let card_w = panel.w - pad_x * 2.0 - scroll_pad;
+        let r = (t::R_CARD * scale).round();
+        for &item_idx in srv_slice {
             let item = &page.items[item_idx];
             let is_selected = item_idx == page.selected && item.is_selectable();
-
             if is_selected {
-                b.push_rect(
-                    panel.x + sep_h,
-                    cy,
-                    panel.w - sep_h * 2.0,
-                    row_h,
-                    REV_ROW_SELECTED,
-                );
-                // Right-side Join button cell separator + play triangle.
-                let join_x = panel.right() - join_box_w - scroll_pad;
-                b.push_rect(join_x, cy, sep_h, row_h, REV_ROW_SELECTED_DIV);
-                draw_play_triangle(
-                    b,
-                    join_x + join_box_w * 0.5,
-                    cy + row_h * 0.5,
-                    scale,
-                    REV_DARK_TEXT,
-                );
+                draw_selection(b, card_x, cy, card_w, row_h, scale);
+                b.push_outline(card_x, cy, card_w, row_h, r, scale.max(1.0), t::alpha(t::ACCENT, 90));
+                let px = (20.0 * scale).round();
+                let ext = b.atlas.measure_text(px, "\u{203A}");
+                b.push_text(card_x + card_w - (18.0 * scale).round() - ext.width * 0.5, cy + ((row_h - ext.height) * 0.5).round(), px, "\u{203A}", t::ACCENT, false);
+            } else {
+                b.push_round_rect(card_x, cy, card_w, row_h, r, t::RAISED);
             }
-
             match &item.kind {
-                MenuItemKind::ServerRow(entry) => {
-                    draw_revamp_server_row(
-                        b,
-                        panel,
-                        pad_x,
-                        name_col_x,
-                        players_col_right,
-                        ping_col_right,
-                        cy,
-                        row_h,
-                        entry,
-                        item.enabled,
-                        is_selected,
-                        scale,
-                    );
-                }
+                MenuItemKind::ServerRow(entry) => draw_revamp_server_row(b, name_col_x, players_col_right, ping_col_right, cy, row_h, entry, item.enabled, scale),
                 _ => {
                     let row_px = (14.0 * scale).round();
-                    let col = if is_selected {
-                        REV_DARK_TEXT
-                    } else if item.enabled {
-                        REV_TEXT_PRIMARY
-                    } else {
-                        REV_TEXT_DISABLED
-                    };
-                    let txt = b.atlas.truncate_to_width(
-                        row_px,
-                        &item.label.to_uppercase(),
-                        (players_col_right - name_col_x - (16.0 * scale).round()).max(60.0),
-                    );
+                    let col = if is_selected { t::TEXT } else if item.enabled { t::TEXT2 } else { t::DISABLED };
+                    let txt = b.atlas.truncate_to_width(row_px, &item.label, (players_col_right - name_col_x - (16.0 * scale).round()).max(60.0));
                     let ext = b.atlas.measure_text(row_px, &txt);
-                    b.push_text(
-                        name_col_x,
-                        cy + ((row_h - ext.height) * 0.5).floor(),
-                        row_px,
-                        &txt,
-                        col,
-                        false,
-                    );
+                    b.push_text(name_col_x, cy + ((row_h - ext.height) * 0.5).floor(), row_px, &txt, col, false);
                 }
             }
-
-            if !is_selected && pos + 1 < srv_slice.len() {
-                b.push_rect(
-                    panel.x + pad_x,
-                    cy + row_h - sep_h,
-                    panel.w - pad_x * 2.0 - scroll_pad,
-                    sep_h,
-                    REV_HAIRLINE,
-                );
-            }
-            cy += row_h;
+            cy += row_h + row_gap;
         }
-
         if has_scroll {
-            draw_scrollbar(
-                b,
-                panel.right() - (7.0 * scale).round(),
-                rows_start_y + (4.0 * scale).round(),
-                (rows_area_h - (8.0 * scale).round()).max(12.0),
-                srv_start,
-                vis_cap,
-                server_indices.len(),
-                scale,
-            );
+            draw_scrollbar(b, panel.right() - pad_x * 0.5 - (2.0 * scale).round(), rows_start_y, (rows_area_h - row_gap).max(12.0), srv_start, vis_cap, server_indices.len(), scale);
         }
     }
 
@@ -1410,360 +990,144 @@ fn layout_server_browser_revamp(
     full
 }
 
+/// One server card's contents: name and version chip, a line of facts as chips, the players
+/// with a fill bar, and the ping with signal bars.
 #[allow(clippy::too_many_arguments)]
-fn draw_revamp_server_row(
-    b: &mut QuadBuilder<'_>,
-    panel: Rect,
-    pad_x: f32,
-    name_col_x: f32,
-    players_col_right: f32,
-    ping_col_right: f32,
-    y: f32,
-    row_h: f32,
-    entry: &ServerEntry,
-    enabled: bool,
-    is_selected: bool,
-    scale: f32,
-) {
-    let stripe_w = (3.0 * scale).round().max(2.0);
-    let stripe_pad_y = (7.0 * scale).round();
-    let stripe_col = if !enabled || entry.is_full {
-        if is_selected {
-            REV_DARK_MUTED
-        } else {
-            REV_TEXT_DISABLED
-        }
-    } else if entry.uses_tunnel {
-        if is_selected {
-            REV_TUNNEL_BLUE_DARK
-        } else {
-            REV_TUNNEL_BLUE
-        }
-    } else if is_selected {
-        REV_DARK_TEXT
-    } else {
-        REV_DIRECT_STRIPE
-    };
-    b.push_rect(
-        panel.x + pad_x,
-        y + stripe_pad_y,
-        stripe_w,
-        (row_h - stripe_pad_y * 2.0).max(8.0),
-        stripe_col,
-    );
-
-    let primary_col = if !enabled && !is_selected {
-        REV_TEXT_DISABLED
-    } else if is_selected {
-        REV_DARK_TEXT
-    } else {
-        REV_TEXT_PRIMARY
-    };
-    let muted_col = if is_selected {
-        REV_DARK_MUTED
-    } else if !enabled {
-        REV_TEXT_DISABLED
-    } else {
-        REV_TEXT_MUTED
-    };
-
-    // Line 1: Server name + Line 2: Host / Transport / Region / Status metadata.
-    let name_px = (14.5 * scale).round();
+fn draw_revamp_server_row(b: &mut QuadBuilder<'_>, name_col_x: f32, players_col_right: f32, ping_col_right: f32, y: f32, row_h: f32, entry: &ServerEntry, enabled: bool, scale: f32) {
+    let primary_col = if enabled { t::TEXT } else { t::MUTED };
+    let name_px = (15.0 * scale).round();
     let sub_px = (11.5 * scale).round();
-    let name_max_w = (players_col_right - name_col_x - (56.0 * scale).round()).max(80.0);
+    let name_max_w = (players_col_right - name_col_x - (70.0 * scale).round()).max(80.0);
 
-    // 0.13.0: the server's version after its name, green = same as ours, red = another one.
+    // Line 1: the name, then the server's version (green = ours, red = another one).
     let ver_tag = (!entry.mp_version.is_empty()).then(|| {
         let v = entry.mp_version.trim_start_matches(['v', 'V']);
         if entry.version_mismatch { format!("v{v} \u{00B7} can't join") } else { format!("v{v}") }
     });
-    let ver_w = ver_tag.as_deref().map_or(0.0, |t| b.atlas.measure_text(sub_px, t).width + (10.0 * scale).round());
+    let chip_h = (18.0 * scale).round();
+    let ver_w = ver_tag.as_deref().map_or(0.0, |tag| t::chip_width(b, sub_px, tag, scale) + (10.0 * scale).round());
     let title = b.atlas.truncate_to_width(name_px, &entry.name, (name_max_w - ver_w).max(60.0));
-    b.push_text(
-        name_col_x,
-        y + (7.0 * scale).round(),
-        name_px,
-        &title,
-        primary_col,
-        false,
-    );
+    let line1_y = y + (9.0 * scale).round();
+    b.push_text(name_col_x, line1_y, name_px, &title, primary_col, false);
     if let Some(tag) = ver_tag.as_deref() {
-        let col = match (entry.version_mismatch, is_selected) {
-            (false, false) => REV_SIGNAL_GREEN,
-            (false, true) => REV_SIGNAL_GREEN_DARK,
-            (true, false) => REV_SIGNAL_RED,
-            (true, true) => REV_SIGNAL_RED_DARK,
-        };
+        let col = if entry.version_mismatch { t::BAD } else { t::GOOD };
         let tx = name_col_x + b.atlas.measure_text(name_px, &title).width + (10.0 * scale).round();
-        b.push_text(tx, y + (9.0 * scale).round(), sub_px, tag, col, false);
+        t::chip(b, tx, line1_y + (1.0 * scale).round(), chip_h, sub_px, tag, col, scale);
     }
 
-    let icon = |k: u8| crate::icons::icon_char(k).to_string();
-    let mut meta_parts: Vec<String> = Vec::with_capacity(4);
+    // Line 2: host, then chips (transport, region, full).
+    let line2_y = y + (32.0 * scale).round();
+    let mut x = name_col_x;
+    let gap = (6.0 * scale).round();
     if !entry.host_name.is_empty() {
-        meta_parts.push(format!("{}{}", icon(crate::icons::ui::PERSON), entry.host_name));
+        let host = format!("{}{}", crate::icons::icon_char(crate::icons::ui::PERSON), entry.host_name);
+        let host = truncate_with_icons(b, sub_px, &host, (name_max_w * 0.4).max(60.0));
+        let ext_h = b.atlas.measure_text(sub_px, "Ag").height;
+        b.push_text_with_icons(x, line2_y + ((chip_h - ext_h) * 0.5).round(), sub_px, &host, t::TEXT2);
+        x += b.measure_with_icons(sub_px, &host) + (10.0 * scale).round();
     }
-    meta_parts.push(if entry.uses_tunnel {
-        format!("{}IP hidden", icon(crate::icons::ui::SHIELD))
-    } else {
-        "Direct".to_owned()
-    });
+    let mut chips: Vec<(&str, Rgba)> = vec![if entry.uses_tunnel { ("IP hidden", t::INFO) } else { ("Direct", t::MUTED) }];
     if !entry.region.is_empty() {
-        meta_parts.push(entry.region.clone());
+        chips.push((entry.region.as_str(), t::MUTED));
     }
     if entry.is_full {
-        meta_parts.push("Full".to_owned());
+        chips.push(("Full", t::WARN));
     }
-    let meta_joined = meta_parts.join("   ");
-    let sub = truncate_with_icons(b, sub_px, &meta_joined, name_max_w);
-    b.push_text_with_icons(name_col_x, y + (26.0 * scale).round(), sub_px, &sub, muted_col);
-
-    // Players count column (`34 / 40`).
-    let players_str = format!("{} / {}", entry.players, entry.max_players);
-    let players_ext = b.atlas.measure_text(name_px, &players_str);
-    let players_y = y + ((row_h - players_ext.height) * 0.5).floor();
-    let players_col = if entry.is_full {
-        if is_selected {
-            REV_SIGNAL_AMBER_DARK
-        } else {
-            REV_SIGNAL_AMBER
+    for (label, col) in chips {
+        let w = t::chip_width(b, sub_px, label, scale);
+        if x + w > name_col_x + name_max_w {
+            break;
         }
-    } else {
-        primary_col
-    };
-    let bar_w = (56.0 * scale).round();
+        t::chip(b, x, line2_y, chip_h, sub_px, label, col, scale);
+        x += w + gap;
+    }
+
+    // Players: "12 / 32" and a fill bar under it.
+    let players_str = format!("{} / {}", entry.players, entry.max_players);
+    let pext = b.atlas.measure_text(name_px, &players_str);
+    let py = y + (12.0 * scale).round();
+    let pcol = if entry.is_full { t::WARN } else { primary_col };
+    b.push_text((players_col_right - pext.width).floor(), py, name_px, &players_str, pcol, false);
+    let bar_w = (64.0 * scale).round();
     let bar_h = (4.0 * scale).round().max(2.0);
-    let players_y = players_y - (4.0 * scale).round();
-    b.push_text(
-        (players_col_right - players_ext.width).floor(),
-        players_y,
-        name_px,
-        &players_str,
-        players_col,
-        false,
-    );
-    // How full it is, at a glance.
     let bar_x = (players_col_right - bar_w).floor();
-    let bar_y = players_y + players_ext.height + (5.0 * scale).round();
+    let bar_y = y + row_h - (16.0 * scale).round();
     let fill = if entry.max_players == 0 { 0.0 } else { (f32::from(entry.players) / f32::from(entry.max_players)).clamp(0.0, 1.0) };
-    b.push_rect(bar_x, bar_y, bar_w, bar_h, if is_selected { REV_ROW_SELECTED_DIV } else { REV_BAR_OFF });
+    b.push_round_rect(bar_x, bar_y, bar_w, bar_h, bar_h * 0.5, t::BAR_OFF);
     if fill > 0.0 {
-        let col = if entry.is_full { players_col } else if is_selected { REV_DARK_TEXT } else { REV_ACCENT_COOL };
-        b.push_rect(bar_x, bar_y, (bar_w * fill).round().max(bar_h), bar_h, col);
+        b.push_round_rect(bar_x, bar_y, (bar_w * fill).round().max(bar_h), bar_h, bar_h * 0.5, if entry.is_full { t::WARN } else { t::CYAN });
     }
 
-    // Signal bars + Ping / Transport column.
-    let (ping_label, active_bars, active_col) = if entry.ping_ms > 0 {
-        let (bars, col) = if entry.ping_ms <= 65 {
-            (
-                4,
-                if is_selected {
-                    REV_SIGNAL_GREEN_DARK
-                } else {
-                    REV_SIGNAL_GREEN
-                },
-            )
-        } else if entry.ping_ms <= 120 {
-            (
-                3,
-                if is_selected {
-                    REV_SIGNAL_AMBER_DARK
-                } else {
-                    REV_SIGNAL_AMBER
-                },
-            )
-        } else if entry.ping_ms <= 200 {
-            (
-                2,
-                if is_selected {
-                    REV_SIGNAL_AMBER_DARK
-                } else {
-                    REV_SIGNAL_AMBER
-                },
-            )
-        } else {
-            (
-                1,
-                if is_selected {
-                    REV_SIGNAL_RED_DARK
-                } else {
-                    REV_SIGNAL_RED
-                },
-            )
-        };
-        (entry.ping_ms.to_string(), bars, col)
-    } else if entry.uses_tunnel {
-        (
-            "TUNNEL".to_owned(),
-            4,
-            if is_selected {
-                REV_TUNNEL_BLUE_DARK
-            } else {
-                REV_TUNNEL_BLUE
-            },
-        )
+    // Ping: signal bars and "38 ms" (a tunnel without a measured ping shows only "—").
+    let (label, lit, col) = if entry.ping_ms > 0 {
+        (format!("{} ms", entry.ping_ms), crate::model::ping_bars(entry.ping_ms), t::ping_color(entry.ping_ms))
     } else {
-        (
-            "UDP".to_owned(),
-            3,
-            if is_selected {
-                REV_DARK_MUTED
-            } else {
-                REV_TEXT_MUTED
-            },
-        )
+        ("\u{2014}".to_owned(), 0, t::MUTED)
     };
-
-    let off_col = if is_selected {
-        REV_BAR_OFF_DARK
-    } else {
-        REV_BAR_OFF
-    };
-    let label_px = if entry.ping_ms > 0 { name_px } else { sub_px };
-    let ping_ext = b.atlas.measure_text(label_px, &ping_label);
-    let ping_x = (ping_col_right - ping_ext.width).floor();
-    let ping_y = y + ((row_h - ping_ext.height) * 0.5).floor();
-    b.push_text(ping_x, ping_y, label_px, &ping_label, primary_col, false);
-
-    // Draw 4 ascending signal bars immediately to the left of `ping_x`.
-    let bar_w = (3.0 * scale).round().max(2.0);
-    let bar_gap = (2.0 * scale).round().max(1.0);
-    let bars_total_w = 4.0 * bar_w + 3.0 * bar_gap;
-    let bars_x0 = (ping_col_right - (54.0 * scale).round() - bars_total_w).floor();
-    let bar_base_y = y + (row_h * 0.5 + (6.5 * scale)).round();
-    let heights = [4.0, 7.0, 10.0, 13.0];
-    for (i, h_base) in heights.iter().enumerate() {
-        let bh = (h_base * scale).round().max(2.0);
-        let bx = bars_x0 + i as f32 * (bar_w + bar_gap);
-        let by = bar_base_y - bh;
-        let col = if i < active_bars { active_col } else { off_col };
-        b.push_rect(bx, by, bar_w, bh, col);
-    }
+    let lpx = (13.0 * scale).round();
+    let lext = b.atlas.measure_text(lpx, &label);
+    let ly = y + ((row_h - lext.height) * 0.5).floor();
+    b.push_text((ping_col_right - lext.width).floor(), ly, lpx, &label, if enabled { t::TEXT2 } else { t::MUTED }, false);
+    let full_h = (13.0 * scale).round();
+    let bars_w = 4.0 * (3.0 * scale).round().max(2.0) + 3.0 * (2.0 * scale).round().max(1.0);
+    t::signal_bars(b, (ping_col_right - (58.0 * scale).round() - bars_w).floor(), y + ((row_h + full_h) * 0.5).round(), full_h, lit, col, scale);
 }
 
-fn draw_play_triangle(
-    b: &mut QuadBuilder<'_>,
-    cx: f32,
-    cy: f32,
-    scale: f32,
-    color: Rgba,
-) {
-    // Crisp right-pointing geometric triangle built from horizontal flat bars (zero missing glyph).
-    let half_h = (5.0 * scale).round().max(3.0);
-    let max_w = (8.0 * scale).round().max(4.0);
-    let step_h = (2.0 * scale).round().max(1.0);
-    let x0 = (cx - max_w * 0.45).round();
-    let mut dy = -half_h;
-    while dy < half_h {
-        let norm = (dy.abs() / half_h).clamp(0.0, 1.0);
-        let w = ((1.0 - norm * 0.85) * max_w).round().max(2.0);
-        let h = step_h.min(half_h - dy).max(1.0);
-        b.push_rect(x0, (cy + dy).round(), w, h, color);
-        dy += step_h;
-    }
-}
-
-fn layout_confirm_dialog_revamp(
-    b: &mut QuadBuilder<'_>,
-    dlg: &ConfirmDialog,
-    vw: f32,
-    vh: f32,
-    scale: f32,
-) -> Rect {
-    let dlg_w = (460.0 * scale).round().min((vw - 32.0).max(220.0));
-    let pad_x = (18.0 * scale).round();
-    let pad_y = (14.0 * scale).round();
-    let sep_h = (1.0 * scale).round().max(1.0);
-    let accent_h = (2.0 * scale).round().max(2.0);
-    let title_px = (18.0 * scale).round();
+fn layout_confirm_dialog_revamp(b: &mut QuadBuilder<'_>, dlg: &ConfirmDialog, vw: f32, vh: f32, scale: f32) -> Rect {
+    let dlg_w = (480.0 * scale).round().min((vw - 32.0).max(220.0));
+    let pad = (24.0 * scale).round();
+    let title_px = (20.0 * scale).round();
     let body_px = (14.0 * scale).round();
-    let btn_h = (32.0 * scale).round();
-    let header_h = (40.0 * scale).round();
+    let btn_h = (40.0 * scale).round();
+    let badge = (40.0 * scale).round();
 
-    let inner_w = (dlg_w - pad_x * 2.0).max(80.0);
+    let inner_w = (dlg_w - pad * 2.0).max(80.0);
     let lines = b.atlas.wrap_text(body_px, &dlg.message, inner_w);
-    let line_h = b.atlas.measure_text(body_px, "Ag").line_height.ceil();
-    let body_h = (lines.len().max(1) as f32 * line_h) + pad_y * 2.0;
-    let footer_h = btn_h + pad_y * 2.0;
-    let dlg_h = header_h + sep_h + body_h + sep_h + footer_h;
+    let line_h = (b.atlas.measure_text(body_px, "Ag").line_height * 1.15).ceil();
+    let head_h = badge + (16.0 * scale).round();
+    let body_h = lines.len().max(1) as f32 * line_h;
+    let dlg_h = pad + head_h + body_h + (24.0 * scale).round() + btn_h + pad;
 
     let dlg_x = ((vw - dlg_w) * 0.5).round().max(0.0);
     let dlg_y = ((vh - dlg_h) * 0.5).round().max(0.0);
     let rect = Rect::new(dlg_x, dlg_y, dlg_w, dlg_h);
 
-    b.push_rect(rect.x, rect.y, rect.w, rect.h, REV_PANEL_BG);
-    b.push_rect(rect.x, rect.y, rect.w, accent_h, REV_TOP_ACCENT);
-    b.push_rect(rect.x, rect.bottom() - sep_h, rect.w, sep_h, REV_PANEL_BORDER);
-    b.push_rect(rect.x, rect.y, sep_h, rect.h, REV_PANEL_BORDER);
-    b.push_rect(rect.right() - sep_h, rect.y, sep_h, rect.h, REV_PANEL_BORDER);
+    // Dim what is behind so the question stands out.
+    b.push_rect(0.0, 0.0, vw, vh, Rgba::new(4, 6, 10, 110));
+    t::panel(b, rect.x, rect.y, rect.w, rect.h, 14.0, t::SURFACE_SOLID, scale, 255);
 
-    let title_upper = dlg.title.to_uppercase();
-    let title_ext = b.atlas.measure_text(title_px, &title_upper);
-    let ty = rect.y + ((header_h - title_ext.height) * 0.5).floor();
-    b.push_text(rect.x + pad_x, ty, title_px, &title_upper, REV_TEXT_PRIMARY, false);
+    // Header: a warning badge and the title.
+    let by = rect.y + pad;
+    b.push_round_rect(rect.x + pad, by, badge, badge, badge * 0.5, t::alpha(t::WARN, 40));
+    let bpx = (22.0 * scale).round();
+    let bext = b.atlas.measure_text(bpx, "!");
+    b.push_text((rect.x + pad + (badge - bext.width) * 0.5).round(), (by + (badge - bext.height) * 0.5).round(), bpx, "!", t::WARN, false);
+    let title = b.atlas.truncate_to_width(title_px, &dlg.title, inner_w - badge - (14.0 * scale).round());
+    let text = b.atlas.measure_text(title_px, &title);
+    b.push_text(rect.x + pad + badge + (14.0 * scale).round(), (by + (badge - text.height) * 0.5).round(), title_px, &title, t::TEXT, false);
 
-    let mut cy = rect.y + header_h;
-    b.push_rect(rect.x, cy, rect.w, sep_h, REV_DIVIDER);
-    cy += sep_h + pad_y;
-
+    let mut cy = by + head_h;
     for line in &lines {
-        b.push_text(rect.x + pad_x, cy, body_px, line, REV_TEXT_SECONDARY, false);
+        b.push_text(rect.x + pad, cy, body_px, line, t::TEXT2, false);
         cy += line_h;
     }
 
-    let btn_sep_y = rect.bottom() - footer_h - sep_h;
-    b.push_rect(rect.x, btn_sep_y, rect.w, sep_h, REV_DIVIDER);
-
     let gap = (12.0 * scale).round();
     let btn_w = ((inner_w - gap) * 0.5).floor();
-    let btn_y = btn_sep_y + sep_h + pad_y;
-    let cancel_x = rect.x + pad_x;
-    let confirm_x = cancel_x + btn_w + gap;
-
-    let cancel_bg = if !dlg.selected_confirm {
-        REV_ROW_SELECTED
-    } else {
-        REV_SUBTLE_FILL
-    };
-    let confirm_bg = if dlg.selected_confirm {
-        REV_ROW_SELECTED
-    } else {
-        REV_SUBTLE_FILL
-    };
-
-    b.push_rect(cancel_x, btn_y, btn_w, btn_h, cancel_bg);
-    b.push_rect(confirm_x, btn_y, btn_w, btn_h, confirm_bg);
-
-    let cancel_lbl = dlg.cancel_label.to_uppercase();
-    let cancel_ext = b.atlas.measure_text(body_px, &cancel_lbl);
-    b.push_text(
-        cancel_x + ((btn_w - cancel_ext.width) * 0.5).floor(),
-        btn_y + ((btn_h - cancel_ext.height) * 0.5).floor(),
-        body_px,
-        &cancel_lbl,
-        if !dlg.selected_confirm {
-            REV_DARK_TEXT
+    let btn_y = rect.bottom() - pad - btn_h;
+    let r = (t::R_CARD * scale).round();
+    for (i, label) in [&dlg.cancel_label, &dlg.confirm_label].into_iter().enumerate() {
+        let bx = rect.x + pad + i as f32 * (btn_w + gap);
+        let sel = (i == 1) == dlg.selected_confirm;
+        if sel {
+            b.push_round_rect(bx, btn_y, btn_w, btn_h, r, t::ACCENT);
         } else {
-            REV_TEXT_SECONDARY
-        },
-        false,
-    );
-
-    let confirm_lbl = dlg.confirm_label.to_uppercase();
-    let confirm_ext = b.atlas.measure_text(body_px, &confirm_lbl);
-    b.push_text(
-        confirm_x + ((btn_w - confirm_ext.width) * 0.5).floor(),
-        btn_y + ((btn_h - confirm_ext.height) * 0.5).floor(),
-        body_px,
-        &confirm_lbl,
-        if dlg.selected_confirm {
-            REV_DARK_TEXT
-        } else {
-            REV_TEXT_SECONDARY
-        },
-        false,
-    );
-
+            b.push_round_rect(bx, btn_y, btn_w, btn_h, r, t::RAISED_HI);
+            b.push_outline(bx, btn_y, btn_w, btn_h, r, scale.max(1.0), t::HAIRLINE);
+        }
+        let ext = b.atlas.measure_text(body_px, label);
+        b.push_text(bx + ((btn_w - ext.width) * 0.5).floor(), btn_y + ((btn_h - ext.height) * 0.5).floor(), body_px, label, if sel { t::ON_ACCENT } else { t::TEXT }, false);
+    }
     rect
 }
 
@@ -1771,6 +1135,8 @@ pub(crate) struct QuadBuilder<'a> {
     atlas: &'a FontAtlas,
     quads: Vec<QuadInstance>,
     limit: usize,
+    /// Viewport size; soft shadows shrink so they never spill past it.
+    view: [f32; 2],
 }
 
 impl<'a> QuadBuilder<'a> {
@@ -1784,6 +1150,7 @@ impl<'a> QuadBuilder<'a> {
             atlas,
             quads: Vec::with_capacity(cap.min(64)),
             limit: cap,
+            view: [f32::INFINITY; 2],
         }
     }
 
@@ -1808,8 +1175,43 @@ impl<'a> QuadBuilder<'a> {
         self.quads.push(QuadInstance::rounded_rect(x, y, w, h, r, self.atlas.white_uv(), color));
     }
 
+    fn push_shape(&mut self, q: QuadInstance) {
+        if self.quads.len() < self.limit && q.size_px[0] > 0.0 && q.size_px[1] > 0.0 && ((q.rgba >> 24) != 0 || q.flags & crate::quad::FLAG_GRADIENT != 0) {
+            self.quads.push(q);
+        }
+    }
+
+    /// A rounded outline `line` px wide just inside `(x, y, w, h)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_outline(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, line: f32, color: Rgba) {
+        self.push_shape(QuadInstance::shape(x, y, w, h, r, crate::quad::FLAG_OUTLINE, line, 0.0, color, color));
+    }
+
+    /// A soft shadow under the rounded rect `(x, y, w, h)`, spreading `blur` px past its edges and
+    /// dropped `dy` px.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, dy: f32, color: Rgba) {
+        let [vw, vh] = self.view;
+        let blur = blur.min(x).min(y + dy).min(vw - x - w).min(vh - y - h - dy);
+        if blur < 1.0 {
+            return;
+        }
+        self.push_shape(QuadInstance::shape(x - blur, y - blur + dy, w + blur * 2.0, h + blur * 2.0, r, crate::quad::FLAG_SOFT, 0.0, blur, color, color));
+    }
+
+    /// A rounded rect fading from `top` to `bottom`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_gradient(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, top: Rgba, bottom: Rgba) {
+        if top.a == 0 && bottom.a == 0 {
+            return;
+        }
+        self.push_shape(QuadInstance::shape(x, y, w, h, r, crate::quad::FLAG_GRADIENT, 0.0, 0.0, top, bottom));
+    }
+
     /// Fills `w` x `h` with image `key`, cropped from its middle to keep its proportions.
-    pub(crate) fn push_image_cover(&mut self, x: f32, y: f32, w: f32, h: f32, key: u32) {
+    /// (`r` > 0 rounds its corners.)
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_image_cover(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, key: u32) {
         let Some(atlas) = crate::icons::icon_atlas() else { return };
         let Some([mut u0, mut v0, mut u1, mut v1]) = atlas.uv(key) else { return };
         if self.quads.len() >= self.limit || w <= 0.0 || h <= 0.0 {
@@ -1830,7 +1232,7 @@ impl<'a> QuadBuilder<'a> {
             uv_min: [p(u0), p(v0)],
             uv_max: [p(u1), p(v1)],
             rgba: Rgba::new(255, 255, 255, 255).to_u32(),
-            flags: crate::quad::FLAG_ICON,
+            flags: crate::quad::FLAG_ICON | if r > 0.0 { crate::quad::FLAG_ROUNDED | ((r.min(w.min(h) * 0.5).clamp(0.0, 255.0).round() as u32) << 8) } else { 0 },
         });
     }
 

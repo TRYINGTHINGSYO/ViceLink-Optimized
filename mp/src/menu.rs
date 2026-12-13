@@ -257,6 +257,8 @@ pub struct MpMenuController {
     connected_since: Option<std::time::Instant>,
     /// Clock second last drawn, so the HUD redraws once a second.
     clock_shown: Option<u32>,
+    /// Server-update countdown banner (0.15.0), on the [`crate::input::monotonic_ms`] clock.
+    server_notice: Option<vicelink_mp_ui::ServerNotice>,
 }
 
 impl MpMenuController {
@@ -291,6 +293,7 @@ impl MpMenuController {
             scoreboard_held: false,
             connected_since: None,
             clock_shown: None,
+            server_notice: None,
         };
         ctrl.sync_character_pages();
         ctrl.sync_account_page();
@@ -775,9 +778,34 @@ impl MpMenuController {
         self.connected_since.map(|t| t.elapsed().as_secs().min(u64::from(u32::MAX)) as u32)
     }
 
-    /// Redraws the HUD when the status pill's clock moves to the next second.
+    /// Redraws the HUD when the status pill's clock moves to the next second, or when the
+    /// server-update banner changes (bar, seconds, phase).
     pub fn hud_clock_tick(&mut self) {
         if self.session.is_connected() && self.session_secs() != self.clock_shown {
+            self.refresh_hud();
+        } else if let Some(n) = &self.server_notice {
+            let view = n.view(crate::input::monotonic_ms());
+            if view.is_none() {
+                self.server_notice = None;
+            }
+            if view != self.ui.hud.notice {
+                self.refresh_hud();
+            }
+        }
+    }
+
+    /// Shows the server-update banner: `title`, `reason`, and a countdown of `secs` seconds,
+    /// then "Restarting…", "Reconnecting…", and it goes away by itself. The server event that
+    /// calls this is wired separately.
+    pub fn show_server_notice(&mut self, title: &str, reason: &str, secs: u32) {
+        let now = crate::input::monotonic_ms();
+        self.server_notice = Some(vicelink_mp_ui::ServerNotice::starting(title, reason, now, secs));
+        self.refresh_hud();
+    }
+
+    /// Removes the server-update banner (update cancelled, or back online).
+    pub fn clear_server_notice(&mut self) {
+        if self.server_notice.take().is_some() {
             self.refresh_hud();
         }
     }
@@ -826,6 +854,12 @@ impl MpMenuController {
 
     pub fn refresh_hud(&mut self) {
         let status = self.status_pill();
+        let notice_ms = crate::input::monotonic_ms();
+        if self.server_notice.as_ref().is_some_and(|n| n.view(notice_ms).is_none()) {
+            self.server_notice = None;
+        }
+        let notice = self.server_notice.clone();
+        let notice = notice.as_ref();
         if self.session.is_connected() {
             let host_display = if self.session.host_name.is_empty() {
                 self.config.player_name.as_str()
@@ -860,13 +894,17 @@ impl MpMenuController {
                 .with_overlays(crate::toasts::visible(now), crate::toasts::card(now), board)
                 .with_people(self.voice_rows(now), crate::toasts::player_banner(now))
                 .with_duel(duel, prompt);
+            let hud = hud.with_server_notice(notice, notice_ms);
             self.ui.set_hud(match status {
                 Some(s) => hud.with_status(s),
                 None => hud,
             });
         } else if let Some(s) = status {
             let top = self.hud_notice.clone().unwrap_or_default();
-            self.ui.set_hud(Hud::new(top, Self::version_badge()).with_status(s));
+            self.ui.set_hud(Hud::new(top, Self::version_badge()).with_status(s).with_server_notice(notice, notice_ms));
+        } else if notice.is_some() {
+            // Dropped by the restart: the banner keeps saying "Reconnecting…".
+            self.ui.set_hud(Hud::new("", Self::version_badge()).with_server_notice(notice, notice_ms));
         } else if self.preview_hud {
             let hud = Hud::new(
                 Self::format_preview_top_left(&self.config.player_name),
@@ -2828,14 +2866,14 @@ mod tests {
         assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.14.0");
 
         // Verify layout renders the em-dash and middle dot without falling back to '?'; with the
-        // menu closed the only rectangles are the status pill and its accent line (0.13.0).
+        // menu closed the only shapes are the status pill's shadow, fill and outline (0.15.0).
         let atlas = FontAtlas::builtin();
         assert!(atlas
             .glyph_in_tier(vicelink_mp_ui::FontTier::Small, '—')
             .is_some());
         let layout = build_layout(&ctrl.ui, &atlas, 1920, 1080);
         assert!(!layout.quads.is_empty());
-        assert_eq!(layout.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 2);
+        assert_eq!(layout.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 3);
     }
 
     #[test]
@@ -3753,7 +3791,9 @@ mod tests {
         let shifted_rect = build_layout(&ctrl.ui, &atlas, 1920, 1080)
             .menu_panel
             .expect("offset panel");
-        assert!(shifted_rect.y > center_rect.y);
+        // 0.15.0 rows are roomier, so the tall Settings page at -25 % already sits at the top
+        // safe margin (12 px); then the move can only push it down or keep it there.
+        assert!(shifted_rect.y > center_rect.y || (center_rect.y == 12.0 && shifted_rect.y >= center_rect.y));
     }
 
     #[test]

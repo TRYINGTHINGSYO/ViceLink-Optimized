@@ -32,6 +32,8 @@ pub struct Hud {
     pub banner: Option<PlayerBanner>,
     /// Server status pill at the top centre (0.14.0). `None` draws `top_left` as plain text.
     pub status: Option<StatusPill>,
+    /// Server-update countdown banner at the top centre (0.15.0); see [`ServerNotice::view`].
+    pub notice: Option<NoticeView>,
 }
 
 /// Connection state shown by the status pill's dot.
@@ -64,6 +66,112 @@ pub struct StatusPill {
 pub fn format_elapsed(s: u32) -> String {
     let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
+}
+
+/// How long the notice says "Restarting…" after the countdown hits zero.
+pub const NOTICE_RESTARTING_MS: u64 = 5_000;
+/// How long it then says "Reconnecting…" before it dismisses itself (the mod can clear it
+/// sooner, as soon as the session is back).
+pub const NOTICE_RECONNECTING_MS: u64 = 60_000;
+/// The banner slides down from above the screen over this long when it appears.
+pub const NOTICE_SLIDE_MS: u64 = 250;
+
+/// Stage of a server-update notice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoticePhase {
+    /// Counting down to the restart.
+    #[default]
+    Countdown,
+    /// The countdown hit zero: the server is restarting.
+    Restarting,
+    /// Waiting for the server to come back.
+    Reconnecting,
+}
+
+/// A server-update countdown (0.15.0), e.g. "Server update" / "New weapons sync" in 2:00.
+///
+/// Times are milliseconds on any monotonic clock the caller keeps (the same one passed as
+/// `now_ms` later). Turn a server's "restart in N seconds" into one with [`ServerNotice::starting`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerNotice {
+    pub title: String,
+    pub reason: String,
+    /// When the notice arrived (the progress bar is full then).
+    pub starts_at_ms: u64,
+    /// When the restart happens (the bar is empty, the text turns to "Restarting…").
+    pub ends_at_ms: u64,
+}
+
+/// What the banner draws at one moment; it only changes when something visible changes, so the
+/// HUD is rebuilt at most once per frame while the bar moves.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NoticeView {
+    pub title: String,
+    pub reason: String,
+    pub phase: NoticePhase,
+    /// Whole seconds left, rounded up (`0` once restarting).
+    pub secs_left: u32,
+    /// Remaining time as a fraction of the whole countdown, `1000` = full bar.
+    pub left_permille: u16,
+    /// `255` = still above the screen, `0` = in place.
+    pub slide: u8,
+    /// Seconds since the countdown ended (animates the "…" while restarting / reconnecting).
+    pub secs_after: u32,
+}
+
+impl ServerNotice {
+    /// A notice that ends `secs` seconds after `now_ms`.
+    pub fn starting(title: impl Into<String>, reason: impl Into<String>, now_ms: u64, secs: u32) -> Self {
+        Self { title: title.into(), reason: reason.into(), starts_at_ms: now_ms, ends_at_ms: now_ms + u64::from(secs) * 1000 }
+    }
+
+    /// Stage at `now_ms`; `None` once the notice has dismissed itself.
+    pub fn phase(&self, now_ms: u64) -> Option<NoticePhase> {
+        let Some(after) = now_ms.checked_sub(self.ends_at_ms) else { return Some(NoticePhase::Countdown) };
+        if after < NOTICE_RESTARTING_MS {
+            Some(NoticePhase::Restarting)
+        } else if after < NOTICE_RESTARTING_MS + NOTICE_RECONNECTING_MS {
+            Some(NoticePhase::Reconnecting)
+        } else {
+            None
+        }
+    }
+
+    /// Whole seconds until the restart, rounded up (`0` at and after it).
+    pub fn secs_left(&self, now_ms: u64) -> u32 {
+        self.ends_at_ms.saturating_sub(now_ms).div_ceil(1000).min(u64::from(u32::MAX)) as u32
+    }
+
+    /// Remaining fraction of the countdown, `1.0` when it arrived, `0.0` at the restart.
+    pub fn progress_left(&self, now_ms: u64) -> f32 {
+        let total = self.ends_at_ms.saturating_sub(self.starts_at_ms);
+        if total == 0 {
+            return 0.0;
+        }
+        (self.ends_at_ms.saturating_sub(now_ms) as f64 / total as f64).clamp(0.0, 1.0) as f32
+    }
+
+    /// The banner at `now_ms`, or `None` when it is gone.
+    pub fn view(&self, now_ms: u64) -> Option<NoticeView> {
+        let phase = self.phase(now_ms)?;
+        let age = now_ms.saturating_sub(self.starts_at_ms);
+        let slide = if age >= NOTICE_SLIDE_MS { 0 } else { (255 - age * 255 / NOTICE_SLIDE_MS) as u8 };
+        Some(NoticeView {
+            title: self.title.clone(),
+            reason: self.reason.clone(),
+            phase,
+            secs_left: self.secs_left(now_ms),
+            left_permille: (self.progress_left(now_ms) * 1000.0).round() as u16,
+            slide,
+            secs_after: (now_ms.saturating_sub(self.ends_at_ms) / 1000).min(u64::from(u32::MAX)) as u32,
+        })
+    }
+}
+
+/// `125` -> `"2:05"`, `3725` -> `"1:02:05"` (the countdown's digits).
+pub fn format_countdown(secs: u32) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
 /// One talker in the voice list.
@@ -234,6 +342,18 @@ impl Hud {
         self
     }
 
+    /// Shows (or with `None` hides) the server-update banner as it looks at `now_ms`. Call it on
+    /// every HUD refresh while a notice is up; it hides itself once [`ServerNotice::phase`] is over.
+    pub fn set_server_notice(&mut self, notice: Option<&ServerNotice>, now_ms: u64) {
+        self.notice = notice.and_then(|n| n.view(now_ms));
+    }
+
+    /// Same HUD with the server-update banner (see [`Self::set_server_notice`]).
+    pub fn with_server_notice(mut self, notice: Option<&ServerNotice>, now_ms: u64) -> Self {
+        self.set_server_notice(notice, now_ms);
+        self
+    }
+
     /// Same HUD with signal bars for `ping_ms`.
     pub fn with_ping(mut self, ping_ms: Option<u32>) -> Self {
         self.ping_ms = ping_ms;
@@ -293,6 +413,7 @@ impl Hud {
 
     pub fn is_empty(&self) -> bool {
         self.status.is_none()
+            && self.notice.is_none()
             && self.top_left.is_empty()
             && self.bottom_right.is_empty()
             && self.chat.is_empty()
@@ -1478,5 +1599,82 @@ mod tile_tests {
         assert!(!p.move_tile(1), "no wrap past the end");
         p.selected = 0;
         assert!(!p.move_tile(-1) && !p.move_tile(-(TILE_COLS as isize)));
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    fn notice() -> ServerNotice {
+        ServerNotice::starting("Server update", "New build", 10_000, 120)
+    }
+
+    #[test]
+    fn phases_follow_the_clock_and_the_notice_dismisses_itself() {
+        let n = notice();
+        assert_eq!(n.ends_at_ms, 130_000);
+        assert_eq!(n.phase(10_000), Some(NoticePhase::Countdown));
+        assert_eq!(n.phase(129_999), Some(NoticePhase::Countdown));
+        assert_eq!(n.phase(130_000), Some(NoticePhase::Restarting));
+        assert_eq!(n.phase(130_000 + NOTICE_RESTARTING_MS - 1), Some(NoticePhase::Restarting));
+        assert_eq!(n.phase(130_000 + NOTICE_RESTARTING_MS), Some(NoticePhase::Reconnecting));
+        let gone = 130_000 + NOTICE_RESTARTING_MS + NOTICE_RECONNECTING_MS;
+        assert_eq!(n.phase(gone - 1), Some(NoticePhase::Reconnecting));
+        assert_eq!(n.phase(gone), None);
+        assert!(n.view(gone).is_none());
+        // A clock earlier than the start (another clock base) still counts down.
+        assert_eq!(n.phase(0), Some(NoticePhase::Countdown));
+    }
+
+    #[test]
+    fn seconds_round_up_and_the_bar_drains() {
+        let n = notice();
+        assert_eq!(n.secs_left(10_000), 120);
+        assert_eq!(n.secs_left(10_001), 120, "119.999 s shows as 2:00");
+        assert_eq!(n.secs_left(70_000), 60);
+        assert_eq!(n.secs_left(129_001), 1);
+        assert_eq!(n.secs_left(130_000), 0);
+        assert_eq!(n.secs_left(999_999), 0);
+        assert!((n.progress_left(10_000) - 1.0).abs() < 1e-6);
+        assert!((n.progress_left(70_000) - 0.5).abs() < 1e-6);
+        assert_eq!(n.progress_left(130_000), 0.0);
+        assert_eq!(n.progress_left(0), 1.0, "clamped before the start");
+        let zero = ServerNotice::starting("t", "r", 5, 0);
+        assert_eq!(zero.progress_left(5), 0.0);
+        assert_eq!(zero.phase(5), Some(NoticePhase::Restarting));
+    }
+
+    #[test]
+    fn view_carries_slide_permille_and_time_after() {
+        let n = notice();
+        let v = n.view(10_000).unwrap();
+        assert_eq!((v.slide, v.left_permille, v.secs_left), (255, 1000, 120));
+        assert!(n.view(10_000 + NOTICE_SLIDE_MS / 2).unwrap().slide < 255);
+        let v = n.view(70_000).unwrap();
+        assert_eq!((v.slide, v.left_permille, v.phase), (0, 500, NoticePhase::Countdown));
+        let v = n.view(137_500).unwrap();
+        assert_eq!((v.phase, v.secs_after, v.secs_left, v.left_permille), (NoticePhase::Reconnecting, 7, 0, 0));
+        assert_eq!(v.title, "Server update");
+    }
+
+    #[test]
+    fn hud_takes_and_clears_the_notice() {
+        let n = notice();
+        let mut hud = Hud::new("", "");
+        assert!(hud.is_empty());
+        hud.set_server_notice(Some(&n), 20_000);
+        assert!(!hud.is_empty() && hud.notice.is_some());
+        hud.set_server_notice(Some(&n), 999_999);
+        assert!(hud.notice.is_none(), "dismissed once reconnecting is over");
+        assert!(Hud::new("", "").with_server_notice(None, 0).notice.is_none());
+    }
+
+    #[test]
+    fn countdown_digits() {
+        assert_eq!(format_countdown(0), "0:00");
+        assert_eq!(format_countdown(9), "0:09");
+        assert_eq!(format_countdown(125), "2:05");
+        assert_eq!(format_countdown(3725), "1:02:05");
     }
 }
