@@ -3,7 +3,7 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.14.0-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.15.0-ff78aa">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-beta%20(testing)-ffd26e">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey">
@@ -13,7 +13,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. Features new in 0.5.0 to 0.14.0 are **still being tested**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) .
+> **Status:** beta. Features new in 0.5.0 to 0.15.0 are **still being tested**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) .
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -44,10 +44,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v0.14.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v0.14.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v0.15.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v0.15.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v0.14.0-source.zip` | The source code of this release. |
+| `ViceLink-v0.15.0-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -69,7 +69,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v0.14.0-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v0.15.0-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---
@@ -105,7 +105,7 @@ Pick your own character from about 1,400 people in the game and keep your look. 
 - **1v1 duels:** aim at a player, press `G`, and challenge them. A 3-2-1 countdown, a private arena, a live score, and a big VICTORY at the end. The host picks the kills, the time and the arena size.
 
 ### 💰 Your money and weapons, saved
-Every server keeps your **cash, bank and weapons with their attachments**. They come back each time you join. Pay friends with `/pay`, and server admins can give or take money and weapons. Drop a weapon and the others see it on the ground: the first to press `E` gets it.
+Every server keeps your **cash, bank and weapons with their attachments**. They come back each time you join, and you keep them when you die. Pay friends with `/pay`, and server admins can give or take money and weapons. Drop a weapon and the others see its name above it on the ground: the first to press `E` next to it gets it, and it can never be duplicated.
 
 ### 🎙️ Talk
 Chat, private messages, and **voice chat in stereo**: you hear your friends from where they stand.
@@ -114,7 +114,9 @@ Chat, private messages, and **voice chat in stereo**: you hear your friends from
 - Find games in the in-game **Server Browser**, or host your own and share a link. Your IP stays private.
 - Add friends with a code like `Name#1234`, and jump to them with `/tp`, car and passengers included.
 - See the same people on the street as your friends (on by default since 0.13.0).
-- A calm status panel at the top of the screen (ping, players, host, session clock), and each server's version in the list: green when it matches yours.
+- Smooth movement: other players are shown about 100–150 ms behind, and the server sends far players less often so busy servers stay smooth.
+- A clean, modern look: rounded glass menus, a status panel at the top (ping, players, host, session clock), and server cards with version, region, ping and signal.
+- Server updates are announced: a banner with the reason counts down for everyone, and you rejoin by yourself after the restart.
 - Real game icons for weapons, the menu and the kill feed, built by the mod from your own game files the first time it starts.
 
 ### ✅ Sign in with Fluxer (optional)
@@ -146,6 +148,10 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Empty World: random street cars stopped at the source, police and ambulances kept; Light World clears street walkers only | 🧪 New in 0.14.0, in testing (a few street cars still appear; the log now shows where from) |
 | Money, saved weapons and attachments, admin give/take, shared dropped weapons | 🧪 New in 0.14.0, not yet played |
 | Game icons built from your own game files | 🧪 New in 0.14.0, in testing |
+| Weapons: only real drops, name above the weapon, no duplicates, weapons kept after death | 🧪 Rebuilt in 0.15.0, not yet played |
+| Smoother players and cars (lower delay, newest-only sending, distance tiers, driver swaps) | 🧪 New in 0.15.0, not yet played |
+| Always-on server: update countdown banner, automatic rejoin, logs, console, Linux deploy | 🧪 New in 0.15.0, not yet run on a live server |
+| New look for every menu and overlay | 🧪 New in 0.15.0, not yet seen in game |
 
 **Known limits**
 - Only the game version that LarpCity and VODKA run (the game addresses are version-specific).
@@ -154,23 +160,24 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 - The invite chime is made by the mod (no game UI sound could be confirmed for this build).
 - Icons are built from your own game files (`mods\ViceLink\icons.rgba`) the first time the mod starts. If the mod can't find the game files, weapons show as text.
 - Money lives on the server, not in the story wallet: the game's own cash is not changed. Other items (not weapons) are not saved yet.
-- A dropped weapon is a real object only for the one who dropped it; the others see its name on the ground.
+- A dropped weapon is a real object only for the one who dropped it; the others see its name on the ground. The weapon's own ammo is not carried over (the game keeps ammo per type, not per weapon).
+- After a server update that changes the Vice Link version, players must update the mod before they can rejoin.
 
 ---
 
 ## Roadmap
 
-**Where we are:** `0.14.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list. Every `0.x` release is a test build that fixes what the last test session showed.
+**Where we are:** `0.15.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list. Every `0.x` release is a test build that fixes what the last test session showed.
 
 **Version 1.0** comes when every step below works in real sessions, not only in tests.
 
 | Step | What it brings | State |
 |---|---|---|
-| **0. A calm, stable world** | Nothing vanishes in front of you, trains run normally, no slow motion, no story calls or companions in the way | 🧪 In `0.14.0`, in testing |
-| **1. Your account** | Sign in once (Fluxer) and keep your character, look and stats on every server and every PC | 🧪 In `0.14.0`, in testing |
-| **2. One shared world** | The server splits the map into areas. Everyone near you sees the same people, loaded bit by bit with safe limits, so nothing freezes or crashes | 📐 Designed |
+| **0. A calm, stable world** | Nothing vanishes in front of you, trains run normally, no slow motion, no story calls or companions in the way | 🧪 In `0.15.0`, in testing |
+| **1. Your account** | Sign in once (Fluxer) and keep your character, look and stats on every server and every PC | 🧪 In `0.15.0`, in testing |
+| **2. One shared world** | The server splits the map into areas. Everyone near you sees the same people, loaded bit by bit with safe limits, so nothing freezes or crashes | 🧪 Distance tiers for players and cars in `0.15.0`; shared people by area 📐 designed |
 | **3. Shared traffic and police** | The same cars, drivers and police for everyone, with their real looks | 📐 Designed |
-| **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 🧪 Money and weapons in `0.14.0`, in testing; cars and items 📐 designed |
+| **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 🧪 Money and weapons in `0.15.0`, in testing; cars and items 📐 designed |
 | **5. Homes** | Buy a house or an apartment, see it on the map, store what you own, and come back to it every session | 📐 Designed |
 | **6. Shared trains** | The same trains for everyone, on time and in the same place | 📐 Designed |
 
@@ -181,7 +188,8 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 ## Hosting
 
 - **In game:** **Host** in the menu. With Cloudflare Tunnel on (the default) you get a link to send to friends.
-- **Dedicated server:** run `server\vicelink-server.exe`. The first start writes `server.ini` next to it (PvP, teleport mode, spawn points, duels, admin password, voice range). Docker: [mp-server/deploy/README.md](mp-server/deploy/README.md).
+- **Dedicated server:** run `server\vicelink-server.exe`. The first start writes `server.ini` next to it (PvP, teleport mode, spawn points, duels, admin password, voice range, log days). Type `help` in its window for the console commands.
+- **Always-on server (Linux):** Docker or systemd, with a deploy script that announces the update in game, backs up, switches and rolls back on failure. Full guide: [docs/HOSTING.md](docs/HOSTING.md) · [العربية](docs/HOSTING.ar.md).
 - **Your own server list:** `vicelink-master` (`master/`) or the Cloudflare Worker in [`cloud/`](cloud/README.md).
 
 ---
@@ -201,7 +209,7 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 The log holds no passwords, friend key or IP address. Never send `mp.ini`, `account.dat`, `server.ini` or `economy.txt`.
 
-Tags in the log: `[sky]`, `[empty_world]`, `[economy]`, `[weapons]`, `[duel]`, `[combat]`, `[character]`, `[teleport]`, `[voice]`, `[world]`.
+Tags in the log: `[sky]`, `[empty_world]`, `[economy]`, `[weapons]`, `[smooth]`, `[server]`, `[duel]`, `[combat]`, `[character]`, `[teleport]`, `[voice]`, `[world]`.
 
 ---
 
