@@ -559,7 +559,15 @@ fn run_ui_input_loop(
     // (e.g. VODKA routes it through Streamline). Then nothing draws and the window is never
     // subclassed, so the MP menu looks dead. Take over Present hosting ourselves.
     let mut silent_proxy_since: Option<Instant> = None;
-    let mut silent_proxy_checked = !matches!(host_mode, Some(PresentHostMode::DeferredToDxgiProxy));
+    // Also when we patched the host's dxgi imports ourselves: a frame generator that makes its
+    // own swapchain (through its own dxgi import) never passes through them, so no frame reaches
+    // the menu and it looks dead while everything else runs.
+    let mut silent_proxy_checked = !matches!(
+        host_mode,
+        Some(PresentHostMode::DeferredToDxgiProxy | PresentHostMode::StandaloneIatInstalled { .. })
+    );
+    let mut first_frame_logged = false;
+    let mut menu_was_open = false;
     let mut chat_key_was_down = false;
     let mut overlays_were_animating = false;
     let mut key_capture = input::KeyCapture::default();
@@ -568,6 +576,20 @@ fn run_ui_input_loop(
         let now = Instant::now();
         let now_ms = monotonic_ms();
 
+        if !first_frame_logged && PRESENT_FRAMES_SEEN.load(Ordering::Relaxed) > 0 {
+            first_frame_logged = true;
+            logger.important("[ui] the game's frames reach the menu: it can draw");
+        }
+        let menu_open = ctrl.ui.menu.is_open();
+        if menu_open != menu_was_open {
+            menu_was_open = menu_open;
+            logger.info(format!(
+                "[ui] menu {} (frames drawn so far: {})",
+                if menu_open { "opened" } else { "closed" },
+                PRESENT_FRAMES_SEEN.load(Ordering::Relaxed)
+            ));
+        }
+
         if !silent_proxy_checked {
             if PRESENT_FRAMES_SEEN.load(Ordering::Relaxed) > 0 {
                 silent_proxy_checked = true;
@@ -575,16 +597,23 @@ fn run_ui_input_loop(
                 let since = *silent_proxy_since.get_or_insert(now);
                 if now.duration_since(since) >= SILENT_PROXY_TAKEOVER_AFTER {
                     silent_proxy_checked = true;
+                    let captured = vicelink_hookhub::present_host::swapchain_captured();
+                    logger.warn(format!(
+                        "[ui] no game frame reached the menu in {}s of gameplay (mode {host_mode:?}, swapchain caught: {captured}): hooking the system dxgi Present directly",
+                        SILENT_PROXY_TAKEOVER_AFTER.as_secs()
+                    ));
                     match vicelink_hookhub::present_host::take_over_from_silent_dxgi_proxy() {
-                        Ok(_) => {
-                            logger.important(format!(
-                                "Menu dxgi.dll is loaded but drew no frames in {}s of gameplay (another launcher owns the swapchain?): MP now hosts Present itself",
-                                SILENT_PROXY_TAKEOVER_AFTER.as_secs()
-                            ));
+                        Ok(false) => logger.warn(
+                            "[ui] the swapchain was caught but sends no frames: the menu cannot draw yet (send this log)",
+                        ),
+                        Ok(true) => {
+                            logger.important(
+                                "[ui] now hooked on the system dxgi Present: the menu should draw from the next frame".to_string()
+                            );
                             host_mode = Some(PresentHostMode::StandaloneLateFallbackInstalled);
                         }
                         Err(e) => logger.error(format!(
-                            "Menu dxgi.dll drew no frames and the Present takeover failed: {e}; the MP menu cannot draw. Remove bin\\dxgi.dll from this game folder."
+                            "[ui] hooking the system dxgi Present failed: {e}; the menu cannot draw. If there is a bin\\dxgi.dll in the game folder, remove it."
                         )),
                     }
                 }

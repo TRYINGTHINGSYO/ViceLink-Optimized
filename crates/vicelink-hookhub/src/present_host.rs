@@ -1242,6 +1242,11 @@ pub(crate) fn install_late_dummy_swapchain_fallback() -> Result<bool, HubError> 
 ///
 /// Call only after confirming the proxy dispatched no frames for a while; if both ever present,
 /// subscribers' `on_frame` would run twice per frame. Never call inside `DllMain`.
+/// `true` once a real `CreateSwapChain*` call was caught (IAT, proxy or late fallback).
+pub fn swapchain_captured() -> bool {
+    SWAPCHAIN_CAPTURED.load(Ordering::Acquire)
+}
+
 pub fn take_over_from_silent_dxgi_proxy() -> Result<bool, HubError> {
     let _ = pin_current_module(take_over_from_silent_dxgi_proxy as *const () as *const c_void);
     install_late_dummy_swapchain_fallback_with(true)
