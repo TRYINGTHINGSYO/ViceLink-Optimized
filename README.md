@@ -13,7 +13,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. Features new in 0.5.0 to 0.14.0 are **still being tested**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) ([العربية](TESTING.ar.md)).
+> **Status:** beta. Features new in 0.5.0 to 0.14.0 are **still being tested**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) .
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
