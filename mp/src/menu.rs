@@ -257,6 +257,10 @@ pub struct MpMenuController {
     connected_since: Option<std::time::Instant>,
     /// Clock second last drawn, so the HUD redraws once a second.
     clock_shown: Option<u32>,
+    /// Server-update countdown banner (0.15.0), on the [`crate::input::monotonic_ms`] clock.
+    server_notice: Option<vicelink_mp_ui::ServerNotice>,
+    /// Last automatic rejoin attempt after an update restart (`monotonic_ms`).
+    rejoin_tried_ms: Option<u64>,
 }
 
 impl MpMenuController {
@@ -291,6 +295,8 @@ impl MpMenuController {
             scoreboard_held: false,
             connected_since: None,
             clock_shown: None,
+            server_notice: None,
+            rejoin_tried_ms: None,
         };
         ctrl.sync_character_pages();
         ctrl.sync_account_page();
@@ -298,7 +304,7 @@ impl MpMenuController {
         ctrl
     }
 
-    /// Returns the formatted version badge (`"Vice Link 0.14.0"`).
+    /// Returns the formatted version badge (`"Vice Link 0.16.0"`).
     pub fn version_badge() -> String {
         format!("Vice Link {MP_VERSION}{MP_PRERELEASE}")
     }
@@ -775,9 +781,73 @@ impl MpMenuController {
         self.connected_since.map(|t| t.elapsed().as_secs().min(u64::from(u32::MAX)) as u32)
     }
 
-    /// Redraws the HUD when the status pill's clock moves to the next second.
+    /// Redraws the HUD when the status pill's clock moves to the next second, or when the
+    /// server-update banner changes (bar, seconds, phase).
     pub fn hud_clock_tick(&mut self) {
+        if let Some((secs, reason)) = crate::toasts::take_update_notice() {
+            if secs == 0 {
+                self.clear_server_notice();
+            } else {
+                self.show_server_notice("Server update", &reason, secs);
+            }
+        }
+        // Back on the server after the restart: the banner's job is done.
+        let now = crate::input::monotonic_ms();
+        if self.session.is_connected()
+            && self.server_notice.as_ref().is_some_and(|n| n.phase(now) != Some(vicelink_mp_ui::NoticePhase::Countdown))
+        {
+            self.rejoin_tried_ms = None;
+            self.clear_server_notice();
+        }
         if self.session.is_connected() && self.session_secs() != self.clock_shown {
+            self.refresh_hud();
+        } else if let Some(n) = &self.server_notice {
+            let view = n.view(crate::input::monotonic_ms());
+            if view.is_none() {
+                self.server_notice = None;
+            }
+            if view != self.ui.hud.notice {
+                self.refresh_hud();
+            }
+        }
+    }
+
+    /// Shows the server-update banner: `title`, `reason`, and a countdown of `secs` seconds,
+    /// then "Restarting…", "Reconnecting…", and it goes away by itself. The server event that
+    /// calls this is wired separately.
+    pub fn show_server_notice(&mut self, title: &str, reason: &str, secs: u32) {
+        let now = crate::input::monotonic_ms();
+        let ends = now + u64::from(secs) * 1000;
+        // Each server mark re-syncs the count; within 1.5 s keep the running banner (its bar).
+        if let Some(n) = &self.server_notice
+            && n.phase(now) == Some(vicelink_mp_ui::NoticePhase::Countdown)
+            && n.reason == reason
+            && n.ends_at_ms.abs_diff(ends) < 1500
+        {
+            return;
+        }
+        self.server_notice = Some(vicelink_mp_ui::ServerNotice::starting(title, reason, now, secs));
+        self.refresh_hud();
+    }
+
+    /// After an update restart, while the banner says "Restarting…"/"Reconnecting…": the server
+    /// to rejoin every 5 s (a joined player only; a host's own server is not restarting).
+    pub fn take_rejoin(&mut self, hosting: bool) -> Option<String> {
+        let now = crate::input::monotonic_ms();
+        let waiting = self.server_notice.as_ref().and_then(|n| n.phase(now)).is_some_and(|p| p != vicelink_mp_ui::NoticePhase::Countdown);
+        if hosting || !waiting || self.session.is_connected() || self.session.is_connecting() || self.config.last_server.is_empty() {
+            return None;
+        }
+        if self.rejoin_tried_ms.is_some_and(|t| now.saturating_sub(t) < 5000) {
+            return None;
+        }
+        self.rejoin_tried_ms = Some(now);
+        Some(self.config.last_server.clone())
+    }
+
+    /// Removes the server-update banner (update cancelled, or back online).
+    pub fn clear_server_notice(&mut self) {
+        if self.server_notice.take().is_some() {
             self.refresh_hud();
         }
     }
@@ -826,6 +896,12 @@ impl MpMenuController {
 
     pub fn refresh_hud(&mut self) {
         let status = self.status_pill();
+        let notice_ms = crate::input::monotonic_ms();
+        if self.server_notice.as_ref().is_some_and(|n| n.view(notice_ms).is_none()) {
+            self.server_notice = None;
+        }
+        let notice = self.server_notice.clone();
+        let notice = notice.as_ref();
         if self.session.is_connected() {
             let host_display = if self.session.host_name.is_empty() {
                 self.config.player_name.as_str()
@@ -860,13 +936,17 @@ impl MpMenuController {
                 .with_overlays(crate::toasts::visible(now), crate::toasts::card(now), board)
                 .with_people(self.voice_rows(now), crate::toasts::player_banner(now))
                 .with_duel(duel, prompt);
+            let hud = hud.with_server_notice(notice, notice_ms);
             self.ui.set_hud(match status {
                 Some(s) => hud.with_status(s),
                 None => hud,
             });
         } else if let Some(s) = status {
             let top = self.hud_notice.clone().unwrap_or_default();
-            self.ui.set_hud(Hud::new(top, Self::version_badge()).with_status(s));
+            self.ui.set_hud(Hud::new(top, Self::version_badge()).with_status(s).with_server_notice(notice, notice_ms));
+        } else if notice.is_some() {
+            // Dropped by the restart: the banner keeps saying "Reconnecting…".
+            self.ui.set_hud(Hud::new("", Self::version_badge()).with_server_notice(notice, notice_ms));
         } else if self.preview_hud {
             let hud = Hud::new(
                 Self::format_preview_top_left(&self.config.player_name),
@@ -2798,11 +2878,11 @@ mod tests {
         assert!(!ctrl.ui.is_visible());
         assert!(ctrl.ui.hud.is_empty());
 
-        // Open menu -> bottom-right shows "Vice Link 0.14.0", top-left stays empty.
+        // Open menu -> bottom-right shows "Vice Link 0.16.0", top-left stays empty.
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.is_open());
         assert_eq!(ctrl.ui.hud.top_left, "");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.14.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.16.0");
 
         // Navigate to Settings -> Preview HUD -> turn On.
         ctrl.handle_event(InputEvent::Right); // Host
@@ -2817,7 +2897,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.14.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.16.0");
 
         // Close menu -> Preview HUD stays visible with both corners.
         let fx = ctrl.handle_event(InputEvent::ToggleOpen);
@@ -2825,17 +2905,17 @@ mod tests {
         assert!(!ctrl.ui.menu.is_open());
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.14.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.16.0");
 
         // Verify layout renders the em-dash and middle dot without falling back to '?'; with the
-        // menu closed the only rectangles are the status pill and its accent line (0.13.0).
+        // menu closed the only shapes are the status pill's shadow, fill and outline (0.15.0).
         let atlas = FontAtlas::builtin();
         assert!(atlas
             .glyph_in_tier(vicelink_mp_ui::FontTier::Small, '—')
             .is_some());
         let layout = build_layout(&ctrl.ui, &atlas, 1920, 1080);
         assert!(!layout.quads.is_empty());
-        assert_eq!(layout.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 2);
+        assert_eq!(layout.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 3);
     }
 
     #[test]
@@ -2863,6 +2943,24 @@ mod tests {
         ctrl.apply_action(UiAction::ChoiceChanged { id: "duel_weapons".into(), index: 1, value: String::new() }, &mut fx);
         assert!(!ctrl.config.duel_own_weapons);
         assert!(matches!(fx.session_action, Some(MenuSessionAction::SendChat(ref t)) if t == "/duelrules 5 0 60 set"));
+    }
+
+    #[test]
+    fn update_notice_shows_cancels_and_rejoins_only_after_the_restart() {
+        let mut ctrl = test_controller();
+        ctrl.config.last_server = "203.0.113.5:27460".into();
+        crate::toasts::set_update_notice(60, "New version".into());
+        ctrl.hud_clock_tick();
+        assert_eq!(ctrl.server_notice.as_ref().map(|n| n.reason.as_str()), Some("New version"));
+        assert_eq!(ctrl.take_rejoin(false), None, "no rejoin while counting down");
+        crate::toasts::set_update_notice(0, String::new());
+        ctrl.hud_clock_tick();
+        assert!(ctrl.server_notice.is_none(), "cancel clears the banner");
+        // The count is over: rejoin the last server, at most every 5 s, never as the host.
+        ctrl.server_notice = Some(vicelink_mp_ui::ServerNotice { title: "Server update".into(), reason: "x".into(), starts_at_ms: 0, ends_at_ms: 0 });
+        assert_eq!(ctrl.take_rejoin(true), None);
+        assert_eq!(ctrl.take_rejoin(false).as_deref(), Some("203.0.113.5:27460"));
+        assert_eq!(ctrl.take_rejoin(false), None);
     }
 
     #[test]
@@ -2910,7 +3008,7 @@ mod tests {
         // Live HUD is always shown while connected, even when menu is closed.
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "46 ms · 3/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.14.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.16.0");
 
         // With presence notice active.
         ctrl.sync_session(&connected_snap, &host_snap, Some("Alex joined"));
@@ -3089,7 +3187,7 @@ mod tests {
                 .find(|i| i.id == id)
                 .and_then(MenuItem::right_text)
         };
-        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.14.0"));
+        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.16.0"));
         // Technical rows (load path, hook owner, position) are not shown to players any more.
         for gone in ["about_load_path", "about_menu_detected", "about_hub_owner", "about_player_pos"] {
             assert!(val(gone).is_none(), "{gone} still on the About page");
@@ -3753,7 +3851,9 @@ mod tests {
         let shifted_rect = build_layout(&ctrl.ui, &atlas, 1920, 1080)
             .menu_panel
             .expect("offset panel");
-        assert!(shifted_rect.y > center_rect.y);
+        // 0.15.0 rows are roomier, so the tall Settings page at -25 % already sits at the top
+        // safe margin (12 px); then the move can only push it down or keep it there.
+        assert!(shifted_rect.y > center_rect.y || (center_rect.y == 12.0 && shifted_rect.y >= center_rect.y));
     }
 
     #[test]

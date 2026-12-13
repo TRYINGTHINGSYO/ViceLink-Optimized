@@ -38,6 +38,10 @@ pub const POSE_CROSSFADE_MS: f32 = 150.0;
 // 0.10.0: was 250 ms, the same as a normal network stutter (0.9.0 logs: copies switched pose ->
 // task animation -> pose 74 times in 10 minutes). Short gaps now hold the last pose.
 pub const POSE_STALE_TIMEOUT_MS: f64 = 500.0;
+/// A pose stream silent this long restarts from scratch. The server sends no poses past 120 m,
+/// and after ~18 min of that at 30 Hz the sender's `u16` `pose_seq` looks older than the last one
+/// seen, which dropped every pose for the next ~18 min.
+const POSE_STREAM_RESTART: Duration = Duration::from_secs(5);
 /// Pelvis displacement threshold (m) that counts as motion for 30 Hz active send cadence.
 const PELVIS_CHANGE_THRESHOLD_M: f32 = 0.003;
 
@@ -444,6 +448,9 @@ impl PoseTrack {
         rx_at: Instant,
         ts_anchor: Option<(u32, f64)>,
     ) -> PosePushOutcome {
+        if self.last_rx_at.is_some_and(|t| rx_at.saturating_duration_since(t) >= POSE_STREAM_RESTART) {
+            self.clear();
+        }
         if let Some(prev_seq) = self.last_pose_seq
             && !seq_newer(msg.pose_seq, prev_seq)
         {
@@ -925,6 +932,24 @@ mod tests {
         assert!((held.root.pelvis_delta_m[2] - 0.40).abs() < 1e-4);
         assert!(quat_angle_deg(held.bones[0].1, q1) < 0.05);
         assert!(quat_angle_deg(held.bones[1].1, q_arm_1) < 0.05);
+    }
+
+    #[test]
+    fn pose_stream_restarts_after_a_long_silence_even_if_its_seq_looks_older() {
+        let mut track = PoseTrack::new();
+        let t0 = Instant::now();
+        let q = quat_from_axis_angle([0.0, 1.0, 0.0], 0.4);
+        let kf = |seq: u16, ts: u32| make_pose_msg(seq, ts, true, 0.0, vec![BoneRotation::new(1, q)]);
+        assert_eq!(track.push(1_000, &kf(40_000, 1_000), t0, None), PosePushOutcome::Added);
+        assert_eq!(
+            track.push(1_100, &kf(39_000, 1_100), t0 + Duration::from_secs(1), None),
+            PosePushOutcome::DroppedOld,
+            "a short gap keeps the order check"
+        );
+        // 20 minutes beyond the 120 m pose range: the sender's seq wrapped past half the range.
+        let later = t0 + Duration::from_secs(1_200);
+        assert_eq!(track.push(1_201_000, &kf(39_000, 1_201_000), later, None), PosePushOutcome::Added);
+        assert_eq!(track.push(1_201_033, &kf(39_001, 1_201_033), later, None), PosePushOutcome::Added);
     }
 
     #[test]

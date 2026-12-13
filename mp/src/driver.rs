@@ -403,7 +403,10 @@ impl SessionDriver {
                             welcome.negotiated_caps & vicelink_mp_proto::caps::SERVER_EXTRAS != 0,
                         );
                         crate::sync::character::set_spawn_points(Vec::new());
-                        crate::economy::on_connected(welcome.player_id);
+                        crate::economy::on_connected(
+                            welcome.player_id,
+                            welcome.negotiated_caps & vicelink_mp_proto::caps::ECONOMY_KEYS != 0,
+                        );
                         crate::duel::on_connected(
                             welcome.player_id,
                             welcome.negotiated_caps & vicelink_mp_proto::caps::DUEL != 0,
@@ -531,6 +534,16 @@ impl SessionDriver {
                             crate::chat::push_line(&format!("{} (nearby)", name(from)), &text, now);
                         }
                         Sev::Info { text } => crate::chat::push_line("Server", &text, now),
+                        Sev::UpdateNotice { secs, reason } => {
+                            if let Some(l) = self.logger.as_ref() {
+                                if secs == 0 {
+                                    l.important("[server] update countdown cancelled");
+                                } else {
+                                    l.important(format!("[server] update in {secs} s: {reason}"));
+                                }
+                            }
+                            crate::toasts::set_update_notice(secs, reason);
+                        }
                         Sev::SpawnPoints(points) => {
                             if let Some(l) = self.logger.as_ref() {
                                 l.info(format!("[character] server spawn points: {}", points.len()));

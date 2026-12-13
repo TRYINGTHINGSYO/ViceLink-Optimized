@@ -9,12 +9,18 @@
 //!   player's own loadout reports then keep the file current; for [`RESTORE_GRACE`] after a join
 //!   a report never removes a saved weapon (the restore is still arriving).
 //! - Players: `/money`, `/pay`, `/deposit`, `/withdraw`. Admins: `/give`, `/take`, `/inv`.
-//! - A dropped weapon (`/drop`, sent by the mod) lies on the server until someone near it sends
-//!   `/pickup`: the first one gets it, everyone else sees it gone. Owners picking their own back
-//!   keep it; if someone was faster the owner's copy is taken off ([`SessionEvent::TakeWeapon`]).
+//! - A dropped weapon (`/drop`, sent by the mod when a real weapon object fell near its player)
+//!   lies on the server until someone near it sends `/pickup`: the first one gets it, everyone
+//!   else sees it gone. Only a weapon the player carried (last report, the few seconds before,
+//!   or the saved account) can be dropped. Owners picking their own back keep it; an owner whose
+//!   `/pickup` comes after someone else took it gets [`SessionEvent::TakeWeapon`] for it.
+//! - Weapons with more than [`MAX_LINE_KEYS`] attachments: the rest travel in `/dropkeys` lines
+//!   before `/drop`, and in `$VLMP:EK` lines before `GiveWeapon` / `DropSpawn` to mods with
+//!   `caps::ECONOMY_KEYS`.
 //!
 //! [`SessionEvent::GiveWeapon`]: crate::SessionEvent::GiveWeapon
 //! [`SessionEvent::TakeWeapon`]: crate::SessionEvent::TakeWeapon
+//! [`MAX_LINE_KEYS`]: crate::MAX_LINE_KEYS
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -25,7 +31,10 @@ use vicelink_mp_proto::math::vec3_dist;
 
 use super::weapon_names;
 use super::{Datagram, Server};
-use crate::session_events::{encode_balance, encode_drop_gone, encode_drop_spawn, encode_give_weapon, encode_take_weapon};
+use crate::session_events::{
+    MORE_KEYS_PER_LINE, encode_balance, encode_drop_gone, encode_drop_spawn, encode_give_weapon, encode_more_keys, encode_take_weapon,
+    parse_hex_list,
+};
 
 /// After a join, loadout reports only add to the saved weapons for this long.
 pub const RESTORE_GRACE: Duration = Duration::from_secs(20);
@@ -37,6 +46,11 @@ pub const PICKUP_REACH_M: f32 = 5.0;
 pub const DROP_REACH_M: f32 = 10.0;
 pub const MAX_DROPS_PER_PLAYER: usize = 20;
 pub const MAX_DROPS: usize = 200;
+/// A weapon that left the player's reported loadout this recently may still be dropped (the mod
+/// sends `/drop` once it sees the weapon on the ground, which can be after the report).
+pub const DROP_LATE: Duration = Duration::from_secs(15);
+/// Picked-up drops are remembered this long, for an owner's late `/pickup`.
+pub const TAKEN_MEMORY: Duration = Duration::from_secs(120);
 /// Most money one account may hold in `cash` or `bank`.
 pub const MAX_MONEY: i64 = 1_000_000_000_000;
 
@@ -54,6 +68,8 @@ pub struct Account {
 pub struct Ledger {
     accounts: BTreeMap<String, Account>,
     file: Option<PathBuf>,
+    /// Why the last save failed (taken and logged by the server).
+    save_error: Option<String>,
 }
 
 impl Ledger {
@@ -85,17 +101,26 @@ impl Ledger {
         }
     }
 
-    fn save(&self) {
+    /// Why the last save failed, once.
+    pub fn take_save_error(&mut self) -> Option<String> {
+        self.save_error.take()
+    }
+
+    pub fn save(&mut self) {
         let Some(f) = &self.file else { return };
         let mut text = String::from("; Vice Link money and weapons per player: key, cash, bank, weapon=attachments;...\n");
         for (k, a) in &self.accounts {
             text.push_str(&format_line(k, a));
             text.push('\n');
         }
-        // Write then rename, so a crash mid-write never loses the file.
+        // Write, flush to disk, then rename, so a crash or power cut mid-write never loses the file.
         let tmp = f.with_extension("txt.tmp");
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, f);
+        let written = std::fs::File::create(&tmp).and_then(|mut file| {
+            std::io::Write::write_all(&mut file, text.as_bytes())?;
+            file.sync_all()
+        });
+        if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, f)) {
+            self.save_error = Some(format!("could not save {}: {e}", f.display()));
         }
     }
 }
@@ -139,6 +164,8 @@ pub struct Economy {
     pub ledger: Ledger,
     pub drops: BTreeMap<u32, Drop>,
     next_drop: u32,
+    /// Drops someone picked up, kept [`TAKEN_MEMORY`]: id -> (drop, taker, when).
+    taken: BTreeMap<u32, (Drop, u16, Instant)>,
 }
 
 impl Economy {
@@ -157,6 +184,12 @@ pub struct PlayerEcon {
     pub joined_at: Option<Instant>,
     /// Attachments the player last reported per weapon.
     pub mods: HashMap<u32, Vec<u32>>,
+    /// The player's last reported carried weapons.
+    pub loadout: Vec<u32>,
+    /// Weapons that left the reported loadout, and when (kept [`DROP_LATE`]).
+    pub left: Vec<(u32, Instant)>,
+    /// Keys from `/dropkeys` waiting for the `/drop` that follows.
+    pub more_keys: Vec<u32>,
 }
 
 fn parse_amount(s: &str) -> Option<i64> {
@@ -190,10 +223,18 @@ impl Server {
         }
     }
 
+    /// Changes a saved account; a failed save is logged.
+    fn ledger_update(&mut self, key: &str, f: impl FnOnce(&mut Account)) {
+        self.economy.ledger.update(key, f);
+        if let Some(e) = self.economy.ledger.take_save_error() {
+            self.cfg.logger.warn(format!("[economy] {e}"));
+        }
+    }
+
     fn update_account(&mut self, id: u16, f: impl FnOnce(&mut Account)) {
         let Some(i) = self.clients.iter().position(|c| c.id == id) else { return };
         match self.clients[i].econ.key.clone() {
-            Some(k) => self.economy.ledger.update(&k, f),
+            Some(k) => self.ledger_update(&k, f),
             None => {
                 let a = &mut self.clients[i].econ.visit;
                 f(a);
@@ -234,7 +275,7 @@ impl Server {
             self.clients[i].econ.joined_at = Some(now);
             let drops: Vec<(u32, Drop)> = self.economy.drops.iter().map(|(k, d)| (*k, d.clone())).collect();
             for (did, d) in drops {
-                out.extend(self.send_event(id, 0, encode_drop_spawn(did, d.owner, d.weapon, d.pos, &d.keys), now));
+                out.extend(self.send_keyed(id, &d.keys, encode_drop_spawn(did, d.owner, d.weapon, d.pos, &d.keys), now));
             }
         }
         if let Some(key) = key
@@ -244,7 +285,7 @@ impl Server {
             let visit = std::mem::take(&mut self.clients[i].econ.visit);
             self.clients[i].econ.key = Some(key.clone());
             self.clients[i].econ.joined_at = Some(now);
-            self.economy.ledger.update(&key, |a| {
+            self.ledger_update(&key, |a| {
                 a.cash = a.cash.saturating_add(visit.cash);
                 a.bank = a.bank.saturating_add(visit.bank);
             });
@@ -257,7 +298,7 @@ impl Server {
                 saved.weapons.len()
             ));
             for (w, keys) in &saved.weapons {
-                out.extend(self.send_event(id, 0, encode_give_weapon(*w, keys), now));
+                out.extend(self.send_keyed(id, keys, encode_give_weapon(*w, keys), now));
             }
         }
         out.extend(self.send_balance(id, now));
@@ -266,8 +307,12 @@ impl Server {
 
     /// The player's carried weapons changed (their own `Loadout` report).
     pub(super) fn econ_on_loadout(&mut self, id: u16, weapons: &[u32], now: Instant) {
-        let Some(c) = self.clients.iter().find(|c| c.id == id) else { return };
-        let (mods, in_grace) = (c.econ.mods.clone(), c.econ.joined_at.is_none_or(|t| now.saturating_duration_since(t) < RESTORE_GRACE));
+        let Some(c) = self.clients.iter_mut().find(|c| c.id == id) else { return };
+        let e = &mut c.econ;
+        e.left.retain(|(w, t)| now.saturating_duration_since(*t) < DROP_LATE && !weapons.contains(w));
+        e.left.extend(e.loadout.iter().filter(|w| !weapons.contains(w)).map(|w| (*w, now)));
+        e.loadout = weapons.to_vec();
+        let (mods, in_grace) = (e.mods.clone(), e.joined_at.is_none_or(|t| now.saturating_duration_since(t) < RESTORE_GRACE));
         self.update_account(id, |a| {
             let mut next: Vec<(u32, Vec<u32>)> = weapons
                 .iter()
@@ -304,11 +349,29 @@ impl Server {
     }
 
     fn econ_broadcast(&mut self, ev: vicelink_mp_proto::EventPayload, now: Instant) -> Vec<Datagram> {
+        self.econ_broadcast_keyed(&[], ev, now)
+    }
+
+    /// `ev` (a line made with `keys`) to every economy player, after the `$VLMP:EK` lines with
+    /// the keys that did not fit, to those that read them.
+    fn econ_broadcast_keyed(&mut self, keys: &[u32], ev: vicelink_mp_proto::EventPayload, now: Instant) -> Vec<Datagram> {
         let ids: Vec<u16> = self.clients.iter().filter(|c| c.caps & caps::ECONOMY != 0).map(|c| c.id).collect();
         let mut out = Vec::new();
         for id in ids {
-            out.extend(self.send_event(id, 0, ev.clone(), now));
+            out.extend(self.send_keyed(id, keys, ev.clone(), now));
         }
+        out
+    }
+
+    /// `ev` (a `GiveWeapon` / `DropSpawn` line made with `keys`) to `id`, after the `$VLMP:EK`
+    /// lines with the keys past the first 15 when its mod reads them (`caps::ECONOMY_KEYS`).
+    fn send_keyed(&mut self, id: u16, keys: &[u32], ev: vicelink_mp_proto::EventPayload, now: Instant) -> Vec<Datagram> {
+        let long = self.clients.iter().any(|c| c.id == id && c.caps & caps::ECONOMY_KEYS != 0);
+        let mut out = Vec::new();
+        for more in if long { encode_more_keys(keys) } else { Vec::new() } {
+            out.extend(self.send_event(id, 0, more, now));
+        }
+        out.extend(self.send_event(id, 0, ev, now));
         out
     }
 
@@ -374,6 +437,16 @@ impl Server {
                 self.tell(sender, &line, now)
             }
             "/give" | "/take" | "/inv" => self.tell(sender, "Admins only (/login <password>)", now),
+            "/dropkeys" => {
+                // Keys for the `/drop` that follows (a weapon with more than 15 attachments).
+                if let Some(c) = self.clients.iter_mut().find(|c| c.id == sender)
+                    && let Some(keys) = words.first().and_then(|w| parse_hex_list(w, MORE_KEYS_PER_LINE))
+                {
+                    c.econ.more_keys.extend(keys);
+                    c.econ.more_keys.truncate(vicelink_mp_proto::MAX_WEAPON_MODS + 1);
+                }
+                Vec::new()
+            }
             "/drop" => self.on_drop(sender, &words, now),
             "/pickup" => self.on_pickup(sender, words.first().and_then(|w| w.parse().ok()), now),
             _ => return None,
@@ -454,19 +527,39 @@ impl Server {
             let keys = words.get(2).map_or(Some(Vec::new()), |k| k.split(',').filter(|s| !s.is_empty()).map(|h| u32::from_str_radix(h, 16).ok()).collect::<Option<Vec<_>>>())?;
             (pos.iter().all(|v| v.is_finite()) && keys.len() <= vicelink_mp_proto::MAX_WEAPON_MODS).then_some((w, pos, keys))
         })();
-        let Some((weapon, pos, keys)) = parsed else { return Vec::new() };
-        let near = self.clients.iter().find(|c| c.id == sender).and_then(|c| c.pos()).is_some_and(|p| vec3_dist(p, pos) <= DROP_REACH_M);
+        let more = self.clients.iter_mut().find(|c| c.id == sender).map(|c| std::mem::take(&mut c.econ.more_keys)).unwrap_or_default();
+        let Some((weapon, pos, mut keys)) = parsed else { return Vec::new() };
+        keys.extend(more);
+        if keys.len() > vicelink_mp_proto::MAX_WEAPON_MODS {
+            self.cfg.logger.warn(format!("[economy] drop from {} refused: {} attachments", self.name_of(sender), keys.len()));
+            return Vec::new();
+        }
+        let Some(c) = self.clients.iter().find(|c| c.id == sender) else { return Vec::new() };
+        let near = c.pos().is_some_and(|p| vec3_dist(p, pos) <= DROP_REACH_M);
+        // Only a weapon the player really had: in the last report, just left it, or saved.
+        let carried = c.econ.loadout.contains(&weapon)
+            || c.econ.left.iter().any(|(w, t)| *w == weapon && now.saturating_duration_since(*t) < DROP_LATE)
+            || self.account_of(sender).weapons.iter().any(|(w, _)| *w == weapon);
         let mine = self.economy.drops.values().filter(|d| d.owner == sender).count();
+        if !carried {
+            self.cfg.logger.warn(format!("[economy] drop of {} from {} refused: not one of their weapons", weapon_names::name(weapon), self.name_of(sender)));
+            return Vec::new();
+        }
         if !near || mine >= MAX_DROPS_PER_PLAYER || self.economy.drops.len() >= MAX_DROPS {
             self.cfg.logger.warn(format!("[economy] drop from {} refused (near={near}, theirs={mine}, all={})", self.name_of(sender), self.economy.drops.len()));
             return self.tell(sender, "That weapon could not be shared (too far or too many on the ground)", now);
+        }
+        if let Some(c) = self.clients.iter_mut().find(|c| c.id == sender) {
+            // One drop per weapon that left: a second `/drop` needs it carried again.
+            c.econ.left.retain(|(w, _)| *w != weapon);
+            c.econ.loadout.retain(|w| *w != weapon);
         }
         self.economy.next_drop = self.economy.next_drop.wrapping_add(1).max(1);
         let id = self.economy.next_drop;
         self.economy.drops.insert(id, Drop { owner: sender, weapon, keys: keys.clone(), pos, at: now });
         self.update_account(sender, |a| a.weapons.retain(|(w, _)| *w != weapon));
         self.cfg.logger.info(format!("[economy] {} dropped {} (drop {id})", self.name_of(sender), weapon_names::name(weapon)));
-        self.econ_broadcast(encode_drop_spawn(id, sender, weapon, pos, &keys), now)
+        self.econ_broadcast_keyed(&keys, encode_drop_spawn(id, sender, weapon, pos, &keys), now)
     }
 
     /// `/pickup <id>`: the first player near it gets the weapon.
@@ -474,17 +567,33 @@ impl Server {
         let Some(id) = id else { return Vec::new() };
         let Some(d) = self.economy.drops.get(&id).cloned() else {
             // Too late. An owner who picked their own back in the game must give it up again.
-            return Vec::new();
+            self.economy.taken.retain(|_, (_, _, t)| now.saturating_duration_since(*t) < TAKEN_MEMORY);
+            return match self.economy.taken.get(&id) {
+                Some((d, taker, _)) if d.owner == sender && *taker != sender => {
+                    let weapon = d.weapon;
+                    self.cfg.logger.info(format!(
+                        "[economy] {} picked their {} back after {} took it (drop {id}): taken off again",
+                        self.name_of(sender),
+                        weapon_names::name(weapon),
+                        self.name_of(*taker)
+                    ));
+                    self.update_account(sender, |a| a.weapons.retain(|(w, _)| *w != weapon));
+                    self.send_event(sender, 0, encode_take_weapon(weapon), now)
+                }
+                _ => Vec::new(),
+            };
         };
         let at = self.clients.iter().find(|c| c.id == sender).and_then(|c| c.pos());
         if !at.is_some_and(|p| vec3_dist(p, d.pos) <= PICKUP_REACH_M) {
             return self.tell(sender, "Too far away to pick that up", now);
         }
         self.economy.drops.remove(&id);
+        self.economy.taken.retain(|_, (_, _, t)| now.saturating_duration_since(*t) < TAKEN_MEMORY);
+        self.economy.taken.insert(id, (d.clone(), sender, now));
         self.cfg.logger.info(format!("[economy] {} picked up {} (drop {id}, dropped by {})", self.name_of(sender), weapon_names::name(d.weapon), self.name_of(d.owner)));
         let mut out = self.econ_broadcast(encode_drop_gone(id, sender), now);
         if sender != d.owner {
-            out.extend(self.send_event(sender, 0, encode_give_weapon(d.weapon, &d.keys), now));
+            out.extend(self.send_keyed(sender, &d.keys, encode_give_weapon(d.weapon, &d.keys), now));
         }
         out
     }
@@ -517,6 +626,123 @@ mod tests {
         });
         let back = Ledger::load(Some(f));
         assert_eq!(back.get("k"), Account { cash: 0, bank: MAX_MONEY, weapons: vec![(9, vec![2])] });
+    }
+
+    mod server {
+        use super::super::*;
+        use crate::config::Config;
+        use crate::session_events::{MAX_LINE_KEYS, SessionEvent, decode_session_event};
+        use std::net::SocketAddr;
+        use vicelink_mp_proto::{Hello, MP_VERSION, Packet, Payload, PlayerState, PlayerStateMsg, ReliableEventsMsg};
+
+        fn addr(n: u8) -> SocketAddr {
+            SocketAddr::from(([127, 0, 0, 1], 32_000 + u16::from(n)))
+        }
+
+        /// A server with players "Ana" (1) and "Ben" (2) standing at the origin.
+        fn two_players(ben_caps: u32, t0: Instant) -> (Server, u16, u16) {
+            let mut srv = Server::new(Config::default(), t0);
+            for (n, name, c) in [(1u8, "Ana", caps::ALL_V3), (2, "Ben", ben_caps)] {
+                let h = Hello { nonce: u32::from(n), mp_version: MP_VERSION.into(), player_name: name.into(), caps: c, password: String::new() };
+                let _ = srv.on_datagram(addr(n), &Packet::new(1, 0, 0, 10, Payload::Hello(h)).encode().unwrap(), t0);
+            }
+            let ids: Vec<u16> = srv.clients.iter().map(|c| c.id).collect();
+            for (n, id) in [(1u8, ids[0]), (2, ids[1])] {
+                let st = PlayerStateMsg { player_id: id, state: PlayerState { pos: [0.0, 0.0, 10.0], ..PlayerState::default() } };
+                let _ = srv.on_datagram(addr(n), &Packet::new(2, 0, 0, 10, Payload::PlayerState(st)).encode().unwrap(), t0);
+            }
+            (srv, ids[0], ids[1])
+        }
+
+        /// Economy notices `n` got, each once.
+        fn notices(out: &[Datagram], n: u8) -> Vec<SessionEvent> {
+            let mut seen = std::collections::BTreeSet::new();
+            out.iter()
+                .filter(|(a, _)| *a == addr(n))
+                .filter_map(|(_, b)| Packet::decode(b).ok())
+                .filter_map(|p| if let Payload::ReliableEvents(ReliableEventsMsg { events }) = p.payload { Some(events) } else { None })
+                .flatten()
+                .filter(|e| seen.insert(e.event_seq))
+                .filter_map(|e| decode_session_event(&e))
+                .filter(|e| matches!(e, SessionEvent::GiveWeapon { .. } | SessionEvent::TakeWeapon { .. } | SessionEvent::DropSpawn { .. } | SessionEvent::DropGone { .. } | SessionEvent::MoreKeys { .. }))
+                .collect()
+        }
+
+        #[test]
+        fn drops_need_the_weapon_and_carry_all_40_attachments() {
+            let t0 = Instant::now();
+            let (mut srv, ana, _) = two_players(caps::ALL_V3, t0);
+            let (rifle, pistol) = (0x1111_0001u32, 0x1111_0002u32);
+            srv.econ_on_loadout(ana, &[pistol], t0);
+            // Not one of hers: refused, nothing lies anywhere.
+            let out = srv.run_command(ana, &format!("/drop {rifle:x} 1.0,0.0,10.0"), t0);
+            assert!(notices(&out, 2).is_empty());
+            assert!(srv.economy.drops.is_empty());
+
+            // Her pistol with 40 attachments, reported gone before the `/drop` (the mod sends it
+            // once it saw the weapon on the ground): 15 keys on the line, 25 in two `/dropkeys`.
+            let keys: Vec<u32> = (0..40).map(|i| 0xa000_0000 + i).collect();
+            let t1 = t0 + Duration::from_secs(3);
+            srv.econ_on_loadout(ana, &[], t1);
+            let hex = |k: &[u32]| k.iter().map(|k| format!("{k:x}")).collect::<Vec<_>>().join(",");
+            let _ = srv.run_command(ana, &format!("/dropkeys {}", hex(&keys[15..35])), t1);
+            let _ = srv.run_command(ana, &format!("/dropkeys {}", hex(&keys[35..])), t1);
+            let line = format!("/drop {pistol:x} 1.0,0.0,10.0 {}", hex(&keys[..15]));
+            assert!(line.len() <= vicelink_mp_proto::MAX_CHAT_BYTES);
+            let out = srv.run_command(ana, &line, t1);
+            let got = notices(&out, 2);
+            let mut all = Vec::new();
+            for e in &got {
+                match e {
+                    SessionEvent::MoreKeys { keys } => all.extend(keys.iter().copied()),
+                    SessionEvent::DropSpawn { weapon, keys, .. } => {
+                        assert_eq!(*weapon, pistol);
+                        assert_eq!(keys.len(), MAX_LINE_KEYS);
+                        let mut k = keys.clone();
+                        k.extend(all.iter().copied());
+                        all = k;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(all, keys, "Ben's mod puts all 40 back together");
+            assert_eq!(srv.economy.drops.values().next().map(|d| d.keys.len()), Some(40));
+            // The same weapon can't be dropped twice.
+            let _ = srv.run_command(ana, &format!("/drop {pistol:x} 1.0,0.0,10.0"), t1);
+            assert_eq!(srv.economy.drops.len(), 1);
+        }
+
+        #[test]
+        fn old_mods_get_no_extra_key_lines() {
+            let t0 = Instant::now();
+            let (mut srv, ana, _) = two_players(caps::ALL_V3 & !caps::ECONOMY_KEYS, t0);
+            let pistol = 0x1111_0002u32;
+            srv.econ_on_loadout(ana, &[pistol], t0);
+            let keys: Vec<String> = (0..15).map(|i| format!("{:x}", 0xa000_0000u32 + i)).collect();
+            let _ = srv.run_command(ana, &format!("/dropkeys {:x}", 0xb000_0000u32), t0);
+            let out = srv.run_command(ana, &format!("/drop {pistol:x} 1.0,0.0,10.0 {}", keys.join(",")), t0);
+            let got = notices(&out, 2);
+            assert_eq!(got.len(), 1);
+            assert!(matches!(&got[0], SessionEvent::DropSpawn { keys, .. } if keys.len() == 15));
+            assert_eq!(srv.economy.drops.values().next().map(|d| d.keys.len()), Some(16));
+        }
+
+        #[test]
+        fn an_owner_late_for_their_own_drop_gives_it_up() {
+            let t0 = Instant::now();
+            let (mut srv, ana, ben) = two_players(caps::ALL_V3, t0);
+            let pistol = 0x1111_0002u32;
+            srv.econ_on_loadout(ana, &[pistol], t0);
+            let _ = srv.run_command(ana, &format!("/drop {pistol:x} 1.0,0.0,10.0"), t0);
+            let id = *srv.economy.drops.keys().next().unwrap();
+            let out = srv.run_command(ben, &format!("/pickup {id}"), t0);
+            assert!(notices(&out, 2).iter().any(|e| matches!(e, SessionEvent::GiveWeapon { weapon, .. } if *weapon == pistol)));
+            // Ana took hers from the ground in her game too, but Ben was first.
+            let out = srv.run_command(ana, &format!("/pickup {id}"), t0);
+            assert_eq!(notices(&out, 1), vec![SessionEvent::TakeWeapon { weapon: pistol }]);
+            // Ben asking again gets nothing.
+            assert!(notices(&srv.run_command(ben, &format!("/pickup {id}"), t0), 2).is_empty());
+        }
     }
 
     #[test]

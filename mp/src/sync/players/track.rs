@@ -22,6 +22,14 @@ pub const MIN_INTERP_DELAY_MS: f64 = 16.0;
 pub const MAX_INTERP_DELAY_MS: f64 = 125.0;
 /// Maximum extrapolation window past the newest received state (ms).
 pub const MAX_EXTRAPOLATE_MS: f64 = 160.0;
+/// Recent `local - sender` time samples the clock offset is the median of.
+const OFFSET_WINDOW: usize = 64;
+/// Fastest the clock offset follows its median (ms per ms), so one burst never jerks playback.
+const OFFSET_SLEW: f64 = 0.05;
+/// A median this far from the offset is a clock jump: take it at once.
+const OFFSET_RESYNC_MS: f64 = 1000.0;
+/// Most jitter allowance added to the playback delay (ms).
+const MAX_LATE_MS: f64 = 300.0;
 /// Maximum buffered states retained per remote player (~1.06 s at 60 Hz).
 /// Holds ~2 s at 30 Hz: tunnel stalls deliver 50+ states in one burst (1.0.2 test).
 pub const TRACK_HISTORY: usize = 64;
@@ -306,6 +314,24 @@ pub enum PushOutcome {
     DroppedOld,
 }
 
+/// What a remote sender was doing at an update (for the `[smooth]` log line).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SenderMode {
+    /// Same state as its previous update (5 Hz heartbeats).
+    Idle,
+    Moving,
+    InVehicle,
+}
+
+/// Playback timing of one remote player (see [`PlayerTrack::stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TrackStats {
+    pub interval_ms: f64,
+    pub late_ms: f64,
+    pub delay_ms: f64,
+    pub offset_ms: f64,
+}
+
 /// One interpolated (or bounded-extrapolated) sample ready to drive a remote player copy.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SampledPlayerState {
@@ -344,12 +370,19 @@ pub struct PlayerTrack {
     last_raw_ts_ms: u32,
     last_unwrapped_ts_ms: f64,
     hist: VecDeque<(f64, PlayerState)>,
+    /// Smoothed gap between updates while the sender moves (idle heartbeats are not learned).
     interval_ms: f64,
+    /// How much later than the median the late updates arrive (90th percentile, ms).
     late_ms: f64,
     previous: Option<(SampledPlayerState, u16)>,
     correction: [f32; 3],
     /// Estimated `local_ms - sender_unwrapped_ts_ms` anchoring sender timestamps onto our clock.
     peer_clock_offset_ms: Option<f64>,
+    offset_samples: VecDeque<f64>,
+    last_push_local_ms: f64,
+    /// The previous update differed from the one before it (the sender was moving).
+    last_changed: bool,
+    sender_mode: SenderMode,
     snap: bool,
     last_target_ms: Option<f64>,
     last_rx_at: Option<Instant>,
@@ -514,6 +547,10 @@ impl PlayerTrack {
             previous: None,
             correction: [0.0; 3],
             peer_clock_offset_ms: None,
+            offset_samples: VecDeque::with_capacity(OFFSET_WINDOW),
+            last_push_local_ms: 0.0,
+            last_changed: false,
+            sender_mode: SenderMode::Idle,
             snap: true,
             last_target_ms: None,
             last_rx_at: None,
@@ -573,6 +610,47 @@ impl PlayerTrack {
         (self.delay_used.map_or_else(|| self.delay_ms(), |d| d.0), self.late_ms)
     }
 
+    /// What the sender was doing at its newest update.
+    #[inline]
+    pub fn sender_mode(&self) -> SenderMode {
+        self.sender_mode
+    }
+
+    /// Timing numbers for the `[smooth]` log line.
+    pub fn stats(&self) -> TrackStats {
+        TrackStats {
+            interval_ms: self.interval_ms,
+            late_ms: self.late_ms,
+            delay_ms: self.delay_ms(),
+            offset_ms: self.peer_clock_offset_ms.unwrap_or(0.0),
+        }
+    }
+
+    /// Adds one `local - sender` sample: the offset slews toward the window's median, and
+    /// `late_ms` is how far the 90th percentile lies past that median. A stall's burst moves
+    /// neither at once, unlike the old minimum anchor that every early packet pulled down.
+    fn update_offset(&mut self, sample: f64, local_now_ms: f64) {
+        if self.offset_samples.len() == OFFSET_WINDOW {
+            self.offset_samples.pop_front();
+        }
+        self.offset_samples.push_back(sample);
+        let mut sorted: Vec<f64> = self.offset_samples.iter().copied().collect();
+        sorted.sort_by(f64::total_cmp);
+        let median = sorted[(sorted.len() - 1) / 2];
+        let p90 = sorted[(sorted.len() * 9 / 10).min(sorted.len() - 1)];
+        self.late_ms = (p90 - median).clamp(0.0, MAX_LATE_MS);
+        let dt = (local_now_ms - self.last_push_local_ms).clamp(0.0, 1000.0);
+        self.last_push_local_ms = local_now_ms;
+        // The first updates set it directly: a copy that just appeared has no playback to protect.
+        let warm = sorted.len() >= OFFSET_WINDOW / 4;
+        self.peer_clock_offset_ms = Some(match self.peer_clock_offset_ms {
+            Some(o) if warm && (median - o).abs() <= OFFSET_RESYNC_MS => {
+                o + (median - o).clamp(-OFFSET_SLEW * dt, OFFSET_SLEW * dt)
+            }
+            _ => median,
+        });
+    }
+
     /// Pushes one decoded `PlayerState` packet with its wire `seq` and `timestamp_ms`, stamped
     /// with our local monotonic receive time (`local_now_ms`, `rx_at`).
     ///
@@ -605,9 +683,11 @@ impl PlayerTrack {
         };
 
         let mut outcome = PushOutcome::Added;
+        let mut changed = false;
         if let Some((prev_ms, prev_state)) = self.hist.back().copied() {
             let gap = ts_ms - prev_ms;
             let dt_s = (gap / 1000.0) as f32;
+            changed = player_state_changed(&prev_state, &state);
             if is_position_jump(&prev_state, &state, dt_s) {
                 self.hist.clear();
                 self.takeoffs.clear();
@@ -622,30 +702,24 @@ impl PlayerTrack {
                     }
                     self.takeoffs.push_back(ev);
                 }
-                if let Some(last_rx) = self.last_rx_at {
-                    let spacing = rx_at.saturating_duration_since(last_rx).as_secs_f64() * 1000.0;
-                    // Transit variation, independent of sender FPS and clock origin.
-                    // Ignore idle and discontinuities; a loss gap isn't sustained jitter.
-                    if (2.0..=100.0).contains(&gap) && spacing < 200.0 {
-                        let variation = (spacing - gap).abs().min(80.0);
-                        let gain = if variation > self.late_ms { 0.18 } else { 0.075 };
-                        self.late_ms += (variation - self.late_ms) * gain;
-                        let observed = (0.75 * gap + 0.25 * spacing).clamp(12.0, 65.0);
-                        self.interval_ms += (observed - self.interval_ms) * 0.125;
-                    }
+                // Learn the update rate only mid-motion: an idle sender's 5 Hz heartbeats (and the
+                // first move after them) would push the delay to 400 ms (1.0.x logs).
+                if changed && self.last_changed && gap > 0.0 && gap < 500.0 {
+                    self.interval_ms += (gap - self.interval_ms) * 0.1;
                 }
             }
         }
-
-        // Estimate minimum transit plus clock skew. Do not chase a burst of late packets.
-        let sample_offset = local_now_ms - ts_ms;
-        let offset = self.peer_clock_offset_ms.get_or_insert(sample_offset);
-        let delta = sample_offset - *offset;
-        if delta < 0.0 {
-            *offset += delta * 0.5;
+        self.last_changed = changed;
+        self.sender_mode = if state.in_vehicle() {
+            SenderMode::InVehicle
+        } else if changed {
+            SenderMode::Moving
         } else {
-            *offset += delta.min(20.0) * 0.005;
-        }
+            SenderMode::Idle
+        };
+
+        // Per-peer clock offset (`local_now_ms - ts_ms`): median with slow slew.
+        self.update_offset(local_now_ms - ts_ms, local_now_ms);
 
         self.last_seq = Some(seq);
         self.last_raw_ts_ms = raw_ts_ms;
@@ -824,7 +898,8 @@ impl PlayerTrack {
             });
         }
 
-        // Past the newest sample: extrapolate along velocity up to `MAX_EXTRAPOLATE_MS`, then hold.
+        // Past the newest sample: extrapolate along velocity, fading it out by
+        // `MAX_EXTRAPOLATE_MS`, then hold.
         let takeoff = takeoff_at(last_ms);
         let ahead_ms = (target_ms - last_ms).max(0.0);
         // Project only a short way. Integrate a linear velocity fade after 80 ms,
@@ -978,6 +1053,103 @@ fn detect_raw_takeoff(prev: &PlayerState, next: &PlayerState, ts_ms: f64) -> Opt
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    fn st(x: f32, vx: f32) -> PlayerState {
+        PlayerState { pos: [x, 0.0, 0.0], vel: [vx, 0.0, 0.0], move_blend_ratio: 1.0, flags: pflag::ON_FOOT, ..PlayerState::default() }
+    }
+
+    /// Network jitter pattern (ms) added to a fixed 50 ms one-way trip.
+    const JITTER: [f64; 8] = [0.0, 12.0, 4.0, 20.0, 8.0, 0.0, 16.0, 6.0];
+
+    #[test]
+    fn idle_heartbeats_then_motion_keep_the_delay_low() {
+        let (mut track, t0) = (PlayerTrack::new(), Instant::now());
+        let (mut seq, mut ts) = (0u16, 10_000.0f64);
+        let mut push = |track: &mut PlayerTrack, ts: f64, state: PlayerState| {
+            seq = seq.wrapping_add(1);
+            let local = ts - 10_000.0 + 50.0 + JITTER[usize::from(seq) % JITTER.len()];
+            track.push(seq, ts as u32, state, local, t0);
+            track.sample(local);
+        };
+        // 3 s standing still: 5 Hz heartbeats (the old track learned 200 ms gaps -> 400 ms delay).
+        for _ in 0..15 {
+            push(&mut track, ts, st(0.0, 0.0));
+            assert_eq!(track.sender_mode(), SenderMode::Idle);
+            let d = track.delay_ms();
+            assert!((MIN_INTERP_DELAY_MS..=65.0).contains(&d), "idle delay {d}");
+            ts += 200.0;
+        }
+        // 2 s running at 30 Hz.
+        for i in 0..60 {
+            push(&mut track, ts, st(i as f32 * 0.2, 6.0));
+            let d = track.delay_ms();
+            assert!((MIN_INTERP_DELAY_MS..=65.0).contains(&d), "moving delay {d} at {i}");
+            ts += 33.3;
+        }
+        assert_eq!(track.sender_mode(), SenderMode::Moving);
+        let s = track.stats();
+        assert!((s.interval_ms - 33.3).abs() < 1.0, "interval {}", s.interval_ms);
+        assert!(s.late_ms <= 20.0, "late {}", s.late_ms);
+    }
+
+    #[test]
+    fn median_offset_ignores_late_outliers_and_stall_bursts() {
+        let (mut track, t0) = (PlayerTrack::new(), Instant::now());
+        let base = 50.0 - 10_000.0; // local - sender with a 50 ms trip
+        let mut seq = 0u16;
+        let mut feed = |track: &mut PlayerTrack, ts: f64, local: f64| {
+            seq = seq.wrapping_add(1);
+            track.push(seq, ts as u32, st(((ts - 10_000.0) * 0.006) as f32, 6.0), local, t0);
+        };
+        // 2 s at 30 Hz; every 15th update is 300 ms late.
+        let mut ts = 10_000.0;
+        for i in 0..60 {
+            let late = if i % 15 == 7 { 300.0 } else { 0.0 };
+            feed(&mut track, ts, ts + base + late);
+            ts += 33.3;
+        }
+        let off = track.stats().offset_ms;
+        assert!((off - base).abs() < 2.0, "outliers moved the offset: {off} vs {base}");
+        assert!(track.delay_ms() <= 101.0, "rare outliers do not grow the delay: {}", track.delay_ms());
+        let x_before = track.sample(ts - 33.3 + base).unwrap().state.pos[0];
+
+        // A 1.6 s TCP stall: 48 updates arrive in one burst, then normal flow resumes.
+        let stall_end = ts + 1_600.0 + base;
+        for _ in 0..48 {
+            feed(&mut track, ts, stall_end);
+            ts += 33.3;
+        }
+        let mut worst: f64 = 0.0;
+        for _ in 0..120 {
+            feed(&mut track, ts, ts + base);
+            worst = worst.max((track.stats().offset_ms - base).abs());
+            ts += 33.3;
+        }
+        assert!(worst < 100.0, "the burst dragged the offset {worst} ms");
+        assert!((track.stats().offset_ms - base).abs() < 5.0, "offset back on the median");
+        assert!(track.sample(ts + base).unwrap().state.pos[0] > x_before);
+    }
+
+    #[test]
+    fn late_update_slows_the_copy_down_instead_of_stopping_it() {
+        let (mut track, t0) = (PlayerTrack::new(), Instant::now());
+        track.push(1, 1_000, st(0.0, 5.0), 0.0, t0);
+        track.push(2, 1_033, st(0.165, 5.0), 33.0, t0);
+        // Probe before, halfway through and after the optimized velocity fade.
+        let delay = track.delay_ms();
+        let s = track.sample(33.0 + delay + 60.0).unwrap();
+        assert!(s.extrapolating && (s.state.vel[0] - 5.0).abs() < 1e-3, "full speed early: {:?}", s.state.vel);
+        let s = track.sample(33.0 + delay + 120.0).unwrap();
+        assert!((s.state.vel[0] - 2.5).abs() < 0.05 && (s.state.move_blend_ratio - 0.5).abs() < 0.01, "half way: {s:?}");
+        let s = track.sample(33.0 + delay + 2_000.0).unwrap();
+        assert_eq!((s.state.vel, s.state.move_blend_ratio), ([0.0; 3], 0.0));
+        assert!((s.state.pos[0] - (0.165 + 5.0 * 0.120)).abs() < 1e-3);
     }
 }
 

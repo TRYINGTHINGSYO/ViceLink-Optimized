@@ -451,20 +451,6 @@ fn all_reliable_event_types_roundtrip() {
         },
         EventPayload::Death { pos: [100.0, -50.0, 5.0], killer_id: 2, weapon_hash: 0x9999_0001 },
         EventPayload::Respawn { pos: [0.0, 0.0, 10.0], heading_deg: 0.0 },
-        EventPayload::WeaponFire(vec![
-            WeaponFireEntry {
-                weapon_hash: 0x1B06_D571,
-                origin: [1.0, 2.0, 3.0],
-                target: [50.0, 60.0, 4.0],
-                time_offset_ms: 0,
-            },
-            WeaponFireEntry {
-                weapon_hash: 0x1B06_D571,
-                origin: [1.2, 2.1, 3.0],
-                target: [51.0, 59.5, 4.2],
-                time_offset_ms: 90,
-            },
-        ]),
         EventPayload::Chat { text: "Meet at Ocean Beach!".into() },
         EventPayload::World(WorldState {
             hour: 22,
@@ -672,25 +658,6 @@ fn max_packet_sizes_never_exceed_1200_bytes() {
         doors_open: crate::vehicle::vdoor::STANDARD_MASK,
     }));
     assert_eq!(raw.len(), HEADER_SIZE + VehicleState::MAX_SIZE);
-    assert!(raw.len() <= MAX_PACKET_SIZE);
-
-    // Worst-case WeaponFire batch (16 shots)
-    let shots = vec![
-        WeaponFireEntry {
-            weapon_hash: 0xDEAD_BEEF,
-            origin: [1.0, 2.0, 3.0],
-            target: [4.0, 5.0, 6.0],
-            time_offset_ms: 10,
-        };
-        MAX_WEAPON_FIRE_BATCH
-    ];
-    let raw = roundtrip(Payload::ReliableEvents(ReliableEventsMsg {
-        events: vec![ReliableEvent {
-            event_seq: 0,
-            sender_id: 1,
-            payload: EventPayload::WeaponFire(shots),
-        }],
-    }));
     assert!(raw.len() <= MAX_PACKET_SIZE);
 
     // Worst-case Chat event

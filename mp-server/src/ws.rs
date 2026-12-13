@@ -10,12 +10,13 @@ use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use vicelink_mp_proto::MAX_PACKET_SIZE;
+use vicelink_mp_proto::outbox::{PopError, SharedOutbox, stream_key};
 
 /// Minimum datagram bytes forwarded to the server (enough for `peek_version` on legacy/bad packets).
 const MIN_WIRE_BYTES: usize = 5;
@@ -25,18 +26,18 @@ pub const MAX_WS_PEERS: usize = 64;
 const MAX_HANDSHAKE_BYTES: usize = 8192;
 /// Periodic WebSocket Ping interval to keep connections alive past Cloudflare's 100 s idle timeout.
 const WS_PING_EVERY: Duration = Duration::from_secs(30);
-/// Per-peer outbound queue depth; excess packets are dropped like UDP rather than stalling the server.
-const PEER_TX_QUEUE: usize = 128;
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 enum WsOut {
     Binary(Vec<u8>),
     Pong(Vec<u8>),
-    Close,
 }
 
-type PeerMap = Arc<Mutex<HashMap<SocketAddr, SyncSender<WsOut>>>>;
+/// Per-peer outbound queue: latest-wins per state stream, so a stalled TCP connection gets the
+/// newest movement when it drains instead of seconds of stale states; never blocks the server.
+type PeerOut = Arc<SharedOutbox<WsOut>>;
+type PeerMap = Arc<Mutex<HashMap<SocketAddr, PeerOut>>>;
 
 /// Loopback WebSocket listener + peer routing table integrated alongside the server's UDP sockets.
 pub struct WsHub {
@@ -112,7 +113,7 @@ impl WsHub {
             map.get(&addr).cloned()
         };
         if let Some(tx) = tx {
-            let _ = tx.try_send(WsOut::Binary(bytes.to_vec()));
+            let _ = tx.push(stream_key(bytes), WsOut::Binary(bytes.to_vec()));
             true
         } else {
             false
@@ -133,12 +134,12 @@ impl WsHub {
     /// Stops accepting new connections and signals all active WebSocket peers to close.
     pub fn shutdown(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let senders: Vec<SyncSender<WsOut>> = {
+        let senders: Vec<PeerOut> = {
             let mut map = self.peers.lock().unwrap_or_else(|e| e.into_inner());
             map.drain().map(|(_, tx)| tx).collect()
         };
         for tx in senders {
-            let _ = tx.try_send(WsOut::Close);
+            tx.close();
         }
         if let Some(t) = self.accept_thread.take() {
             let _ = t.join();
@@ -217,7 +218,8 @@ fn handle_connection(
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let _ = writer_stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let (out_tx, out_rx) = mpsc::sync_channel::<WsOut>(PEER_TX_QUEUE);
+    let out_tx: PeerOut = Arc::new(SharedOutbox::default());
+    let out_rx = out_tx.clone();
     {
         let mut map = peers.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= MAX_WS_PEERS {
@@ -231,7 +233,7 @@ fn handle_connection(
         .name("g2a-mp-ws-tx".into())
         .spawn(move || {
             while !writer_stop.load(Ordering::Relaxed) {
-                match out_rx.recv_timeout(WS_PING_EVERY) {
+                match out_rx.pop_timeout(WS_PING_EVERY) {
                     Ok(WsOut::Binary(payload)) => {
                         if write_server_frame(&mut writer_stream, 0x2, &payload).is_err() {
                             break;
@@ -242,11 +244,11 @@ fn handle_connection(
                             break;
                         }
                     }
-                    Ok(WsOut::Close) | Err(RecvTimeoutError::Disconnected) => {
+                    Err(PopError::Closed) => {
                         let _ = write_server_frame(&mut writer_stream, 0x8, &[]);
                         break;
                     }
-                    Err(RecvTimeoutError::Timeout) => {
+                    Err(PopError::Timeout) => {
                         // Keep Cloudflare Tunnel WebSocket alive past the 100 s idle timeout.
                         if write_server_frame(&mut writer_stream, 0x9, b"g2mp").is_err() {
                             break;
@@ -296,13 +298,13 @@ fn handle_connection(
                 }
                 // Close
                 0x8 => {
-                    let _ = out_tx.try_send(WsOut::Close);
+                    out_tx.close();
                     break;
                 }
                 // Ping -> Pong
                 0x9 => {
                     if payload.len() <= 125 {
-                        let _ = out_tx.try_send(WsOut::Pong(payload));
+                        let _ = out_tx.push(None, WsOut::Pong(payload));
                     }
                 }
                 // Pong
@@ -319,8 +321,7 @@ fn handle_connection(
         let mut map = peers.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(&virtual_addr);
     }
-    let _ = out_tx.try_send(WsOut::Close);
-    drop(out_tx);
+    out_tx.close();
     if let Ok(w) = writer {
         let _ = w.join();
     }

@@ -112,6 +112,18 @@ struct Death {
     back_as: String,
 }
 
+/// The server's update countdown, from the network side to the menu thread: (seconds, reason),
+/// `0` seconds = cancelled. The newest wins; the menu takes it.
+static UPDATE_NOTICE: Mutex<Option<(u32, String)>> = Mutex::new(None);
+
+pub fn set_update_notice(secs: u32, reason: String) {
+    *UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((secs, reason));
+}
+
+pub fn take_update_notice() -> Option<(u32, String)> {
+    UPDATE_NOTICE.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 static QUEUE: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
 static DEATH: Mutex<Option<Death>> = Mutex::new(None);
 static DEAD: AtomicBool = AtomicBool::new(false);

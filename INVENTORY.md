@@ -1,6 +1,6 @@
 # ViceLink change inventory
 
-Current base is NextMP main `c752b26` (0.14.0). Both beta.10 snapshots start from `9093ad3`. The two builds overlap. Build 2 includes the playback changes from Build 1.
+Current base is NextMP main `c722d07` (0.16.0). Both beta.10 snapshots start from `9093ad3`. The two builds overlap. Build 2 includes the playback changes from Build 1.
 
 | Revision | Preserved work and disposition |
 |---|---|
@@ -8,6 +8,12 @@ Current base is NextMP main `c752b26` (0.14.0). Both beta.10 snapshots start fro
 | `optimized-beta.10` and `archive/sync-build-2` | Original `6c9745e` preserved. The second ZIP adds or changes six files in the server, net worker, queue, handshake lab and runtime. The public branch also splits two synthetic URL strings in tests and adds documentation. |
 | `archive/0.14.0-port` and `fix/join-and-sync` | Existing port `7ad1adc` carries both builds. Reuses newer upstream behavior and reserves bit 17 for PEER_ECHO so the ECONOMY bit remains intact. No protocol version bump. |
 | `v0.14.0-opt.1` | Marks the modified runtime and credit, remaps local compiler paths, updates example addresses and aligns the vehicle relay test with real client IDs. |
+
+## 0.16.0 integration
+
+This build combines optimized joins, event-driven UDP and queue handling with upstream distance-based relaying, vehicle handoff hysteresis, UI updates and server restart notices. Peer echo now negotiates bit 18 because upstream uses bit 17. Keep all participants on matching versions. The player track uses the upstream median clock and motion-only cadence estimate with the fork's 16–125 ms buffer, Hermite interpolation and 80–160 ms velocity fade.
+
+The 0.14.0 player track used a minimum-transit clock and an arrival variation filter. Running those alongside the upstream median clock would double-correct timestamps. They remain on the 0.14.0 release branch. The new track uses the upstream 64-sample window and percentile estimator for jitter. The first combined build let the entire measured interval contribute to the buffer. At 18 FPS this produced 53.58 ms P95 age with an 8 ms link and failed the 40 ms overhead target. The optimized 40 ms cap on the interval term is retained. Timing tests exercise the custom buffer and fade bounds alongside the upstream idle, burst and offset checks. In the server relay, per-recipient throttling happens before transferring the buffer to a single recipient. The peer echo regression checks the capability mask. The invite-address fixture in mp-server/src/main.rs uses a documentation range.
 
 ## Custom implementation
 
@@ -17,7 +23,7 @@ Current base is NextMP main `c752b26` (0.14.0). Both beta.10 snapshots start fro
 - **Dispatch.** `mp/src/{driver,session,host}.rs` preserve timestamps, reuse session snapshots and bound per-tick work. Compact the newest eight player samples and two per owned vehicle under backlog. Filter stale sequences and preserve ordered pose, radio and event dependencies. Prioritize motion under budget exhaustion, including the closest remote copy. Extra game-thread work is a trade-off. Direct sessions advertise a 60 Hz ceiling and tunnels 30 Hz.
 - **Playback.** `mp/src/sync/mod.rs` skips missed send slots without drift. `players.rs`, `players/pose.rs` and `players/track.rs` preserve idle transitions and discrete edges, tolerate missing optional reads, handle same-time bursts, adapt delay over 16–125 ms, use Hermite curves, short-arc heading and aim blending. Prediction fades between 80 and 160 ms and stops, with bounded corrections and discontinuity handling. Missing valid positions or game ticks still stalls movement.
 - **Vehicles.** `mp/src/sync/vehicles.rs` timestamps capture and dispatch, estimates both relay legs from the roster, caps the one-way estimate at 100 ms and reuses the priority list. No changes to server ownership rules.
-- **Testing.** `mp/src/lib.rs` wires in the harnesses. `sync_bench.rs`, `sync_guards.rs`, `net/udp_lab.rs`, `net/connect_lab.rs` and `sync/vehicles/timing_lab.rs` exercise jitter, reordering, loss, idle wakeup, budget starvation, buffer reuse, pose dependencies, driving, aircraft and two workers with a local server. `mp-server/tests/integration.rs` now uses a sender-prefixed vehicle ID and retains the 5 ms assertions. A missed vehicle relay occurred during an earlier run. A zero prefix can also be accepted, so the fixture change does not establish the cause. In six isolated repetitions per binary, the previous fixture passed six and the current fixture passed five. One new run missed the first player update. Both full runs of the final suite passed. Keep the timing and delivery assertions enabled.
+- **Testing.** `mp/src/lib.rs` wires in the harnesses. `sync_bench.rs`, `sync_guards.rs`, `net/udp_lab.rs`, `net/connect_lab.rs` and `sync/vehicles/timing_lab.rs` exercise jitter, reordering, loss, idle wakeup, budget starvation, buffer reuse, pose dependencies, driving, aircraft and two workers with a local server. `mp-server/tests/integration.rs` now uses a sender-prefixed vehicle ID and retains the 5 ms assertions. In 0.14.0 a missed vehicle relay occurred during an earlier run. A zero prefix can also be accepted, so the fixture change does not establish the cause. In six isolated repetitions per binary, the previous fixture passed six and the current fixture passed five. One new run missed the first player update. Both full runs of the final suite passed. Keep the timing and delivery assertions enabled.
 - **Publication.** `mp/src/runtime.rs` identifies the build. `master/src/model.rs` and `mp/src/master.rs` split synthetic malformed URLs. Config, HTTP, heartbeat and session tests use documentation ranges. Master deployment examples require an operator-selected PROXY_SUBNET instead of a fixed local subnet. No live service changes.
 
 ## Historical measurements
@@ -55,6 +61,7 @@ The maintainer script handles builds, validation, packaging, SHA-256 checks, sta
 - `master/src/model.rs`
 - `mp-server/src/heartbeat.rs`
 - `mp-server/src/lib.rs`
+- `mp-server/src/main.rs`
 - `mp-server/src/server.rs`
 - `mp-server/tests/integration.rs`
 - `mp/Cargo.toml`

@@ -108,6 +108,7 @@ struct VSOut {
     nointerpolation uint flags : TEXCOORD2;
     float2 local  : TEXCOORD3;
     nointerpolation float2 half_size : TEXCOORD4;
+    nointerpolation uint2 raw : TEXCOORD5;
 };
 
 float2 unpack_uv(uint packed) {
@@ -140,6 +141,7 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.flags = q.flags;
     o.local = q.size_px * corner;
     o.half_size = q.size_px * 0.5;
+    o.raw = uint2(q.uv_min, q.uv_max);
     return o;
 }
 
@@ -183,15 +185,25 @@ float3 encode_output_rgb(float3 srgb) {
     return linear_to_pq(rec2020 * nits_norm);
 }
 
+// Rounded rect signed distance (px, negative inside) for the quad, inset by `inset` px.
+float rounded_sd(VSOut i, float inset) {
+    float r = float((i.flags >> 8u) & 0xFFu);
+    float2 hs = i.half_size - inset;
+    float2 q = abs(i.local - i.half_size) - (hs - r);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
 float4 PSMain(VSOut i) : SV_Target {
     if ((i.flags & 2u) != 0u) {
         float4 t = gIcons.SampleLevel(gSamp, i.uv, 0.0);
         float ia = t.a * i.color.a;
+        // Rounded pictures (the menu banner).
+        if ((i.flags & 4u) != 0u) ia *= saturate(0.5 - rounded_sd(i, 0.0));
         if (ia <= 0.001) discard;
         return float4(encode_output_rgb(t.rgb * i.color.rgb) * ia, ia);
     }
-    float3 rgb = encode_output_rgb(i.color.rgb);
     if ((i.flags & 1u) != 0u) {
+        float3 rgb = encode_output_rgb(i.color.rgb);
         float2 texel = gInvAtlasSize;
         float2 glyph_max = i.uvRect.zw - texel;
         float2 uv_sh = i.uv - texel;
@@ -205,17 +217,28 @@ float4 PSMain(VSOut i) : SV_Target {
         if (out_a <= 0.001) discard;
         return float4(rgb * fg_a, out_a);
     } else {
-        float cov = gAtlas.SampleLevel(gSamp, i.uv, 0.0).r;
+        // Shape quads (outline / soft shadow / gradient) keep parameters in the uv fields.
+        bool shape = (i.flags & 56u) != 0u;
+        float cov = shape ? 1.0 : gAtlas.SampleLevel(gSamp, i.uv, 0.0).r;
+        float4 col = i.color;
+        if ((i.flags & 32u) != 0u) {
+            col = lerp(i.color, unpack_rgba(i.raw.y), saturate(i.local.y / max(i.half_size.y * 2.0, 1.0)));
+        }
         if ((i.flags & 4u) != 0u) {
             // Rounded rect: signed distance to the corner arcs, one pixel of anti-aliasing.
-            float r = float((i.flags >> 8u) & 0xFFu);
-            float2 q = abs(i.local - i.half_size) - (i.half_size - r);
-            float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-            cov *= saturate(0.5 - d);
+            float blur = float(i.raw.x >> 16u) * (1.0 / 16.0);
+            float lw = float(i.raw.x & 0xFFFFu) * (1.0 / 16.0);
+            float d = rounded_sd(i, ((i.flags & 16u) != 0u) ? blur : 0.0);
+            if ((i.flags & 16u) != 0u) {
+                cov *= 1.0 - smoothstep(-blur, blur, d);
+            } else {
+                cov *= saturate(0.5 - d);
+                if ((i.flags & 8u) != 0u) cov *= saturate(0.5 + d + lw);
+            }
         }
-        float out_a = cov * i.color.a;
+        float out_a = cov * col.a;
         if (out_a <= 0.001) discard;
-        return float4(rgb * out_a, out_a);
+        return float4(encode_output_rgb(col.rgb) * out_a, out_a);
     }
 }
 "#;

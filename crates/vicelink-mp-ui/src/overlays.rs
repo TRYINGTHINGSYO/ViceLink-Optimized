@@ -1,44 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! 0.5.0 HUD overlays: notifications (top right), the death screen (dim + card at the bottom
-//! centre with a countdown ring) and the scoreboard (centre, while its key is held).
+//! HUD overlays: notifications (top right), the join / leave card (top centre), who is talking
+//! (right edge), the death card (bottom centre with a countdown ring) and the scoreboard (centre,
+//! while its key is held).
 //!
-//! Same look as the menu: dark glass panels (~80% opaque), a thin light accent, one color per
-//! meaning (green good, red danger, amber warning, blue private), 4 px grid, nothing in the
-//! middle of the screen except the scoreboard the player asked for.
+//! 0.15.0: every one is a card in the shared design system ([`crate::theme`]): dark glass,
+//! soft shadow, light hairline, rounded corners, one color per meaning (green good, red danger,
+//! amber warning, blue private / information, rose = you).
 
 use crate::layout::QuadBuilder;
 use crate::model::{DeathCard, Hud, PlayerBanner, Scoreboard, Toast, ToastTone, VoiceRow};
 use crate::quad::Rgba;
-
-const PANEL: Rgba = Rgba::new(10, 12, 16, 214);
-const HAIR: Rgba = Rgba::new(255, 255, 255, 26);
-const TEXT: Rgba = Rgba::new(240, 243, 248, 255);
-const MUTED: Rgba = Rgba::new(160, 168, 180, 235);
-const GOOD: Rgba = Rgba::new(72, 206, 118, 255);
-const BAD: Rgba = Rgba::new(224, 82, 82, 255);
-const WARN: Rgba = Rgba::new(234, 179, 58, 255);
-const BLUE: Rgba = Rgba::new(118, 176, 238, 255);
-const NEUTRAL: Rgba = Rgba::new(220, 226, 236, 255);
-const RING_OFF: Rgba = Rgba::new(255, 255, 255, 40);
+use crate::theme::{self as t, fade};
 
 /// Most notifications shown at once.
 pub const MAX_TOASTS: usize = 4;
 
-fn fade(c: Rgba, alpha: u8) -> Rgba {
-    Rgba::new(c.r, c.g, c.b, ((u16::from(c.a) * u16::from(alpha)) / 255) as u8)
-}
-
-fn tone_color(t: ToastTone) -> Rgba {
-    match t {
-        ToastTone::Neutral => NEUTRAL,
-        ToastTone::Good => GOOD,
-        ToastTone::Bad => BAD,
-        ToastTone::Warn => WARN,
-        ToastTone::Whisper => BLUE,
+fn tone_color(tone: ToastTone) -> Rgba {
+    match tone {
+        ToastTone::Neutral => Rgba::new(210, 216, 226, 255),
+        ToastTone::Good => t::GOOD,
+        ToastTone::Bad => t::BAD,
+        ToastTone::Warn => t::WARN,
+        ToastTone::Whisper => t::INFO,
     }
 }
 
-pub(crate) fn draw(b: &mut QuadBuilder<'_>, hud: &Hud, vw: f32, vh: f32, scale: f32) {
+/// `top`: the y under whatever the top centre already shows (notice banner, status pill).
+pub(crate) fn draw(b: &mut QuadBuilder<'_>, hud: &Hud, vw: f32, vh: f32, scale: f32, top: f32) {
     if let Some(d) = &hud.death {
         death(b, d, vw, vh, scale);
     }
@@ -51,106 +39,111 @@ pub(crate) fn draw(b: &mut QuadBuilder<'_>, hud: &Hud, vw: f32, vh: f32, scale: 
     toasts(b, &hud.toasts, vw, scale);
     voice(b, &hud.voice, vw, vh, scale);
     if let Some(p) = &hud.banner {
-        banner(b, p, vw, scale);
+        banner(b, p, vw, scale, top);
     }
     if let Some(sb) = &hud.scoreboard {
         scoreboard(b, sb, vw, vh, scale);
     }
 }
 
+/// Notification cards, top right, newest at the bottom: a tone badge, then the text. They slide
+/// in from the right and fade (`slide` / `alpha` come from the mod).
 fn toasts(b: &mut QuadBuilder<'_>, list: &[Toast], vw: f32, scale: f32) {
     let px = (14.0 * scale).round();
-    let pad_x = (12.0 * scale).round();
-    let pad_y = (8.0 * scale).round();
-    let accent = (3.0 * scale).round().max(2.0);
-    let gap = (6.0 * scale).round();
-    let margin = (14.0 * scale).round();
-    // Below the corner: the version badge sits bottom right, the status top left.
-    let mut y = (44.0 * scale).round();
-    let max_w = (vw * 0.32).max(240.0 * scale);
-    for t in list.iter().rev().take(MAX_TOASTS).rev() {
-        let text = b.atlas().truncate_to_width(px, &t.text, max_w);
+    let pad_x = (14.0 * scale).round();
+    let h = (44.0 * scale).round();
+    let badge = (24.0 * scale).round();
+    let gap = (8.0 * scale).round();
+    let margin = (16.0 * scale).round();
+    let mut y = margin;
+    let max_w = (vw * 0.30).max(240.0 * scale);
+    for toast in list.iter().rev().take(MAX_TOASTS).rev() {
+        let a = toast.alpha;
+        if a == 0 {
+            continue;
+        }
+        let text = b.atlas().truncate_to_width(px, &toast.text, max_w);
         let tw = b.measure_with_icons(px, &text);
-        let h = (px + pad_y * 2.0).round();
-        let w = (tw + pad_x * 2.0 + accent).round();
-        let slide = (f32::from(t.slide) / 255.0 * (w * 0.35 + margin)).round();
+        let w = (pad_x * 2.0 + badge + (12.0 * scale).round() + tw).round();
+        let slide = (f32::from(toast.slide) / 255.0 * (w * 0.35 + margin)).round();
         let x = (vw - margin - w + slide).round();
-        let a = t.alpha;
-        b.push_rect(x, y, w, h, fade(PANEL, a));
-        b.push_rect(x, y, accent, h, fade(tone_color(t.tone), a));
-        b.push_rect(x + accent, y + h - 1.0, w - accent, 1.0, fade(HAIR, a));
-        b.push_text_with_icons(x + accent + pad_x, y + pad_y, px, &text, fade(TEXT, a));
+        t::panel(b, x, y, w, h, 10.0, t::SURFACE, scale, a);
+        let col = tone_color(toast.tone);
+        let by = y + ((h - badge) * 0.5).round();
+        b.push_round_rect(x + pad_x, by, badge, badge, badge * 0.5, fade(t::alpha(col, 46), a));
+        let dot = (8.0 * scale).round();
+        b.push_round_rect(x + pad_x + ((badge - dot) * 0.5).round(), by + ((badge - dot) * 0.5).round(), dot, dot, dot * 0.5, fade(col, a));
+        let ext_h = b.atlas().measure_text(px, "Ag").height;
+        b.push_text_with_icons(x + pad_x + badge + (12.0 * scale).round(), y + ((h - ext_h) * 0.5).round(), px, &text, fade(t::TEXT, a));
         y += h + gap;
     }
 }
 
-const PINK: Rgba = Rgba::new(255, 120, 170, 255);
-const CYAN: Rgba = Rgba::new(90, 220, 240, 255);
-const SHADOW: Rgba = Rgba::new(0, 0, 0, 170);
-
-/// Who is talking: right edge, a bit above the middle, no panel. Headset icon + name, each with
-/// a soft shadow so it reads on any background; you in pink, others in cyan.
+/// Who is talking: right edge, a bit above the middle, one small pill per talker with a headset
+/// icon in rose (you) or cyan (others).
 fn voice(b: &mut QuadBuilder<'_>, rows: &[VoiceRow], vw: f32, vh: f32, scale: f32) {
     if rows.is_empty() {
         return;
     }
-    let px = (15.0 * scale).round();
-    let icon_h = (px * 1.3).round();
-    let gap = (8.0 * scale).round();
-    let line = (icon_h + gap).round();
-    let margin = (22.0 * scale).round();
-    let max_w = (220.0 * scale).round();
+    let px = (14.0 * scale).round();
+    let h = (30.0 * scale).round();
+    let icon_h = (18.0 * scale).round();
+    let pad = (11.0 * scale).round();
+    let gap = (6.0 * scale).round();
+    let margin = (20.0 * scale).round();
+    let max_w = (200.0 * scale).round();
     let shown = rows.len().min(6);
-    let mut y = (vh * 0.42 - line * shown as f32 / 2.0).round();
-    let sh = (1.0 * scale).round().max(1.0);
+    let mut y = (vh * 0.42 - (h + gap) * shown as f32 / 2.0).round();
     for r in rows.iter().take(shown) {
         let name = b.atlas().truncate_to_width(px, &r.name, max_w);
-        let tw = b.atlas().measure_text(px, &name).width;
-        let col = if r.me { PINK } else { CYAN };
-        let tx = (vw - margin - tw).round();
-        let ty = (y + (icon_h - px) / 2.0).round();
-        b.push_text(tx + sh, ty + sh, px, &name, SHADOW, true);
-        b.push_text(tx, ty, px, &name, TEXT, true);
-        let ix = tx - icon_h - (6.0 * scale).round();
-        if b.push_icon_tinted(ix + sh, y + sh, icon_h, u32::from(crate::icons::ui::HEADSET_ON), SHADOW) > 0.0 {
-            b.push_icon_tinted(ix, y, icon_h, u32::from(crate::icons::ui::HEADSET_ON), col);
-        } else {
-            // No icons file: a small pulse dot instead.
+        let ext = b.atlas().measure_text(px, &name);
+        let col = if r.me { t::ACCENT } else { t::CYAN };
+        let w = (pad * 2.0 + icon_h + (8.0 * scale).round() + ext.width).round();
+        let x = (vw - margin - w).round();
+        t::panel(b, x, y, w, h, h / scale / 2.0, Rgba::new(15, 18, 24, 200), scale, 255);
+        b.push_outline(x, y, w, h, h * 0.5, scale.max(1.0), t::alpha(col, 120));
+        let iy = y + ((h - icon_h) * 0.5).round();
+        if b.push_icon_tinted(x + pad, iy, icon_h, u32::from(crate::icons::ui::HEADSET_ON), col) <= 0.0 {
+            // No icons file: a small dot instead.
             let d = (8.0 * scale).round();
-            b.push_rect(tx - d - (8.0 * scale).round(), y + (icon_h - d) / 2.0, d, d, col);
+            b.push_round_rect(x + pad + ((icon_h - d) * 0.5).round(), y + ((h - d) * 0.5).round(), d, d, d * 0.5, col);
         }
-        y += line;
+        b.push_text(x + pad + icon_h + (8.0 * scale).round(), y + ((h - ext.height) * 0.5).round(), px, &name, t::TEXT, true);
+        y += h + gap;
     }
 }
 
-/// "Name joined" card: top centre, slides down and fades; cyan for a join, grey for a leave.
-fn banner(b: &mut QuadBuilder<'_>, p: &PlayerBanner, vw: f32, scale: f32) {
+/// "Name joined" card under the top-centre status: slides down and fades; cyan for a join, grey
+/// for a leave.
+fn banner(b: &mut QuadBuilder<'_>, p: &PlayerBanner, vw: f32, scale: f32, top: f32) {
     let a = p.alpha;
     let name_px = (19.0 * scale).round();
-    let small = (12.0 * scale).round();
+    let small = (11.0 * scale).round();
     let pad = (14.0 * scale).round();
-    let icon_h = (30.0 * scale).round();
-    let col = if p.joined { CYAN } else { MUTED };
+    let badge = (40.0 * scale).round();
+    let col = if p.joined { t::CYAN } else { t::MUTED };
     let name = b.atlas().truncate_to_width(name_px, &p.name, 360.0 * scale);
     let nw = b.atlas().measure_text(name_px, &name).width;
     let what = p.what.to_uppercase();
     let ww = b.atlas().measure_text(small, &what).width;
-    let w = (pad * 3.0 + icon_h + nw.max(ww)).round();
-    let h = (name_px + small + pad * 2.0 + 4.0 * scale).round();
+    let w = (pad * 2.0 + badge + (12.0 * scale).round() + nw.max(ww) + pad * 0.5).round();
+    let h = (badge + pad * 2.0).round();
     let x = ((vw - w) / 2.0).round();
-    // Under the server status pill at the top centre (0.13.0).
-    let y = ((50.0 - f32::from(p.slide) / 255.0 * 18.0) * scale).round();
-    b.push_rect(x, y, w, h, fade(PANEL, a));
-    let edge = (3.0 * scale).round().max(2.0);
-    b.push_rect(x, y + h - edge, w, edge, fade(col, a));
+    let y = (top + (4.0 * scale) - f32::from(p.slide) / 255.0 * 18.0 * scale).round();
+    t::panel(b, x, y, w, h, 12.0, t::SURFACE, scale, a);
+    let by = y + pad;
+    b.push_round_rect(x + pad, by, badge, badge, badge * 0.5, fade(t::alpha(col, 40), a));
     let key = if p.joined { crate::icons::ui::GANGS } else { crate::icons::ui::QUIT };
-    let iy = y + ((h - icon_h) / 2.0).round();
-    if b.push_icon_tinted(x + pad, iy, icon_h, u32::from(key), fade(col, a)) <= 0.0 {
-        b.push_text(x + pad, iy, icon_h * 0.8, if p.joined { "+" } else { "-" }, fade(col, a), true);
+    let ih = (22.0 * scale).round();
+    if b.push_icon_tinted(x + pad + ((badge - ih) * 0.5).round(), by + ((badge - ih) * 0.5).round(), ih, u32::from(key), fade(col, a)) <= 0.0 {
+        let s = if p.joined { "+" } else { "-" };
+        let gpx = (22.0 * scale).round();
+        let ext = b.atlas().measure_text(gpx, s);
+        b.push_text((x + pad + (badge - ext.width) * 0.5).round(), (by + (badge - ext.height) * 0.5).round(), gpx, s, fade(col, a), false);
     }
-    let tx = x + pad * 2.0 + icon_h;
-    b.push_text(tx, y + pad, small, &what, fade(col, a), false);
-    b.push_text(tx, y + pad + small + (4.0 * scale).round(), name_px, &name, fade(TEXT, a), true);
+    let tx = x + pad + badge + (12.0 * scale).round();
+    b.push_text(tx, by + (1.0 * scale).round(), small, &what, fade(col, a), false);
+    b.push_text(tx, by + small + (5.0 * scale).round(), name_px, &name, fade(t::TEXT, a), true);
 }
 
 fn centered(b: &mut QuadBuilder<'_>, cx: f32, y: f32, px: f32, text: &str, color: Rgba) {
@@ -158,106 +151,132 @@ fn centered(b: &mut QuadBuilder<'_>, cx: f32, y: f32, px: f32, text: &str, color
     b.push_text_with_icons((cx - w / 2.0).round(), y, px, text, color);
 }
 
+/// The death card: the screen dims a little, and a card at the bottom centre says who did it,
+/// with what, and counts down the respawn on a ring.
 fn death(b: &mut QuadBuilder<'_>, d: &DeathCard, vw: f32, vh: f32, scale: f32) {
     let a = d.alpha;
-    // A light dim of the whole screen, darker at the bottom where the card sits.
-    b.push_rect(0.0, 0.0, vw, vh, fade(Rgba::new(0, 0, 0, 70), a));
-    b.push_rect(0.0, vh * 0.62, vw, vh * 0.38, fade(Rgba::new(0, 0, 0, 60), a));
+    b.push_rect(0.0, 0.0, vw, vh, fade(Rgba::new(0, 0, 0, 60), a));
+    b.push_gradient(0.0, (vh * 0.55).round(), vw, (vh * 0.45).round(), 0.0, Rgba::new(0, 0, 0, 0), fade(Rgba::new(0, 0, 0, 120), a));
     let cx = (vw / 2.0).round();
     let head_px = (26.0 * scale).round();
-    let body_px = (15.0 * scale).round();
+    let body_px = (14.0 * scale).round();
     let small_px = (13.0 * scale).round();
-    let ring_r = (24.0 * scale).round();
-    let mut y = (vh * 0.70).round();
-    // Thin rule above the headline: red for a death, blue while teleporting.
-    let rule_w = (64.0 * scale).round();
-    let accent = if d.calm { BLUE } else { BAD };
-    b.push_rect(cx - rule_w / 2.0, y - (12.0 * scale).round(), rule_w, (2.0 * scale).round().max(2.0), fade(accent, a));
-    centered(b, cx, y, head_px, &d.headline, fade(TEXT, a));
-    y += head_px + (10.0 * scale).round();
+    let ring_r = (22.0 * scale).round();
+    let pad = (22.0 * scale).round();
+    let accent = if d.calm { t::INFO } else { t::BAD };
+
+    let head_w = b.atlas().measure_text(head_px, &d.headline).width;
+    let w = (head_w + pad * 2.0).max(340.0 * scale).min(vw - pad * 2.0).round();
+    let mut h = pad * 2.0 + head_px + (6.0 * scale).round();
     if !d.weapon.is_empty() {
-        centered(b, cx, y, body_px, &d.weapon, fade(MUTED, a));
-        y += body_px + (12.0 * scale).round();
+        h += body_px + (10.0 * scale).round();
     }
-    if let Some(done) = d.progress_permille {
-        let cy = y + ring_r;
-        ring(b, cx, cy, ring_r, scale, f32::from(done.min(1000)) / 1000.0, a);
-        let n = d.seconds_left.to_string();
-        let nw = b.atlas().measure_text(body_px, &n).width;
-        b.push_text((cx - nw / 2.0).round(), (cy - body_px * 0.55).round(), body_px, &n, fade(TEXT, a), true);
-        y = cy + ring_r + (10.0 * scale).round();
+    if d.progress_permille.is_some() {
+        h += ring_r * 2.0 + (16.0 * scale).round();
     }
     if !d.footer.is_empty() {
-        centered(b, cx, y, small_px, &d.footer, fade(MUTED, a));
+        h += small_px + (6.0 * scale).round();
+    }
+    let h = h.round();
+    let x = (cx - w / 2.0).round();
+    let y = (vh * 0.88 - h).round();
+    t::panel(b, x, y, w, h, 16.0, t::SURFACE, scale, a);
+    // A short rule in the card's color above the headline: red for a death, blue while teleporting.
+    let rule_w = (48.0 * scale).round();
+    let rule_h = (3.0 * scale).round().max(2.0);
+    b.push_round_rect(cx - rule_w / 2.0, y + (12.0 * scale).round(), rule_w, rule_h, rule_h * 0.5, fade(accent, a));
+    let mut cy = y + pad;
+    centered(b, cx, cy, head_px, &d.headline, fade(t::TEXT, a));
+    cy += head_px + (12.0 * scale).round();
+    if !d.weapon.is_empty() {
+        centered(b, cx, cy, body_px, &d.weapon, fade(t::MUTED, a));
+        cy += body_px + (12.0 * scale).round();
+    }
+    if let Some(done) = d.progress_permille {
+        let rcy = cy + ring_r;
+        ring(b, cx, rcy, ring_r, scale, f32::from(done.min(1000)) / 1000.0, a, accent);
+        let n = d.seconds_left.to_string();
+        let npx = (18.0 * scale).round();
+        let ext = b.atlas().measure_text(npx, &n);
+        b.push_text((cx - ext.width / 2.0).round(), (rcy - ext.height / 2.0).round(), npx, &n, fade(t::TEXT, a), true);
+        cy = rcy + ring_r + (14.0 * scale).round();
+    }
+    if !d.footer.is_empty() {
+        centered(b, cx, cy, small_px, &d.footer, fade(t::TEXT2, a));
     }
 }
 
-/// A ring of 48 dots, lit clockwise from the top as the countdown runs.
-fn ring(b: &mut QuadBuilder<'_>, cx: f32, cy: f32, r: f32, scale: f32, done: f32, a: u8) {
-    const DOTS: usize = 48;
-    let dot = (3.0 * scale).round().max(2.0);
+/// A ring of 40 round dots, lit clockwise from the top as the countdown runs.
+#[allow(clippy::too_many_arguments)]
+fn ring(b: &mut QuadBuilder<'_>, cx: f32, cy: f32, r: f32, scale: f32, done: f32, a: u8, color: Rgba) {
+    const DOTS: usize = 40;
+    let dot = (3.5 * scale).round().max(2.0);
     let lit = (done * DOTS as f32).round() as usize;
     for i in 0..DOTS {
         let ang = -core::f32::consts::FRAC_PI_2 + i as f32 / DOTS as f32 * core::f32::consts::TAU;
         let (x, y) = (cx + r * ang.cos() - dot / 2.0, cy + r * ang.sin() - dot / 2.0);
-        b.push_rect(x.round(), y.round(), dot, dot, fade(if i < lit { TEXT } else { RING_OFF }, a));
+        b.push_round_rect(x.round(), y.round(), dot, dot, dot * 0.5, fade(if i < lit { color } else { t::BAR_OFF }, a));
     }
 }
 
+/// The scoreboard: a glass panel with a header, column titles, and one row per player; your row
+/// is rose like a selection, the host has a chip.
 fn scoreboard(b: &mut QuadBuilder<'_>, sb: &Scoreboard, vw: f32, vh: f32, scale: f32) {
-    let px = (15.0 * scale).round();
-    let title_px = (18.0 * scale).round();
-    let row_h = (30.0 * scale).round();
-    let pad = (16.0 * scale).round();
-    let w = (560.0 * scale).round().min(vw - 2.0 * pad);
+    let px = (14.0 * scale).round();
+    let micro = (11.0 * scale).round();
+    let title_px = (22.0 * scale).round();
+    let row_h = (36.0 * scale).round();
+    let pad = (20.0 * scale).round();
+    let w = (600.0 * scale).round().min(vw - 2.0 * pad);
     let rows = sb.rows.len().max(1);
-    let h = (pad * 2.0 + title_px + (14.0 * scale).round() + row_h * (rows as f32 + 1.0)).round();
+    let head_h = (64.0 * scale).round();
+    let col_h = (26.0 * scale).round();
+    let h = (head_h + col_h + row_h * rows as f32 + pad).round();
     let x = ((vw - w) / 2.0).round();
     let y = ((vh - h) / 2.5).round().max(pad);
-    b.push_rect(x, y, w, h, PANEL);
-    b.push_rect(x, y, w, (2.0 * scale).round().max(2.0), Rgba::new(240, 243, 248, 215));
-    b.push_text(x + pad, y + pad, title_px, &sb.title, TEXT, true);
+    t::panel(b, x, y, w, h, t::R_PANEL, t::SURFACE, scale, 255);
+    b.push_text(x + pad, y + (14.0 * scale).round(), micro, "SCOREBOARD", t::ACCENT, false);
+    b.push_text(x + pad, y + (28.0 * scale).round(), title_px, &sb.title, t::TEXT, false);
     let col_k = x + w - pad - (200.0 * scale).round();
     let col_d = x + w - pad - (130.0 * scale).round();
-    let col_p = x + w - pad - (60.0 * scale).round();
-    let mut ry = y + pad + title_px + (14.0 * scale).round();
-    // Header.
-    let hy = ry + ((row_h - px) / 2.0).round();
-    b.push_text(x + pad, hy, px, "Player", MUTED, true);
-    b.push_text(col_k, hy, px, "Kills", MUTED, true);
-    b.push_text(col_d, hy, px, "Deaths", MUTED, true);
-    b.push_text(col_p, hy, px, "Ping", MUTED, true);
-    b.push_rect(x + pad, ry + row_h - 1.0, w - pad * 2.0, 1.0, HAIR);
-    ry += row_h;
-    if sb.rows.is_empty() {
-        b.push_text(x + pad, ry + ((row_h - px) / 2.0).round(), px, "Nobody here yet", MUTED, true);
+    let col_p = x + w - pad - (56.0 * scale).round();
+    let mut ry = y + head_h;
+    b.push_rect(x + pad, ry - 1.0, w - pad * 2.0, scale.round().max(1.0), t::DIVIDER);
+    let hy = ry + ((col_h - micro) / 2.0).round();
+    for (cx, label) in [(x + pad + (12.0 * scale).round(), "PLAYER"), (col_k, "KILLS"), (col_d, "DEATHS"), (col_p, "PING")] {
+        b.push_text(cx, hy, micro, label, t::MUTED, false);
     }
-    for (i, r) in sb.rows.iter().enumerate() {
-        if r.is_local {
-            b.push_rect(x + pad, ry, w - pad * 2.0, row_h, Rgba::new(72, 206, 118, 34));
-            b.push_rect(x + pad, ry, (3.0 * scale).round().max(2.0), row_h, GOOD);
+    ry += col_h;
+    if sb.rows.is_empty() {
+        b.push_text(x + pad + (12.0 * scale).round(), ry + ((row_h - px) / 2.0).round(), px, "Nobody here yet", t::MUTED, true);
+    }
+    let r = (t::R_CARD * scale).round();
+    for (i, row) in sb.rows.iter().enumerate() {
+        let (rx, rw) = (x + pad - (4.0 * scale).round(), w - pad * 2.0 + (8.0 * scale).round());
+        if row.is_local {
+            b.push_round_rect(rx, ry, rw, row_h, r, t::ACCENT_SOFT);
+            let bar_w = (3.0 * scale).round().max(2.0);
+            let inset = (row_h * 0.26).round();
+            b.push_round_rect(rx + (4.0 * scale).round(), ry + inset, bar_w, row_h - inset * 2.0, bar_w * 0.5, t::ACCENT);
         } else if i % 2 == 1 {
-            b.push_rect(x + pad, ry, w - pad * 2.0, row_h, Rgba::new(255, 255, 255, 10));
+            b.push_round_rect(rx, ry, rw, row_h, r, t::RAISED);
         }
-        let ty = ry + ((row_h - px) / 2.0).round();
-        let name_w = col_k - (x + pad) - (16.0 * scale).round();
-        let mut name = b.atlas().truncate_to_width(px, &r.name, name_w);
-        if r.is_host {
-            name = b.atlas().truncate_to_width(px, &format!("{} (host)", r.name), name_w);
+        let ext_h = b.atlas().measure_text(px, "Ag").height;
+        let ty = ry + ((row_h - ext_h) / 2.0).round();
+        let nx = x + pad + (12.0 * scale).round();
+        let host_w = if row.is_host { t::chip_width(b, micro, "HOST", scale) + (8.0 * scale).round() } else { 0.0 };
+        let name_w = col_k - nx - (16.0 * scale).round() - host_w;
+        let name = b.atlas().truncate_to_width(px, &row.name, name_w);
+        b.push_text(nx, ty, px, &name, t::TEXT, true);
+        if row.is_host {
+            let chip_h = (18.0 * scale).round();
+            t::chip(b, nx + b.atlas().measure_text(px, &name).width + (8.0 * scale).round(), ry + ((row_h - chip_h) / 2.0).round(), chip_h, micro, "HOST", t::GOOD, scale);
         }
-        b.push_text(x + pad + (10.0 * scale).round(), ty, px, &name, TEXT, true);
-        b.push_text(col_k, ty, px, &r.kills.to_string(), TEXT, true);
-        b.push_text(col_d, ty, px, &r.deaths.to_string(), TEXT, true);
-        match r.ping_ms {
-            Some(ms) => {
-                let color = match crate::model::ping_bars(ms) {
-                    4 | 3 => GOOD,
-                    2 => WARN,
-                    _ => BAD,
-                };
-                b.push_text(col_p, ty, px, &format!("{ms}"), color, true);
-            }
-            None => b.push_text(col_p, ty, px, "-", MUTED, true),
+        b.push_text(col_k, ty, px, &row.kills.to_string(), t::TEXT, true);
+        b.push_text(col_d, ty, px, &row.deaths.to_string(), t::TEXT2, true);
+        match row.ping_ms {
+            Some(ms) => b.push_text(col_p, ty, px, &format!("{ms}"), t::ping_color(ms), true),
+            None => b.push_text(col_p, ty, px, "\u{2014}", t::MUTED, true),
         }
         ry += row_h;
     }

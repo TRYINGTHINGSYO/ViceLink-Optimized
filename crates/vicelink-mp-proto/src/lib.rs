@@ -40,6 +40,7 @@
 pub mod conn;
 pub mod events;
 pub mod math;
+pub mod outbox;
 pub mod player;
 pub mod pose;
 pub mod traffic;
@@ -56,9 +57,9 @@ pub use conn::{
 pub use events::{
     EventPayload, INITIAL_RTO_MS, MAX_CHAT_BYTES, MAX_EVENTS_PER_PACKET, MAX_PED_LOOKS_BYTES,
     MAX_PED_LOOKS_ITEMS, MAX_REORDER_WINDOW, MAX_RTO_MS, MAX_UNKNOWN_EVENT_BYTES,
-    MAX_HIT_DAMAGE, MAX_LOADOUT_WEAPONS, MAX_WEAPON_MODS, MAX_VEHICLE_LOOKS_BYTES, MAX_VEHICLE_LOOKS_PARTS, MAX_WEAPON_FIRE_BATCH, MIN_RTO_MS,
+    MAX_HIT_DAMAGE, MAX_LOADOUT_WEAPONS, MAX_WEAPON_MODS, MAX_VEHICLE_LOOKS_BYTES, MAX_VEHICLE_LOOKS_PARTS, MIN_RTO_MS,
     PedLooksItem, PedLooksState, ReliableChannel, ReliableEvent, ReliableEventsMsg,
-    VehicleLooksPart, VehicleLooksState, WeaponFireEntry, WorldState, anim, is_seq_acked,
+    VehicleLooksPart, VehicleLooksState, WorldState, anim, is_seq_acked,
     vlook_flag, wflag,
 };
 pub use math::{
@@ -94,7 +95,7 @@ pub const LEGACY_V2_MAGIC: [u8; 4] = *b"MYCP";
 /// older builds must not read it as the old layout).
 pub const PROTO_VERSION: u8 = 4;
 /// Human-readable MP release version string.
-pub const MP_VERSION: &str = "0.14.0";
+pub const MP_VERSION: &str = "0.16.0";
 /// Fixed header length in bytes (`magic[4] + ver[1] + type[1] + seq[2] + ack[2] + ack_bits[4] + ts[4]`).
 pub const HEADER_SIZE: usize = 18;
 /// Maximum UDP datagram size produced or accepted (MTU-safe).
@@ -166,8 +167,11 @@ pub mod caps {
     /// Money, saved weapons, weapon attachments and dropped weapons (0.14.0):
     /// [`crate::EventPayload::WeaponMods`] (tag 21) and the `$VLMP:E*` session events.
     pub const ECONOMY: u32 = 1 << 16;
+    /// Weapons with more than 15 attachments (0.15.0): the extra keys travel in `$VLMP:EK`
+    /// lines before `GiveWeapon` / `DropSpawn`, and in `/dropkeys` commands before `/drop`.
+    pub const ECONOMY_KEYS: u32 = 1 << 17;
     /// In a two-player session, allow the server to echo a regular ping via the other client.
-    pub const PEER_ECHO: u32 = 1 << 17;
+    pub const PEER_ECHO: u32 = 1 << 18;
     /// All capabilities supported by MP v3 (backward-compatible with 1.0.1 via capability bits).
     pub const ALL_V3: u32 = RELIABLE_EVENTS
         | TRAFFIC_REGISTRY
@@ -186,6 +190,7 @@ pub mod caps {
         | DUEL
         | NPC_SYNC
         | ECONOMY
+        | ECONOMY_KEYS
         | PEER_ECHO;
 }
 
@@ -576,3 +581,11 @@ impl Packet {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn peer_echo_does_not_alias_stock_features() {
+    assert_eq!(caps::PEER_ECHO & ((1 << 18) - 1), 0);
+    assert_ne!(caps::ALL_V3 & caps::PEER_ECHO, 0);
+    assert_ne!(caps::ALL_V3 & caps::ECONOMY_KEYS, 0);
+}

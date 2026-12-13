@@ -53,7 +53,7 @@ pub use apply::{
 pub use math::{
     BlendConfig, BlendedMotion, MAX_EXTRAPOLATE_S, MIN_SNAP_THRESHOLD_M, MotionCommand,
     QUAT_IDENTITY, SNAP_THRESHOLD_SPEED_FACTOR, basis_from_quat, compute_vehicle_blend,
-    correction_cap_mps, heading_deg_from_quat, heading_rad_from_quat, normalize_quat,
+    correction_cap_mps, extrapolation_fade, heading_deg_from_quat, heading_rad_from_quat, normalize_quat,
     project_remote_pose, projective_velocity_blend, quat_angle_deg, quat_from_basis,
     quat_from_heading_deg, quat_integrate_ang_vel, quat_mul, slerp, snap_threshold, vec3_dist,
     vec3_len, yaw_diff_deg,

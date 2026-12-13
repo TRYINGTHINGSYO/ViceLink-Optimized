@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.16.0-opt.1 · 2026-12-13 · Experimental
+
+This build combines optimized joins, event-driven UDP and queue handling with upstream distance-based relaying, vehicle handoff hysteresis, UI updates and server restart notices. Peer echo now negotiates bit 18 because upstream uses bit 17. Keep all participants on matching versions. The player track uses the upstream median clock and motion-only cadence estimate with the fork's 16–125 ms buffer, Hermite interpolation and 80–160 ms velocity fade.
+
 ## v0.14.0-opt.1 · 2026-12-13 · Experimental
 
 Consolidated Sync Builds 1 and 2 on 0.14.0, preserving ECONOMY and negotiating peer echo separately. Corrected the integration test's ownership prefix. Marked the runtime, remapped build paths and switched examples to documentation addresses. Compose operators must now specify PROXY_SUBNET. Added Windows CI, regression checks, release packaging, checksums and safe staging.
@@ -7,6 +11,55 @@ Consolidated Sync Builds 1 and 2 on 0.14.0, preserving ECONOMY and negotiating p
 See [the custom history](INVENTORY.md) and [installation and rollback](INSTALL.md).
 
 All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the server `vicelink-server`, and the server list `vicelink-master`.
+
+---
+
+## 0.16.0 (Vice Link, test build) — 2026-12-13
+
+### Weapons stay in your hand
+- **Fixed:** a weapon no longer falls out of your hand a moment after you take it out, aiming or not.
+- **Fixed:** other players no longer keep losing and taking out their weapon again on your screen.
+- Weapon attachments are no longer shared with other players or put back on weapons the server returns: the only way the game gives to read them is what made the weapon fall. Attachments already saved on a server stay saved.
+
+### Under the hood
+- Everyone in a session needs 0.16.0.
+
+---
+
+## 0.15.0 (Vice Link, test build) — 2026-12-13
+
+### Weapons: only real drops
+- **Fixed:** picking up a weapon for a full slot, or changing weapons, no longer "drops" the weapon you had. A weapon counts as dropped only when a real weapon appears on the ground next to you.
+- The name of a dropped weapon now shows **above the weapon itself**, and `[E]` appears only when you are close enough to take it.
+- No more duplicated weapons: the server refuses to drop a weapon you don't have, and if someone takes your dropped weapon first, it is taken off you even if you pick it up late.
+- **Your weapons stay after you die:** they come back, with their attachments, a few seconds after you respawn.
+- Other players' copies now also lose the weapons their owner no longer carries.
+- All attachments of a weapon are kept (up to 40), not only the first 15.
+- The server saves the economy safely, so a crash can't leave a broken `economy.txt`.
+
+### Smoother players and cars
+- Other players are shown about **100–150 ms** behind instead of up to 400 ms. Standing still no longer makes the delay grow.
+- After a short network stall, players and cars no longer replay old movement in a rush: only the newest state of each player and car is sent.
+- A player far away gets fewer updates (full rate within 60 m, less further out), so busy servers use less bandwidth. Nobody disappears: map blips keep moving.
+- Swapping drivers no longer makes the car jump between players.
+- Fixed: a player you stayed far from for about 18 minutes could freeze in place.
+
+### A server that stays on
+- **Server update countdown:** before an update, every player sees a banner at the top of the screen with the reason and a countdown. When it reaches zero the server restarts, the banner shows "Restarting…" then "Reconnecting…", and players who joined come back by themselves.
+- Admin commands `update-notice <seconds> <reason>` and `update-cancel` (console or `/` in chat).
+- The server keeps the same identity in the server list across restarts (`server.id`).
+- Daily log files (kept 14 days, `log_days` in `server.ini`), a full console (`say`, `who`, `invite`, `save`, `backup`, `help`...), and a clean shutdown that saves everything.
+- Linux: the server now reaches the server list over https, and comes with Docker, systemd and deploy scripts that build first, back up, switch, and roll back if the new version fails.
+- New guide for running your own always-on server: [docs/HOSTING.md](docs/HOSTING.md) · [العربية](docs/HOSTING.ar.md).
+
+### New look
+- Every menu and overlay is redrawn: rounded glass panels, soft shadows, clearer text, switches and key hints.
+- Server Browser: one card per server with version, region, players, ping and signal bars.
+- New status pill, notifications, death card, scoreboard and 1v1 screens.
+
+### Under the hood
+- Everyone in a session needs 0.15.0.
+- The `[smooth]` log line now shows the playback delay, clock offset and how the other player was moving.
 
 ---
 

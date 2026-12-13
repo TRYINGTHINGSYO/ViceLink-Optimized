@@ -221,7 +221,7 @@ fn init_main() {
     }
     crate::logger::install_panic_hook(logger.clone());
     logger.important(format!(
-        "Vice Link {MP_VERSION} (proto v{PROTO_VERSION}) starting [modified: Optimized Sync Build 2 / 0.14.0-opt.1]\nBased on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/GotTwoApples"
+        "Vice Link {MP_VERSION} (proto v{PROTO_VERSION}) starting [modified: Optimized Sync Build 2 / 0.16.0-opt.1]\nBased on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/GotTwoApples"
     ));
     logger.info(format!("DLL path: {}", paths.display_load_path()));
     logger.info(format!("Data dir: {}", paths.data_dir.display()));
@@ -794,6 +794,13 @@ fn run_ui_input_loop(
             }
             step_fx
         };
+
+        if fx.session_action.is_none()
+            && let Some(addr) = ctrl.take_rejoin(host_mgr.is_hosting())
+        {
+            logger.important("[server] update restart: joining the server again");
+            fx.session_action = Some(crate::menu::MenuSessionAction::Join(addr));
+        }
 
         if let Some(cmd) = duel_cmd
             && fx.session_action.is_none()

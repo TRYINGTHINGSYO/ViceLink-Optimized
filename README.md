@@ -1,18 +1,20 @@
 # ViceLink Optimized
 
-**v0.14.0-opt.1 Â· Experimental Â· Windows x64**
+**v0.16.0-opt.1 · Experimental · Windows x64**
 
-Modified by TRYINGTHINGSYO from [NextMP and the Vice Link contributors](https://git.gtahub.st/NextMP/ViceLink) at `c752b26`.
+Modified by TRYINGTHINGSYO from [NextMP and the Vice Link contributors](https://git.gtahub.st/NextMP/ViceLink) at `c722d07`.
 
 Based on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/GotTwoApples
 
-A multiplayer mod for GTA VI with a modified UDP worker, movement playback and embedded server. This build targets **0.14.0, protocol 4** on Xbox Series game build **1.0.2.1** under LarpCity or VODKA. Match versions across the session.
+A multiplayer mod for GTA VI with a modified UDP worker, movement playback and embedded server. This build targets **0.16.0, protocol 4** on Xbox Series game build **1.0.2.1** under LarpCity or VODKA. Match versions across the session.
 
-[**Download the experimental update**](https://github.com/TRYINGTHINGSYO/ViceLink-Optimized/releases/tag/v0.14.0-opt.1) Â· [Install and roll back](INSTALL.md) Â· [All releases](https://github.com/TRYINGTHINGSYO/ViceLink-Optimized/releases) Â· [File inventory](INVENTORY.md) Â· [Changelog](CHANGELOG.md)
+[**Download the experimental update**](https://github.com/TRYINGTHINGSYO/ViceLink-Optimized/releases/tag/v0.16.0-opt.1) · [Install and roll back](INSTALL.md) · [All releases](https://github.com/TRYINGTHINGSYO/ViceLink-Optimized/releases) · [File inventory](INVENTORY.md) · [Changelog](CHANGELOG.md)
 
 ![Upstream ViceLink preview](docs/brand/vice-link-banner.png)
 
 ## Custom changes
+
+This build combines optimized joins, event-driven UDP and queue handling with upstream distance-based relaying, vehicle handoff hysteresis, UI updates and server restart notices. Peer echo now negotiates bit 18 because upstream uses bit 17. Keep all participants on matching versions. The player track uses the upstream median clock and motion-only cadence estimate with the fork's 16–125 ms buffer, Hermite interpolation and 80–160 ms velocity fade.
 
 - Queue reliable events through WELCOME, retry early HELLOs and record join errors. Use socket readiness and outbound work events after the handshake.
 - Reuse encoding buffers, relay payloads and snapshots. Preserve capture and arrival timestamps. Compact stale movement independently per player and vehicle while keeping ordered events and dependent poses.
@@ -22,13 +24,13 @@ A multiplayer mod for GTA VI with a modified UDP worker, movement playback and e
 
 ## Installation
 
-Use a separate working 0.14.0 setup. Stop all clients and back up the DLL and data. Replace only mods/ViceLink.dll on each test PC. Keep the original beta.10 installation intact.
+Use a separate working 0.16.0 setup. Stop all clients and back up the DLL and data. Replace only mods/ViceLink.dll on each test PC. Keep the original beta.10 installation intact.
 
 ## Measurements and limitations
 
-Historical **beta.10** tests used synthetic movement and loopback UDP. With 8 ms one-way delay and 50 â†’ 18 FPS, median position age was 131.59 ms on stock and 24.00 ms on Build 1. With 12 ms injected one-way delay, median host-to-guest worker time was 20.47 ms stock, 13.28 ms Build 1 and 13.50 ms Build 2. These endpoints exclude rendering. During a two-second blackout, Build 1's bounded prediction increased P95 age from 377.03 ms to 487.03 ms. [Method and trade-offs](INVENTORY.md).
+Historical **beta.10** tests used synthetic movement and loopback UDP. With 8 ms one-way delay and 50 → 18 FPS, median position age was 131.59 ms on stock and 24.00 ms on Build 1. With 12 ms injected one-way delay, median host-to-guest worker time was 20.47 ms stock, 13.28 ms Build 1 and 13.50 ms Build 2. These endpoints exclude rendering. During a two-second blackout, Build 1's bounded prediction increased P95 age from 377.03 ms to 487.03 ms. [Method and trade-offs](INVENTORY.md).
 
-A local three-client relay test intermittently missed packets during repeated runs. Both full release suites passed after updating the fixture. Two-PC join timeouts remain unconfirmed. Prioritizing movement can add game-thread work. No measured live latency improvement is claimed for 0.14.0.
+In 0.14.0, a local three-client relay test intermittently missed packets during repeated runs. Both full release suites passed after updating the fixture. Two-PC join timeouts remain unconfirmed. Prioritizing movement can add game-thread work. No measured live latency improvement is claimed for 0.16.0.
 
 ## Build from source
 
@@ -45,7 +47,7 @@ Priorities are synchronized two-PC recordings, controlled loss and jitter, low-F
 
 Start a focused branch from develop. Include reproducible tests and separate simulator evidence from gameplay observations. Follow the [development guide](DEVELOPMENT.md) and [contribution guidelines](CONTRIBUTING.md). Keep game content, settings and raw connection logs out of submissions.
 
-[Upstream documentation](https://git.gtahub.st/NextMP/ViceLink) Â· [License](LICENSE) Â· [Additional terms](LICENSE-ATTRIBUTION.md) Â· [Notices](NOTICE.md) Â· [Authors](AUTHORS.md)
+[Upstream documentation](https://git.gtahub.st/NextMP/ViceLink) · [License](LICENSE) · [Additional terms](LICENSE-ATTRIBUTION.md) · [Notices](NOTICE.md) · [Authors](AUTHORS.md)
 
 Unofficial community modification. Use your own copy of the game. No affiliation with Rockstar Games or Take-Two Interactive.
 

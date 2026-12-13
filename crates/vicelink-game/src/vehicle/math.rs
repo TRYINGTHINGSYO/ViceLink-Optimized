@@ -18,8 +18,25 @@ pub const MIN_SNAP_THRESHOLD_M: f32 = 6.0;
 pub const SNAP_THRESHOLD_SPEED_FACTOR: f32 = 0.3;
 
 /// Maximum duration (seconds) a remote state is extrapolated forward from its
-/// send timestamp before velocity is held at zero.
-pub const MAX_EXTRAPOLATE_S: f32 = 0.25;
+/// send timestamp; velocity fades to zero over the last part (see [`extrapolation_fade`]).
+pub const MAX_EXTRAPOLATE_S: f32 = 0.4;
+/// Extrapolation runs at full velocity up to this age (seconds), covering normal latency.
+pub const EXTRAPOLATE_FULL_S: f32 = 0.15;
+
+/// For a state `age_s` old: `(seconds of travel at its velocity, velocity scale)`. Full speed up to
+/// [`EXTRAPOLATE_FULL_S`], then the velocity fades linearly to zero at `max_s`, where travel holds:
+/// a late update slows the copy down smoothly instead of stopping it dead.
+pub fn extrapolation_fade(age_s: f32, max_s: f32) -> (f32, f32) {
+    let max_s = if max_s.is_finite() { max_s.max(0.0) } else { 0.0 };
+    let age = if age_s.is_finite() { age_s.clamp(0.0, max_s) } else { 0.0 };
+    let knee = EXTRAPOLATE_FULL_S.min(max_s);
+    if age <= knee {
+        return (age, if age_s > max_s { 0.0 } else { 1.0 });
+    }
+    let span = max_s - knee;
+    let t = age - knee;
+    (knee + t - t * t / (2.0 * span), 1.0 - t / span)
+}
 
 /// Deadband position error (metres) below which a `carinput`-driven road copy
 /// is left to its own wheels and engine when velocity error is also small.
@@ -416,10 +433,10 @@ pub fn projective_velocity_blend(
 }
 
 /// Projects an authoritative remote pose `(pos, rot, lin_vel, ang_vel)` forward
-/// by `age_s` seconds (clamped to `[0.0, max_extrapolate_s]`).
+/// by `age_s` seconds with [`extrapolation_fade`].
 ///
-/// Past `max_extrapolate_s`, position holds at the clamped extrapolation point
-/// and linear/angular velocities drop to zero so a stalled connection never
+/// Past `max_extrapolate_s`, position holds at the faded extrapolation point
+/// and linear/angular velocities are zero so a stalled connection never
 /// launches a copy into the horizon.
 pub fn project_remote_pose(
     pos: [f32; 3],
@@ -429,21 +446,10 @@ pub fn project_remote_pose(
     age_s: f32,
     max_extrapolate_s: f32,
 ) -> ([f32; 3], [f32; 4], [f32; 3], [f32; 3]) {
-    let max_ex = if max_extrapolate_s.is_finite() && max_extrapolate_s > 0.0 {
-        max_extrapolate_s
-    } else {
-        0.0
-    };
-    let raw_age = if age_s.is_finite() { age_s.max(0.0) } else { 0.0 };
-    let clamped_age = raw_age.min(max_ex);
-    let timed_out = raw_age > max_ex;
-    let proj_pos = vec3_add(pos, vec3_scale(lin_vel, clamped_age));
-    let proj_rot = quat_integrate_ang_vel(rot, ang_vel, clamped_age);
-    if timed_out {
-        (proj_pos, proj_rot, [0.0; 3], [0.0; 3])
-    } else {
-        (proj_pos, proj_rot, lin_vel, ang_vel)
-    }
+    let (travel, k) = extrapolation_fade(age_s, max_extrapolate_s);
+    let proj_pos = vec3_add(pos, vec3_scale(lin_vel, travel));
+    let proj_rot = quat_integrate_ang_vel(rot, ang_vel, travel);
+    (proj_pos, proj_rot, vec3_scale(lin_vel, k), vec3_scale(ang_vel, k))
 }
 
 /// Tuning parameters for per-frame projective velocity blending in [`compute_vehicle_blend`].
@@ -452,7 +458,7 @@ pub struct BlendConfig {
     /// Time horizon (seconds) over which position & velocity errors converge.
     /// Larger = softer convergence; smaller = tighter tracking. Default `0.20 s`.
     pub blend_horizon_s: f32,
-    /// Maximum extrapolation time (seconds) beyond `send_timestamp_ms`. Default `0.25 s`.
+    /// Maximum extrapolation time (seconds) beyond `send_timestamp_ms`. Default `0.4 s`.
     pub max_extrapolate_s: f32,
     /// Fraction of the velocity delta applied per frame when `carinput` drives
     /// the wheels (lets engine/wheels do most of the work). Default `0.35`.
@@ -726,6 +732,26 @@ pub fn compute_vehicle_blend(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extrapolation_runs_full_speed_then_fades_smoothly_to_a_hold() {
+        use super::*;
+        assert_eq!(extrapolation_fade(0.1, MAX_EXTRAPOLATE_S), (0.1, 1.0), "normal latency: full speed");
+        let (mid, k) = extrapolation_fade(0.275, MAX_EXTRAPOLATE_S);
+        assert!((k - 0.5).abs() < 1e-5 && mid > 0.15 && mid < 0.275, "half way through the fade");
+        let (end, k_end) = extrapolation_fade(0.4, MAX_EXTRAPOLATE_S);
+        assert!((end - 0.275).abs() < 1e-5 && k_end.abs() < 1e-5);
+        assert_eq!(extrapolation_fade(5.0, MAX_EXTRAPOLATE_S), (end, 0.0), "a stall holds");
+        // Velocity never jumps: scale is continuous and falls monotonically.
+        let mut prev = 1.0;
+        for i in 0..=100 {
+            let (_, k) = extrapolation_fade(i as f32 * 0.005, MAX_EXTRAPOLATE_S);
+            assert!(k <= prev + 1e-6 && prev - k < 0.03, "{i}: {prev} -> {k}");
+            prev = k;
+        }
+        let (p, _, v, w) = project_remote_pose([0.0; 3], QUAT_IDENTITY, [10.0, 0.0, 0.0], [0.0, 0.0, 1.0], 1.0, MAX_EXTRAPOLATE_S);
+        assert!((p[0] - 2.75).abs() < 1e-4 && v == [0.0; 3] && w == [0.0; 3]);
+    }
+
     use super::*;
 
     fn kmh_to_mps(kmh: f32) -> f32 {

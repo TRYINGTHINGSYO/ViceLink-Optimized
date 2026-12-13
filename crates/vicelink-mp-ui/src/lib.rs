@@ -17,17 +17,20 @@ pub mod model;
 pub mod nameplates;
 mod duel_overlay;
 mod overlays;
+mod theme;
+#[cfg(test)]
+mod preview;
 pub mod quad;
 pub mod renderer;
 
 pub use font::{
-    COMMON_LATIN1, FONT_SIZE_LARGE_PX, FONT_SIZE_SMALL_PX, FontAtlas, FontTier, GlyphMetrics,
+    COMMON_LATIN1, DISPLAY_FROM_PX, FONT_SIZE_DISPLAY_PX, FONT_SIZE_LARGE_PX, FONT_SIZE_SMALL_PX, FontAtlas, FontTier, GlyphMetrics,
     ResolvedGlyph, TextExtent, TierMetrics, canonical_charset,
 };
 pub use input::{InputEvent, InputState, PressTimer, handle_menu_input, handle_ui_input};
 pub use layout::{LayoutOutput, Rect, build_layout, resolution_scale};
 pub use model::{
-    ConfirmDialog, DeathCard, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
+    ConfirmDialog, DeathCard, NoticePhase, NoticeView, ServerNotice, format_countdown, NOTICE_RECONNECTING_MS, NOTICE_RESTARTING_MS, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
     MenuItemKind, MenuPage, MenuPlacement, ServerEntry, TextInputField, UiAction, UiState, PlayerBanner, VoiceRow,
 };
 pub use nameplates::{
@@ -37,7 +40,7 @@ pub use nameplates::{
     truncate_nameplate_label, truncate_nameplate_label_to,
 };
 pub use quad::{
-    ATLAS_BYTE_SIZE, ATLAS_HEIGHT, ATLAS_WIDTH, FLAG_TEXT_SHADOW, INSTANCE_RING_BYTES,
+    ATLAS_BYTE_SIZE, ATLAS_HEIGHT, ATLAS_WIDTH, FLAG_GRADIENT, FLAG_OUTLINE, FLAG_ROUNDED, FLAG_SOFT, FLAG_TEXT_SHADOW, INSTANCE_RING_BYTES,
     INSTANCE_RING_SLOTS, MAX_QUADS, QuadInstance, Rgba, pack_uv_norm,
 };
 pub use renderer::{
@@ -55,7 +58,8 @@ mod tests {
         assert_eq!(atlas.width(), ATLAS_WIDTH);
         assert_eq!(atlas.height(), ATLAS_HEIGHT);
         assert_eq!(atlas.pixels().len(), ATLAS_BYTE_SIZE);
-        assert_eq!(ATLAS_BYTE_SIZE, 32 * 1024);
+        // 0.15.0: 512 x 256 (128 KiB) to hold the 30 px semibold display tier.
+        assert_eq!(ATLAS_BYTE_SIZE, 128 * 1024);
 
         // Verify 2×2 opaque white texel at (0, 0)..(2, 2) and 1 px transparent gutter.
         let w = atlas.width() as usize;
@@ -83,13 +87,12 @@ mod tests {
             }
         }
 
-        // Large tier must contain all ASCII + middle dot `·`.
+        // Large and display tiers must contain all ASCII + middle dot `·`.
         for code in 0x20u8..=0x7Eu8 {
             let ch = code as char;
-            assert!(
-                atlas.glyph_in_tier(FontTier::Large, ch).is_some(),
-                "missing large ASCII glyph {ch:?}"
-            );
+            for tier in [FontTier::Large, FontTier::Display] {
+                assert!(atlas.glyph_in_tier(tier, ch).is_some(), "missing {tier:?} ASCII glyph {ch:?}");
+            }
         }
         assert!(
             atlas.glyph_in_tier(FontTier::Large, '·').is_some(),
@@ -98,7 +101,7 @@ mod tests {
 
         // No two placed glyph rectangles across both tiers may overlap each other or (0..2, 0..2).
         let mut rects: Vec<(u16, u16, u16, u16)> = vec![(0, 0, 2, 2)];
-        for tier in [FontTier::Small, FontTier::Large] {
+        for tier in [FontTier::Small, FontTier::Large, FontTier::Display] {
             for ch in canonical_charset() {
                 if let Some(g) = atlas.glyph_in_tier(tier, ch)
                     && g.width > 0
@@ -116,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn builtin_atlas_is_32kib_valid_and_non_overlapping() {
+    fn builtin_atlas_is_valid_and_non_overlapping() {
         let atlas = FontAtlas::builtin();
         assert_atlas_invariants(&atlas);
         assert!(atlas.measure_text(14.0, "46 ms · 3/8 · Host: Tide").width > 0.0);
@@ -125,13 +128,18 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn segoe_ui_gdi_bake_fits_32kib_atlas() {
+    fn segoe_ui_gdi_bake_fits_the_atlas_with_all_three_tiers() {
         let atlas = FontAtlas::bake_segoe_ui().expect("Segoe UI GDI bake must succeed on Windows");
         assert_atlas_invariants(&atlas);
         // Verify real non-zero antialiased alpha pixels were written beyond the white block.
         let non_zero = atlas.pixels().iter().filter(|&&b| b > 0).count();
         assert!(non_zero > 500, "expected rasterized Segoe UI coverage, got {non_zero} px");
         assert!(atlas.measure_text(14.0, "46 ms · 3/8 · Host: Tide").width > 80.0);
+        // Every canonical char also has a display glyph (Latin-1 fits too at 512 x 256).
+        let missing: Vec<char> = canonical_charset().into_iter().filter(|&c| atlas.glyph_in_tier(FontTier::Display, c).is_none()).collect();
+        assert!(missing.is_empty(), "display tier missing {missing:?}");
+        assert_eq!(atlas.choose_tier(28.0).0, FontTier::Display);
+        assert_eq!(atlas.choose_tier(18.0).0, FontTier::Large);
     }
 
     #[test]
@@ -164,6 +172,30 @@ mod tests {
         let trunc = atlas.truncate_to_width(14.0, "Very Long Server Name That Should Truncate", 100.0);
         assert!(trunc.ends_with("..."));
         assert!(atlas.measure_text(14.0, &trunc).width <= 100.5);
+    }
+
+    #[test]
+    fn server_notice_banner_sits_above_the_pill_and_scales() {
+        let atlas = FontAtlas::builtin();
+        let n = ServerNotice::starting("Server update", "New build", 0, 60);
+        for (w, h) in [(1280u32, 720u32), (1920, 1080), (3840, 2160)] {
+            let mut state = UiState::new();
+            let live = StatusPill { state: PillState::Live, title: "Sunset".into(), players: Some((3, 8)), ..Default::default() };
+            state.set_hud(Hud::new("", "").with_ping(Some(40)).with_status(live).with_server_notice(Some(&n), 30_000));
+            let out = build_layout(&state, &atlas, w, h);
+            let pill = out.hud_top_left.expect("pill still shown");
+            let s = resolution_scale(h);
+            // Banner (92 px tall at 1080p) + gap: the pill starts under it.
+            assert!(pill.y >= ((10.0 + 92.0 + 8.0) * s).floor() - 1.0, "{w}x{h}: pill at {}", pill.y);
+            for q in &out.quads {
+                assert!(q.pos_px[0] >= -1.0 && q.pos_px[1] >= -1.0 && q.pos_px[0] + q.size_px[0] <= w as f32 + 1.0, "{w}x{h}: {:?}", q.pos_px);
+            }
+        }
+        // Gone after the reconnect window: the pill moves back to the top.
+        let mut state = UiState::new();
+        let live = StatusPill { state: PillState::Live, title: "Sunset".into(), ..Default::default() };
+        state.set_hud(Hud::new("", "").with_status(live).with_server_notice(Some(&n), 10_000_000));
+        assert_eq!(build_layout(&state, &atlas, 1920, 1080).hud_top_left.unwrap().y, 10.0);
     }
 
     #[test]
@@ -204,13 +236,13 @@ mod tests {
             assert!((out.scale - expected_scale).abs() < 1e-3);
             assert!(!out.quads.is_empty());
 
-            // 0.13.0: the status is one glass pill at the top centre (pill + accent line).
-            assert_eq!(out.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 2, "pill and its accent line");
+            // 0.15.0: one glass pill at the top centre: shadow, fill and hairline outline.
+            assert_eq!(out.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 3, "pill shadow, fill, outline");
             let _ = (exp_x, exp_y);
 
             let tl = out.hud_top_left.expect("top_left bounds");
             assert!((tl.x + tl.w / 2.0 - vw as f32 / 2.0).abs() <= 1.0, "status centred at {vw}x{vh}");
-            assert_eq!(tl.y, (8.0 * expected_scale).round(), "status y at {vw}x{vh}");
+            assert_eq!(tl.y, (10.0 * expected_scale).round(), "status y at {vw}x{vh}");
             assert!(tl.w > prev_tl_w, "top_left text should scale up with resolution");
             prev_tl_w = tl.w;
 
@@ -234,7 +266,7 @@ mod tests {
         // With ping: 4 signal bars inside the pill, still centred.
         state.set_hud(Hud::connected(46, 3, 8, "Tide", "1.0.0"));
         let out = build_layout(&state, &atlas, 1920, 1080);
-        assert_eq!(out.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 6);
+        assert_eq!(out.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 7);
         let tl = out.hud_top_left.expect("top_left");
         assert!((tl.x + tl.w / 2.0 - 960.0).abs() <= 1.0);
     }
@@ -256,8 +288,8 @@ mod tests {
         let pill = out.hud_top_left.expect("pill");
         assert!((pill.x + pill.w / 2.0 - 960.0).abs() <= 1.0, "centred");
         let rounded = |o: &LayoutOutput| o.quads.iter().filter(|q| q.flags & quad::FLAG_ROUNDED != 0).count();
-        // Pill, status dot, HOST tag, event line.
-        assert_eq!(rounded(&out), 4);
+        // 0.15.0: pill (shadow, fill, outline), dot and its halo, 4 signal bars, HOST chip, event line.
+        assert_eq!(rounded(&out), 11);
         let below = out.quads.iter().filter(|q| q.pos_px[1] > pill.bottom()).count();
         assert!(below > 0, "the event line sits under the pill");
 
@@ -266,7 +298,7 @@ mod tests {
             let s = StatusPill { state: st, title: "Kicked by host".into(), ..StatusPill::default() };
             state.set_hud(Hud::new("", "").with_status(s));
             let o = build_layout(&state, &atlas, 1920, 1080);
-            assert_eq!(rounded(&o), 2, "{st:?}: pill and dot");
+            assert_eq!(rounded(&o), 5, "{st:?}: pill (3) and dot with halo (2)");
             assert!(o.hud_top_left.expect("pill").w < pill.w);
         }
         assert_eq!(format_elapsed(724), "12:04");
@@ -573,9 +605,14 @@ mod tests {
             .iter()
             .filter(|q| q.uv_min == white_uv && !q.is_shadowed_text())
             .count();
-        // Editing adds the 1px underline accent + 1px cursor bar rects, and the key bar shows a
-        // third key cap (Enter / Ctrl+V / Esc against Enter / Esc; 0.14.0 has no Move hint).
-        assert_eq!(rects_editing, rects_before + 3);
+        // 0.15.0: editing rings the box in rose (outline) and shows a rose caret; neither is
+        // drawn before editing. (Key caps are now rounded shapes, so plain-rect counts no longer
+        // tell the editing state apart.)
+        let accent_ring = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags & quad::FLAG_OUTLINE != 0 && Rgba::from_u32(q.rgba) == crate::theme::ACCENT_LINE);
+        let caret = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags == 0 && q.uv_min == white_uv && Rgba::from_u32(q.rgba) == crate::theme::ACCENT);
+        assert!(!accent_ring(&before_edit) && !caret(&before_edit));
+        assert!(accent_ring(&while_editing) && caret(&while_editing));
+        assert!(rects_editing > rects_before);
     }
 
     #[test]
@@ -700,14 +737,13 @@ mod tests {
         assert!(out_1080.quads.len() <= MAX_QUADS);
         assert!(out_4k.quads.len() <= MAX_QUADS);
 
-        // Inverted selection bar fill should be present, plus crisp unshadowed glyphs.
+        // 0.15.0: the selected card is a rounded rose tint (rows were inverted pink before),
+        // plus crisp unshadowed glyphs.
         let white_uv = atlas.white_uv();
-        let has_inverted_sel_bar = out_1080.quads.iter().any(|q| {
-            q.uv_min == white_uv
-                && !q.is_shadowed_text()
-                && Rgba::from_u32(q.rgba) == Rgba::new(255, 132, 182, 250)
+        let has_sel_card = out_1080.quads.iter().any(|q| {
+            q.flags & quad::FLAG_ROUNDED != 0 && q.flags & quad::FLAG_OUTLINE == 0 && Rgba::from_u32(q.rgba) == crate::theme::ACCENT_SOFT
         });
-        assert!(has_inverted_sel_bar, "expected the neon selection row");
+        assert!(has_sel_card, "expected the rose selection card");
 
         let has_unshadowed_glyphs = out_1080
             .quads
@@ -730,8 +766,14 @@ mod tests {
             .iter()
             .filter(|q| q.uv_min == white_uv && !q.is_shadowed_text())
             .count();
-        // Underline + cursor, and the editing key bar's third key cap.
-        assert_eq!(rects_editing, rects_before + 3);
+        // 0.15.0: editing rings the box in rose (outline) and shows a rose caret; neither is
+        // drawn before editing. (Key caps are now rounded shapes, so plain-rect counts no longer
+        // tell the editing state apart.)
+        let accent_ring = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags & quad::FLAG_OUTLINE != 0 && Rgba::from_u32(q.rgba) == crate::theme::ACCENT_LINE);
+        let caret = |o: &LayoutOutput| o.quads.iter().any(|q| q.flags == 0 && q.uv_min == white_uv && Rgba::from_u32(q.rgba) == crate::theme::ACCENT);
+        assert!(!accent_ring(&before_edit) && !caret(&before_edit));
+        assert!(accent_ring(&while_editing) && caret(&while_editing));
+        assert!(rects_editing > rects_before);
     }
 
     #[test]

@@ -98,6 +98,41 @@ impl PoseRelayTiers {
     }
 }
 
+/// Area of interest for `PlayerState` / `VehicleState` relay: each observer gets a state at a rate
+/// set by its distance to the subject. Far players are thinned, never cut, so map blips still move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StateRelayTiers {
+    /// Every update up to this distance (default `60 m`).
+    pub full_m: f32,
+    /// ~10 Hz up to this distance (default `150 m`).
+    pub mid_m: f32,
+    /// ~5 Hz up to this distance (default `400 m`); ~1 Hz beyond.
+    pub far_m: f32,
+}
+
+impl Default for StateRelayTiers {
+    fn default() -> Self {
+        Self { full_m: 60.0, mid_m: 150.0, far_m: 400.0 }
+    }
+}
+
+impl StateRelayTiers {
+    /// Shortest gap between two states relayed to an observer `distance_m` away. Each is a little
+    /// under the nominal period so a 30 Hz stream with jitter still yields 10 / 5 / 1 Hz.
+    pub fn min_interval(&self, distance_m: f32) -> Duration {
+        let ms = if !distance_m.is_finite() || distance_m <= self.full_m {
+            0
+        } else if distance_m <= self.mid_m {
+            90
+        } else if distance_m <= self.far_m {
+            190
+        } else {
+            990
+        };
+        Duration::from_millis(ms)
+    }
+}
+
 /// Optional culling hook deciding whether a state update at `subject_pos` from `sender_id`
 /// should be relayed to `recipient_id` (whose last known position is `recipient_pos`).
 ///
@@ -265,8 +300,12 @@ pub struct Config {
     pub relay_filter: RelayFilterSlot,
     /// Distance-tiered relay schedule for `PlayerPose` (`30/15/10/0 Hz` at `25/60/120 m`).
     pub pose_tiers: PoseRelayTiers,
+    /// Distance-tiered relay rate for player and vehicle states (full / 10 / 5 / 1 Hz).
+    pub state_tiers: StateRelayTiers,
     /// Logger sink (always emits via [`log`]; optional in-process callback).
     pub logger: Logger,
+    /// Dedicated server: days of daily log files kept in `logs/` next to the INI (0 = no files).
+    pub log_days: u32,
 }
 
 impl Default for Config {
@@ -315,7 +354,9 @@ impl Default for Config {
             max_relay_distance_m: None,
             relay_filter: RelayFilterSlot::default(),
             pose_tiers: PoseRelayTiers::default(),
+            state_tiers: StateRelayTiers::default(),
             logger: Logger::new(),
+            log_days: 14,
         }
     }
 }
@@ -382,6 +423,10 @@ teleport = ask
 ; set this to use another list service, e.g. https://gottwoapples.example.workers.dev
 ; accounts_url =
 
+; Dedicated server: keep a log file per day in logs/ next to this file, for this many days
+; (0 = no log files, only the console).
+log_days = 14
+
 [network]
 ; Host through a bundled Cloudflare Tunnel (cloudflared) so friends join a trycloudflare.com URL
 ; without exposing your public IP or forwarding router ports.
@@ -393,6 +438,11 @@ tunnel = false
 ; cloudflared =
 ; Optional: automatically ask the router to forward the UDP port via UPnP (ignored when tunnel = true).
 upnp = false
+; Movement of other players and cars is sent at full rate within relay_full_m metres, about 10 times
+; a second within relay_10hz_m, 5 times within relay_5hz_m, and once a second beyond (never cut).
+relay_full_m = 60
+relay_10hz_m = 150
+relay_5hz_m = 400
 ";
 
 pub fn parse_bool(s: &str) -> Option<bool> {
@@ -577,6 +627,9 @@ impl Config {
             "upnp" => {
                 self.upnp = parse_bool(v).ok_or_else(|| format!("upnp: true or false, not {v}"))?;
             }
+            "log_days" => {
+                self.log_days = v.trim().parse().ok().filter(|d| *d <= 3650).ok_or_else(|| format!("log_days: 0 to 3650, not {v}"))?;
+            }
             "max_relay_distance_m" | "stream_radius" => {
                 let trimmed = v.trim();
                 if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("none") || trimmed == "0" {
@@ -589,6 +642,18 @@ impl Config {
                         return Err(format!("{key}: must be 10..=100000 or off"));
                     }
                     self.max_relay_distance_m = Some(dist);
+                }
+            }
+            "relay_full_m" | "relay_10hz_m" | "relay_5hz_m" => {
+                let d: f32 = v.trim().parse().map_err(|_| format!("{key}: not a number: {v}"))?;
+                if !d.is_finite() || !(0.0..=100_000.0).contains(&d) {
+                    return Err(format!("{key}: must be 0..=100000"));
+                }
+                let t = &mut self.state_tiers;
+                match key.to_ascii_lowercase().as_str() {
+                    "relay_full_m" => t.full_m = d,
+                    "relay_10hz_m" => t.mid_m = d,
+                    _ => t.far_m = d,
                 }
             }
             other => return Err(format!("unknown setting: {other}")),
@@ -656,6 +721,20 @@ mod tests {
         assert!(!cfg.upnp);
         assert!(!cfg.public);
         assert!(cfg.max_relay_distance_m.is_none());
+        assert_eq!(cfg.state_tiers, StateRelayTiers::default());
+    }
+
+    #[test]
+    fn state_relay_tiers_thin_by_distance_and_are_configurable() {
+        let t = StateRelayTiers::default();
+        assert_eq!(t.min_interval(59.0), Duration::ZERO);
+        assert_eq!(t.min_interval(100.0), Duration::from_millis(90));
+        assert_eq!(t.min_interval(399.0), Duration::from_millis(190));
+        assert_eq!(t.min_interval(5_000.0), Duration::from_millis(990), "far is thinned, not cut");
+        let mut cfg = Config::default();
+        assert!(cfg.apply_ini("relay_full_m = 30\nrelay_10hz_m = 80\nrelay_5hz_m = 200").is_empty());
+        assert_eq!(cfg.state_tiers, StateRelayTiers { full_m: 30.0, mid_m: 80.0, far_m: 200.0 });
+        assert!(cfg.set("relay_5hz_m", "far").is_err());
     }
 
     #[test]

@@ -1,5 +1,7 @@
 # Build context is the repository root; send only what the server image needs.
 *
+!Cargo.lock
 !crates/vicelink-mp-proto/
 !mp-server/
 **/target/
+mp-server/deploy/.env
