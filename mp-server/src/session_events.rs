@@ -82,6 +82,8 @@ pub enum SessionEvent {
     /// Attachment keys past the first [`MAX_LINE_KEYS`] of the `GiveWeapon` / `DropSpawn` line
     /// that follows (`caps::ECONOMY_KEYS`); the receiver appends them to that line's keys.
     MoreKeys { keys: Vec<u32> },
+    /// The server restarts for an update in `secs` seconds, for `reason` (`0`: cancelled).
+    UpdateNotice { secs: u32, reason: String },
 }
 
 /// Most attachment keys one `$VLMP:EG` / `$VLMP:EDS` line (or a `/drop` command) carries
@@ -193,6 +195,11 @@ pub fn encode_nearby(from: u16, text: &str) -> EventPayload {
 
 pub fn encode_info(text: &str) -> EventPayload {
     text_event(format!("{PREFIX}I:"), text)
+}
+
+/// The update countdown: restart in `secs` s (`0` = cancelled), reason shown on the banner.
+pub fn encode_update_notice(secs: u32, reason: &str) -> EventPayload {
+    text_event(format!("{PREFIX}U:{secs}:"), reason)
 }
 
 pub fn encode_teleport(to: u16, pos: [f32; 3]) -> EventPayload {
@@ -505,6 +512,10 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             let (id, taker) = body.split_once(':')?;
             Some(SessionEvent::DropGone { id: id.parse().ok()?, taker: taker.parse().ok()? })
         }
+        "U" => {
+            let (secs, reason) = body.split_once(':')?;
+            Some(SessionEvent::UpdateNotice { secs: secs.parse().ok()?, reason: unescape_field(reason)? })
+        }
         "S" => Some(SessionEvent::SpawnPoints(
             body.split(';').filter(|s| !s.is_empty()).map(parse_point).collect::<Option<Vec<_>>>()?,
         )),
@@ -582,6 +593,8 @@ mod tests {
         assert_eq!(d(encode_give_weapon(7, &[])), Some(SessionEvent::GiveWeapon { weapon: 7, keys: vec![] }));
         assert_eq!(d(encode_take_weapon(0)), Some(SessionEvent::TakeWeapon { weapon: 0 }));
         assert_eq!(d(encode_drop_gone(9, 0)), Some(SessionEvent::DropGone { id: 9, taker: 0 }));
+        assert_eq!(d(encode_update_notice(60, "New version: a:b")), Some(SessionEvent::UpdateNotice { secs: 60, reason: "New version: a:b".into() }));
+        assert_eq!(d(encode_update_notice(0, "")), Some(SessionEvent::UpdateNotice { secs: 0, reason: String::new() }));
         let many: Vec<u32> = (0..40).map(|i| 0xf000_0000 + i).collect();
         let spawn = encode_drop_spawn(u32::MAX, 65535, 0xffff_ffff, [-12345.678, 9999.99, -100.0], &many);
         let EventPayload::Chat { text } = &spawn else { panic!() };

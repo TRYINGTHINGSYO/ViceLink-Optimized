@@ -795,6 +795,13 @@ fn run_ui_input_loop(
             step_fx
         };
 
+        if fx.session_action.is_none()
+            && let Some(addr) = ctrl.take_rejoin(host_mgr.is_hosting())
+        {
+            logger.important("[server] update restart: joining the server again");
+            fx.session_action = Some(crate::menu::MenuSessionAction::Join(addr));
+        }
+
         if let Some(cmd) = duel_cmd
             && fx.session_action.is_none()
         {

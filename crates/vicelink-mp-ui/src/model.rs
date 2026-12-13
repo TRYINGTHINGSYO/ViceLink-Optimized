@@ -72,7 +72,7 @@ pub fn format_elapsed(s: u32) -> String {
 pub const NOTICE_RESTARTING_MS: u64 = 5_000;
 /// How long it then says "Reconnecting…" before it dismisses itself (the mod can clear it
 /// sooner, as soon as the session is back).
-pub const NOTICE_RECONNECTING_MS: u64 = 60_000;
+pub const NOTICE_RECONNECTING_MS: u64 = 120_000;
 /// The banner slides down from above the screen over this long when it appears.
 pub const NOTICE_SLIDE_MS: u64 = 250;
 

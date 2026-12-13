@@ -15,7 +15,7 @@ use vicelink_mp_proto::{EventPayload, caps};
 
 use super::{Datagram, Server};
 use crate::config::TeleportMode;
-use crate::session_events::{encode_emote, encode_info, encode_nearby, encode_teleport, encode_teleport_ask, encode_whisper};
+use crate::session_events::{encode_emote, encode_info, encode_nearby, encode_teleport, encode_teleport_ask, encode_update_notice, encode_whisper};
 
 /// How long a `/tp` ask waits for `/accept`.
 pub const TELEPORT_ASK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
@@ -597,6 +597,7 @@ impl Server {
                 self.cfg.logger.info(format!("[admin] {me} cancelled the update countdown"));
                 let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
                 for id in ids {
+                    out.extend(self.send_event(id, 0, encode_update_notice(0, ""), now));
                     out.extend(self.tell(id, "[Server] Update cancelled", now));
                 }
                 out.extend(self.tell(sender, "Update countdown cancelled", now));
@@ -616,11 +617,15 @@ impl Server {
     /// Tells everyone a restart is coming. The single place restart notices go out (a later
     /// version may send a countdown event here instead of a chat line).
     pub fn broadcast_restart_notice(&mut self, seconds_left: u32, reason: &str, now: Instant) -> Vec<Datagram> {
+        // The banner counts down by itself; each mark re-syncs it. Chat keeps a line only at 10 s and up.
         let text = format!("[Server] Server update in {seconds_left} s: {reason}");
         let ids: Vec<u16> = self.clients.iter().map(|c| c.id).collect();
         let mut out = Vec::new();
         for id in ids {
-            out.extend(self.tell(id, &text, now));
+            out.extend(self.send_event(id, 0, encode_update_notice(seconds_left, reason), now));
+            if seconds_left >= 10 {
+                out.extend(self.tell(id, &text, now));
+            }
         }
         out
     }

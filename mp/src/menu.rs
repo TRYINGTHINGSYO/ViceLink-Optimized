@@ -259,6 +259,8 @@ pub struct MpMenuController {
     clock_shown: Option<u32>,
     /// Server-update countdown banner (0.15.0), on the [`crate::input::monotonic_ms`] clock.
     server_notice: Option<vicelink_mp_ui::ServerNotice>,
+    /// Last automatic rejoin attempt after an update restart (`monotonic_ms`).
+    rejoin_tried_ms: Option<u64>,
 }
 
 impl MpMenuController {
@@ -294,6 +296,7 @@ impl MpMenuController {
             connected_since: None,
             clock_shown: None,
             server_notice: None,
+            rejoin_tried_ms: None,
         };
         ctrl.sync_character_pages();
         ctrl.sync_account_page();
@@ -781,6 +784,21 @@ impl MpMenuController {
     /// Redraws the HUD when the status pill's clock moves to the next second, or when the
     /// server-update banner changes (bar, seconds, phase).
     pub fn hud_clock_tick(&mut self) {
+        if let Some((secs, reason)) = crate::toasts::take_update_notice() {
+            if secs == 0 {
+                self.clear_server_notice();
+            } else {
+                self.show_server_notice("Server update", &reason, secs);
+            }
+        }
+        // Back on the server after the restart: the banner's job is done.
+        let now = crate::input::monotonic_ms();
+        if self.session.is_connected()
+            && self.server_notice.as_ref().is_some_and(|n| n.phase(now) != Some(vicelink_mp_ui::NoticePhase::Countdown))
+        {
+            self.rejoin_tried_ms = None;
+            self.clear_server_notice();
+        }
         if self.session.is_connected() && self.session_secs() != self.clock_shown {
             self.refresh_hud();
         } else if let Some(n) = &self.server_notice {
@@ -799,8 +817,32 @@ impl MpMenuController {
     /// calls this is wired separately.
     pub fn show_server_notice(&mut self, title: &str, reason: &str, secs: u32) {
         let now = crate::input::monotonic_ms();
+        let ends = now + u64::from(secs) * 1000;
+        // Each server mark re-syncs the count; within 1.5 s keep the running banner (its bar).
+        if let Some(n) = &self.server_notice
+            && n.phase(now) == Some(vicelink_mp_ui::NoticePhase::Countdown)
+            && n.reason == reason
+            && n.ends_at_ms.abs_diff(ends) < 1500
+        {
+            return;
+        }
         self.server_notice = Some(vicelink_mp_ui::ServerNotice::starting(title, reason, now, secs));
         self.refresh_hud();
+    }
+
+    /// After an update restart, while the banner says "Restarting…"/"Reconnecting…": the server
+    /// to rejoin every 5 s (a joined player only; a host's own server is not restarting).
+    pub fn take_rejoin(&mut self, hosting: bool) -> Option<String> {
+        let now = crate::input::monotonic_ms();
+        let waiting = self.server_notice.as_ref().and_then(|n| n.phase(now)).is_some_and(|p| p != vicelink_mp_ui::NoticePhase::Countdown);
+        if hosting || !waiting || self.session.is_connected() || self.session.is_connecting() || self.config.last_server.is_empty() {
+            return None;
+        }
+        if self.rejoin_tried_ms.is_some_and(|t| now.saturating_sub(t) < 5000) {
+            return None;
+        }
+        self.rejoin_tried_ms = Some(now);
+        Some(self.config.last_server.clone())
     }
 
     /// Removes the server-update banner (update cancelled, or back online).
@@ -2901,6 +2943,24 @@ mod tests {
         ctrl.apply_action(UiAction::ChoiceChanged { id: "duel_weapons".into(), index: 1, value: String::new() }, &mut fx);
         assert!(!ctrl.config.duel_own_weapons);
         assert!(matches!(fx.session_action, Some(MenuSessionAction::SendChat(ref t)) if t == "/duelrules 5 0 60 set"));
+    }
+
+    #[test]
+    fn update_notice_shows_cancels_and_rejoins_only_after_the_restart() {
+        let mut ctrl = test_controller();
+        ctrl.config.last_server = "203.0.113.5:27460".into();
+        crate::toasts::set_update_notice(60, "New version".into());
+        ctrl.hud_clock_tick();
+        assert_eq!(ctrl.server_notice.as_ref().map(|n| n.reason.as_str()), Some("New version"));
+        assert_eq!(ctrl.take_rejoin(false), None, "no rejoin while counting down");
+        crate::toasts::set_update_notice(0, String::new());
+        ctrl.hud_clock_tick();
+        assert!(ctrl.server_notice.is_none(), "cancel clears the banner");
+        // The count is over: rejoin the last server, at most every 5 s, never as the host.
+        ctrl.server_notice = Some(vicelink_mp_ui::ServerNotice { title: "Server update".into(), reason: "x".into(), starts_at_ms: 0, ends_at_ms: 0 });
+        assert_eq!(ctrl.take_rejoin(true), None);
+        assert_eq!(ctrl.take_rejoin(false).as_deref(), Some("203.0.113.5:27460"));
+        assert_eq!(ctrl.take_rejoin(false), None);
     }
 
     #[test]

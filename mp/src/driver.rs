@@ -483,6 +483,16 @@ impl SessionDriver {
                             crate::chat::push_line(&format!("{} (nearby)", name(from)), &text, now);
                         }
                         Sev::Info { text } => crate::chat::push_line("Server", &text, now),
+                        Sev::UpdateNotice { secs, reason } => {
+                            if let Some(l) = self.logger.as_ref() {
+                                if secs == 0 {
+                                    l.important("[server] update countdown cancelled");
+                                } else {
+                                    l.important(format!("[server] update in {secs} s: {reason}"));
+                                }
+                            }
+                            crate::toasts::set_update_notice(secs, reason);
+                        }
                         Sev::SpawnPoints(points) => {
                             if let Some(l) = self.logger.as_ref() {
                                 l.info(format!("[character] server spawn points: {}", points.len()));
