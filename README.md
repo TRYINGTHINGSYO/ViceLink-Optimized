@@ -31,6 +31,7 @@ Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, 
 | [Controls](#controls) | Keys and controller |
 | [Features](#features) | What the mod does |
 | [Status](#status) | What works, what is in testing, known issues |
+| [Roadmap](#roadmap) | Where Vice Link is going, on the way to 1.0 |
 | [Hosting](#hosting) | In game, dedicated server, server list |
 | [Reporting bugs](#reporting-bugs) | Which logs to send |
 | [Building from source](#building-from-source) | Rust toolchain, tests |
@@ -134,6 +135,26 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 - With the **Duel Set** option, its weapons stay in your inventory after the duel: this game build has no proven call that removes one weapon, and a wrong guess could take your own weapons too. That's why your own weapons are the default.
 - The invite chime is made by the mod (no game UI sound could be confirmed for this build).
 - Weapon icons need `icons.rgba`, built from your own game files. It isn't shipped, so without it weapons show as text.
+
+---
+
+## Roadmap
+
+**Where we are:** `0.12.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list. Every `0.x` release is a test build that fixes what the last test session showed.
+
+**Version 1.0** comes when every step below works in real sessions, not only in tests.
+
+| Step | What it brings | State |
+|---|---|---|
+| **0. A calm, stable world** | Nothing vanishes in front of you, trains run normally, no ghost police cars | 🧪 In `0.12.0`, in testing |
+| **1. Your account** | Sign in once (Fluxer) and keep your character, look and stats on every server | 🔧 Next |
+| **2. One shared world** | The server splits the map into areas. Everyone near you sees the same people, loaded bit by bit with safe limits, so nothing freezes or crashes | 📐 Designed |
+| **3. Shared traffic and police** | The same cars, drivers and police for everyone, with their real looks | 📐 Designed |
+| **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 📐 Designed |
+| **5. Homes** | Buy a house or an apartment, see it on the map, store what you own, and come back to it every session | 📐 Designed |
+| **6. Shared trains** | The same trains for everyone, on time and in the same place | 📐 Designed |
+
+**What we aim for:** a living Vice City online, where you and your friends share the same streets, keep what you earn and have a place to call home. Free, open-source and safe: when you host by link, your IP stays hidden.
 
 ---
 
