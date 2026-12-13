@@ -1687,16 +1687,6 @@ impl SyncModule for PlayerSyncModule {
                     if let Some(l) = self.remote_loadouts.get_mut(&player_id) {
                         l.give_next(log, gt, &ped_ctx, (player_id, name), (copy_ped, copy_ent_id));
                     }
-                    let held = sampled.state.weapon_hash;
-                    if held != 0
-                        && let Some(keys) = crate::economy::copy_mods_due(player_id, copy_ped, held, ctx.now)
-                        && let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, copy_ped)
-                        && let Some(obj) = vicelink_game::weapon_mods::weapon_object(gt, ped_ctx.base, h)
-                        && vicelink_game::weapon_mods::add_mods(gt, ped_ctx.base, obj, &keys)
-                    {
-                        log_line(log, format!("[economy] copy of '{name}' (#{player_id}): {} attachments on {}", keys.len(), crate::weapons::display_name(held)));
-                        crate::economy::copy_mods_applied(player_id, copy_ped, held, keys, ctx.now);
-                    }
                 }
                 if pvp {
                     let near = dist_3d(self.local_pos, sampled.state.pos)
@@ -3894,7 +3884,6 @@ fn tick_local_economy(
     objects: Option<&vicelink_game::pools::PoolIndex>,
     ctx: &TickCtx<'_>,
 ) -> bool {
-    use vicelink_game::natives::{self, Arg, rva};
     use vicelink_game::weapon_mods as wm;
     if crate::economy::balance().is_none() {
         return false;
@@ -3904,42 +3893,14 @@ fn tick_local_economy(
     let send = |cmd: String| send_economy(log, ctx, cmd);
     if let Some((w, keys)) = crate::economy::next_grant(now) {
         let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, local.entity, local.entity_id, w);
-        log_line(log, format!("[economy] server gave {} ({} attachments): {r:?}", crate::weapons::display_name(w), keys.len()));
-        if !keys.is_empty() {
-            // Attachments go on the weapon object, which exists only in hand.
-            let _ = natives::call(
-                gt,
-                ped_ctx.base,
-                ped_ctx.rvas.get("native.set_current_ped_weapon").unwrap_or(rva::SET_CURRENT_PED_WEAPON),
-                &[Arg::Handle(h), Arg::U32(w), Arg::Bool(true), Arg::I32(0), Arg::Bool(false), Arg::Bool(false), Arg::I32(0)],
-            );
-        }
-    }
-    if let Some((w, keys)) = crate::economy::pending_mods(now)
-        && vicelink_game::ped::read_ped_weapon_hash(gt, ped_ctx, local.entity_id) == w
-        && let Some(obj) = wm::weapon_object(gt, ped_ctx.base, h)
-    {
-        let ok = wm::add_mods(gt, ped_ctx.base, obj, &keys);
-        log_line(log, format!("[economy] {} attachments on {}: {}", keys.len(), crate::weapons::display_name(w), if ok { "on" } else { "the game refused" }));
-        crate::economy::pending_mods_done();
+        // Attachments are not put on: the only way to reach the weapon object drops it (0.16.0).
+        log_line(log, format!("[economy] server gave {} ({} saved attachments, not put on): {r:?}", crate::weapons::display_name(w), keys.len()));
     }
     if let Some(w) = crate::economy::next_take(now) {
         let all: Vec<u32> = if w == 0 { before.to_vec() } else { vec![w] };
         for t in all {
             let ok = wm::remove_weapon(gt, ped_ctx.base, h, t);
             log_line(log, format!("[economy] server took {}: {}", crate::weapons::display_name(t), if ok { "gone" } else { "not carried" }));
-        }
-    }
-    if crate::economy::mods_read_due(now) {
-        let w = vicelink_game::ped::read_ped_weapon_hash(gt, ped_ctx, local.entity_id);
-        if crate::weapons::class_of(w).is_some_and(|c| c != crate::weapons::WeaponClass::Unarmed)
-            && let Some(obj) = wm::weapon_object(gt, ped_ctx.base, h)
-            && let Some(keys) = wm::read_mods(gt, ped_ctx.base, obj)
-            && keys.len() <= vicelink_mp_proto::MAX_WEAPON_MODS
-            && crate::economy::mods_changed(w, &keys)
-        {
-            log_line(log, format!("[economy] {} has {} attachments", crate::weapons::display_name(w), keys.len()));
-            let _ = ctx.outbound.send_reliable_event(EventPayload::WeaponMods { weapon: w, keys });
         }
     }
     let dead = (local.flags & ped_flag::DEAD) != 0 || (local.max_health > 0.0 && local.health <= 0.0);

@@ -4,6 +4,18 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.16.0 (Vice Link, test build) — 2026-12-13
+
+### Weapons stay in your hand
+- **Fixed:** a weapon no longer falls out of your hand a moment after you take it out, aiming or not.
+- **Fixed:** other players no longer keep losing and taking out their weapon again on your screen.
+- Weapon attachments are no longer shared with other players or put back on weapons the server returns: the only way the game gives to read them is what made the weapon fall. Attachments already saved on a server stay saved.
+
+### Under the hood
+- Everyone in a session needs 0.16.0.
+
+---
+
 ## 0.15.0 (Vice Link, test build) — 2026-12-13
 
 ### Weapons: only real drops

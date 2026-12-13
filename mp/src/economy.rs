@@ -4,8 +4,9 @@
 //! The server owns the money, the saved weapons and the weapons lying on the ground; this
 //! module only carries out what it says on our character and tells it what we did:
 //! - `GiveWeapon` / `TakeWeapon` lines go into queues the game thread works off one per tick.
-//! - Attachments of the weapon in hand are read and sent (`WeaponMods`), and put on the copies of
-//!   other players.
+//! - Attachments are neither read nor put on since 0.16.0: the only way to the weapon object
+//!   (`GET_WEAPON_OBJECT_FROM_PED`) drops the weapon from the hand. Keys already saved on the
+//!   server stay (it changes them only on a `WeaponMods` report, which we no longer send).
 //! - A drop (0.15.0) is a weapon that left our carried list while a NEW weapon object showed up on
 //!   the ground next to us (the game's own Drop in the weapon wheel). The game also moves weapons
 //!   out of a full slot into the trunk or locker, takes them in missions and on death: none of

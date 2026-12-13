@@ -2,7 +2,9 @@
 //! Weapon attachments and taking a weapon away (0.14.0), through the game's own natives.
 //!
 //! Studied in the 1.0.2.1 exe (plans/دراسة-مزامنة-المال-والأسلحة-والأغراض.md):
-//! - `GET_WEAPON_OBJECT_FROM_PED(ped)` (`0x04A87B70`) gives the weapon in hand as a handle.
+//! - **Never call** `GET_WEAPON_OBJECT_FROM_PED` (`0x04A87B70`): it runs the game's drop path
+//!   (`0x4aa9990` -> `0x5bb2730`, then `0xcb5900` and `0x1215fe0(obj, 5)`, as `MAKE_PED_DROP_WEAPON`)
+//!   and the weapon leaves the hand (0.14.0/0.15.0 logs: hand empty ~25 ms after each read).
 //! - `_GET_MODIFIER_KEYS_OF_OBJECT(obj, &array)` (`0x04A848B0` -> `0x4AAF1D0`) fills the array
 //!   the cell points at when its capacity fits (count `+0x08`, capacity `+0x0C`, element size
 //!   `+0x10`, keys from `+0x28`), else it would make a new one: ours holds [`CAPACITY`].
@@ -14,7 +16,6 @@
 use crate::entity::{GameThread, ScriptHandle};
 use crate::natives::{self, Arg};
 
-pub const GET_WEAPON_OBJECT_FROM_PED: u64 = 0x04A8_7B70;
 pub const GET_MODIFIER_KEYS_OF_OBJECT: u64 = 0x04A8_48B0;
 pub const ADD_WEAPON_OBJECT_COMPONENTS: u64 = 0x04A7_E7C0;
 pub const REMOVE_WEAPON_FROM_PED_BY_GUID: u64 = 0x04A8_D3D0;
@@ -48,13 +49,6 @@ impl KeyArray {
     }
 }
 
-/// The weapon object in `ped`'s hand (`None`: nothing in hand or the call failed).
-pub fn weapon_object(gt: &GameThread, base: u64, ped: ScriptHandle) -> Option<ScriptHandle> {
-    let h = natives::ret_handle(natives::call(gt, base, GET_WEAPON_OBJECT_FROM_PED, &[Arg::Handle(ped)])?);
-    (h.is_valid() && !h.has_unsettled_guid_lane()).then_some(h)
-}
-
-/// The attachment keys on weapon object `obj`.
 pub fn read_mods(gt: &GameThread, base: u64, obj: ScriptHandle) -> Option<Vec<u32>> {
     let arr = KeyArray::new(&[]);
     let mut cell: u64 = &*arr as *const KeyArray as u64;
