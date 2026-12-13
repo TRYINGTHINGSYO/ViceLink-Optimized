@@ -486,10 +486,12 @@ fn three_clients_relay_states_in_order_and_immediately_under_5ms() {
     assert!(!saw_stale, "stale PlayerState seq should be dropped");
 
     // Verify VehicleState is also relayed immediately preserving seq/timestamp and owner_id.
+    // A new vehicle must carry its creator's player ID in the high half.
+    let vehicle_id = (u32::from(wa.player_id) << 16) | 42;
     let v_pkt = Packet {
         header: Header::new(PacketType::VehicleState, 555, 0, 0, 77_777),
         payload: Payload::VehicleState(VehicleState {
-            net_id: 42,
+            net_id: vehicle_id,
             owner_id: 0,
             model: 0x1234_5678,
             class: VehicleClass::Wheeled,
@@ -512,7 +514,7 @@ fn three_clients_relay_states_in_order_and_immediately_under_5ms() {
             let vlat = vsent.elapsed().as_secs_f64() * 1000.0;
             assert!(vlat < 5.0, "vehicle relay latency too high: {vlat:.2} ms");
             assert_eq!(vs.owner_id, wa.player_id);
-            assert_eq!(vs.net_id, 42);
+            assert_eq!(vs.net_id, vehicle_id);
             assert_eq!(p.header.seq, 555);
             assert_eq!(p.header.timestamp_ms, 77_777);
             got_veh = true;
