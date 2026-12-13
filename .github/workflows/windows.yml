@@ -1,0 +1,40 @@
+name: Windows release checks
+on:
+  push:
+    branches: [main, develop, 'feature/**', 'fix/**', 'release/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: rustup default stable-x86_64-pc-windows-msvc
+      - run: python maintenance/project.py test
+      - run: python maintenance/project.py build
+      - name: Package validated revision
+        shell: pwsh
+        run: |
+          $summary = Join-Path $env:RUNNER_TEMP 'summary.txt'
+          "Passed the Rust workspace suite (ignored service tests excluded), UI checks and Node worker tests. Live gameplay unverified. See https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" | Set-Content $summary
+          python maintenance/project.py package --report $summary
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ViceLink-x64-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error

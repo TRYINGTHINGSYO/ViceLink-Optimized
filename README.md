@@ -1,262 +1,54 @@
-# ViceLink Optimized Sync Build 2 · 0.14.0
+# ViceLink Optimized
 
-This is a modified source fork of [NextMP/ViceLink](https://git.gtahub.st/NextMP/ViceLink) based on `c752b26`. For the other version, see [the original Build 2 source](https://github.com/TRYINGTHINGSYO/ViceLink-Optimized/tree/optimized-beta.10). Use matching multiplayer versions across the session. The upstream download links below point to stock releases.
+**v0.14.0-opt.1 Â· Experimental Â· Windows x64**
 
-- Keep reliable commands queued until the server accepts the join. Retry the first UDP handshake packets at 100 ms intervals, then return to the regular retry interval.
-- Wake the network worker when UDP data or local work arrives. Preserve capture times and discard superseded movement samples when queues back up.
-- Measure round-trip time through the other player when both clients and the server support it.
-
-This port reserves a separate feature flag for the optional two-player latency measurement. Stock 0.14.0 peers keep their existing feature flags. In-game testing on two PCs is still pending.
-
-## Build and test on Windows x64
-
-Use the stable Rust MSVC toolchain and Visual Studio C++ build tools. From the repository root, run
-
-```powershell
-cargo build --release --locked -p vicelink-mp
-cargo test --release --locked --workspace -- --test-threads=1
-```
-
-The direct UDP tests run two clients and a server locally. The loss test drops the first HELLO and WELCOME and checks that queued chat and movement still arrive.
+Modified by TRYINGTHINGSYO from [NextMP and the Vice Link contributors](https://git.gtahub.st/NextMP/ViceLink) at `c752b26`.
 
 Based on GotTwoApples by TideOPL and contributors: https://github.com/TideOPL/GotTwoApples
 
----
+A multiplayer mod for GTA VI with a modified UDP worker, movement playback and embedded server. This build targets **0.14.0, protocol 4** on Xbox Series game build **1.0.2.1** under LarpCity or VODKA. Match versions across the session.
 
-<p align="center"><img src="docs/brand/vice-link-banner.png" alt="Vice Link" width="100%"></p>
+[**Download the experimental update**](https://github.com/TRYINGTHINGSYO/ViceLink-Optimized/releases/tag/v0.14.0-opt.1) Â· [Install and roll back](INSTALL.md) Â· [All releases](https://github.com/TRYINGTHINGSYO/ViceLink-Optimized/releases) Â· [File inventory](INVENTORY.md) Â· [Changelog](CHANGELOG.md)
 
-<h1 align="center">Vice Link</h1>
+![Upstream ViceLink preview](docs/brand/vice-link-banner.png)
 
-<p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.14.0-ff78aa">
-  <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
-  <img alt="status" src="https://img.shields.io/badge/status-beta%20(testing)-ffd26e">
-  <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey">
-</p>
+## Custom changes
 
-**Vice Link is an open-source multiplayer mod that runs on LarpCity and VODKA.**
-Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, on your own server or through a private link.
+- Queue reliable events through WELCOME, retry early HELLOs and record join errors. Use socket readiness and outbound work events after the handshake.
+- Reuse encoding buffers, relay payloads and snapshots. Preserve capture and arrival timestamps. Compact stale movement independently per player and vehicle while keeping ordered events and dependent poses.
+- Prioritize player and vehicle updates under frame pressure. Schedule fresh samples up to 60 Hz on direct sessions or 30 Hz in tunnel mode. Retain valid positions when optional input fails.
+- Adapt playback delay to cadence and jitter, interpolate positions and heading, cap prediction and smooth corrections. Use both relay legs for vehicles and measure optional peer RTT in negotiated two-player sessions.
+- Exercise loss, handshake recovery, stalls, movement and driving with synthetic traces and real local sockets.
 
-> **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. Features new in 0.5.0 to 0.14.0 are **still being tested**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) .
+## Installation
 
-> **Disclaimer**
-> - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
-> - This repository **contains no game files, game assets or copyrighted game disassembly**. You **must own the game**.
-> - Don't use it to harm, harass or grief other players.
+Use a separate working 0.14.0 setup. Stop all clients and back up the DLL and data. Replace only mods/ViceLink.dll on each test PC. Keep the original beta.10 installation intact.
 
----
+## Measurements and limitations
 
-## Contents
+Historical **beta.10** tests used synthetic movement and loopback UDP. With 8 ms one-way delay and 50 â†’ 18 FPS, median position age was 131.59 ms on stock and 24.00 ms on Build 1. With 12 ms injected one-way delay, median host-to-guest worker time was 20.47 ms stock, 13.28 ms Build 1 and 13.50 ms Build 2. These endpoints exclude rendering. During a two-second blackout, Build 1's bounded prediction increased P95 age from 377.03 ms to 487.03 ms. [Method and trade-offs](INVENTORY.md).
 
-| | |
-|---|---|
-| [Install](#install) | First install and updates |
-| [Controls](#controls) | Keys and controller |
-| [Features](#features) | What the mod does |
-| [Status](#status) | What works, what is in testing, known issues |
-| [Roadmap](#roadmap) | Where Vice Link is going, on the way to 1.0 |
-| [Hosting](#hosting) | In game, dedicated server, server list |
-| [Reporting bugs](#reporting-bugs) | How to help us test, and which logs to send |
-| [Building from source](#building-from-source) | Rust toolchain, tests |
-| [Credits & license](#credits--license) | |
+A local three-client relay test intermittently missed packets during repeated runs. Both full release suites passed after updating the fixture. Two-PC join timeouts remain unconfirmed. Prioritizing movement can add game-thread work. No measured live latency improvement is claimed for 0.14.0.
 
----
+## Build from source
 
-## Install
-
-Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pick **one** zip:
-
-| File | For |
-|---|---|
-| `ViceLink-v0.14.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v0.14.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
-| `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v0.14.0-source.zip` | The source code of this release. |
-
-### First install (game closed)
-
-1. Unpack the whole FULL zip (right-click, **Extract All**).
-2. Double-click **`Install-ViceLink.cmd`** in the unpacked folder. It finds LarpCity or VODKA by itself, puts every file in the right place, and checks what the mod needs (the right game version, the Visual C++ runtime, files blocked by Windows).
-3. Start the game and press **F11** (controller: **RB + D-pad Right**).
-
-**Not working?** Play once, close the game, then run `Install-ViceLink.cmd check`: it reads the game's logs and tells you what went wrong.
-
-**By hand** (instead of step 2): copy the `mods` folder from the zip into your launcher folder. For **LarpCity** that's the folder that has `bin\` in it (not `bin\` itself); for **VODKA**, the folder that has `vodka.exe` in it.
-
-### Update (game closed)
-
-1. Unpack the UPDATE zip and double-click **`Install-ViceLink.cmd`** (or copy its `mods` folder over your launcher folder, replacing the files).
-2. Start the game. Your settings, friends and character stay as they were.
-
-> **Everyone in a session should run the same version.**
-
-### Check your download
+Install Python 3.11+, Git and Visual Studio 2022 with Desktop development with C++ and a Windows SDK. Install stable Rust for x86_64-pc-windows-msvc and Node.js 22+. Cargo uses the pinned lockfile.
 
 ```powershell
-Get-FileHash .\ViceLink-v0.14.0-FULL.zip   # compare with SHA256SUMS.txt
+python maintenance/project.py build
+python maintenance/project.py test
 ```
 
----
+## Next checks and contributions
 
-## Controls
+Priorities are synchronized two-PC recordings, controlled loss and jitter, low-FPS join recovery and vehicle ownership handoff. Compare direct UDP and tunnel mode separately.
 
-| Action | Keyboard | Controller |
-|---|---|---|
-| Menu (Server Browser, Host, Join, Players, Settings, Profile) | `F11` | `RB + D-pad Right` |
-| Chat | `]` | — |
-| Scoreboard (hold) | `~` | — |
-| Voice (hold, or Open Mic in Settings) | `N` | — |
-| Aimed player's page (1v1, teleport, friend) | `G` | — |
-| Accept / decline a 1v1 | `Y` / `X` | — |
-| Pick up a weapon another player dropped | `E` | — |
+Start a focused branch from develop. Include reproducible tests and separate simulator evidence from gameplay observations. Follow the [development guide](DEVELOPMENT.md) and [contribution guidelines](CONTRIBUTING.md). Keep game content, settings and raw connection logs out of submissions.
 
-Every key can be changed in **Settings**.
+[Upstream documentation](https://git.gtahub.st/NextMP/ViceLink) Â· [License](LICENSE) Â· [Additional terms](LICENSE-ATTRIBUTION.md) Â· [Notices](NOTICE.md) Â· [Authors](AUTHORS.md)
 
----
+Unofficial community modification. Use your own copy of the game. No affiliation with Rockstar Games or Take-Two Interactive.
 
-## Features
-
-### 🌴 Vice City, together
-Drive, fly, sail or just walk the streets with your friends. Everyone sees the same cars, outfits, weather, time of day and even the same radio station. Want quieter streets? One switch clears the traffic: random cars are stopped where the game makes them, while police, ambulances, trains, shop staff and gangs stay.
-
-When you host, join or leave, the camera rises into the sky like the game's own character switch, the world is made ready up there, and it comes back down.
-
-### 🧍 Be anyone
-Pick your own character from about 1,400 people in the game and keep your look. Jason and Lucia are always kept safe.
-
-### 🔫 Fight
-- **Free-for-all PvP** with every weapon in the game, plus a kill feed. Hits show blood and reactions, and one hit never takes more than 40% of your health, so fights stay fair.
-- **1v1 duels:** aim at a player, press `G`, and challenge them. A 3-2-1 countdown, a private arena, a live score, and a big VICTORY at the end. The host picks the kills, the time and the arena size.
-
-### 💰 Your money and weapons, saved
-Every server keeps your **cash, bank and weapons with their attachments**. They come back each time you join. Pay friends with `/pay`, and server admins can give or take money and weapons. Drop a weapon and the others see it on the ground: the first to press `E` gets it.
-
-### 🎙️ Talk
-Chat, private messages, and **voice chat in stereo**: you hear your friends from where they stand.
-
-### 🌐 Play your way
-- Find games in the in-game **Server Browser**, or host your own and share a link. Your IP stays private.
-- Add friends with a code like `Name#1234`, and jump to them with `/tp`, car and passengers included.
-- See the same people on the street as your friends (on by default since 0.13.0).
-- A calm status panel at the top of the screen (ping, players, host, session clock), and each server's version in the list: green when it matches yours.
-- Real game icons for weapons, the menu and the kill feed, built by the mod from your own game files the first time it starts.
-
-### ✅ Sign in with Fluxer (optional)
-Get a **verified** name on servers and keep your **character, look and stats** (kills, deaths, duel wins) online: sign in on any PC and they come back. Your password stays with Fluxer, and everything works without an account too.
-
-Full history: [CHANGELOG.md](CHANGELOG.md).
-
----
-
-## Status
-
-| Area | State |
-|---|---|
-| Player and vehicle sync, chat, Server Browser, hosting by link | ✅ Used in real sessions (LarpCity and VODKA) |
-| PvP (shots, damage, weapons on copies, kill feed) | 🧪 In testing (fixed from test logs in 0.2.0–0.4.0) |
-| MP character, respawn at spawn points, death screen, notifications, scoreboard key | 🧪 In testing (0.5.0–0.6.0) |
-| Chat commands, admins, Light World | 🧪 In testing (0.6.0) |
-| Proximity voice chat | 🧪 In testing (0.6.0) |
-| Teleport in a vehicle, 1v1 duels and their settings, stereo voice, stats, new name and look | 🧪 In testing (0.7.0, built and unit-tested, not yet played) |
-| Weapons and shots on copies, fist fights, getting out of cars, hair and face | 🧪 Rebuilt from test logs in 0.10.0, not yet played |
-| Leaning out of the car window when shooting from a car | 🧪 New in 0.11.0, not yet played |
-| Traffic clearing out of sight only, trains left alone, `trains` setting | 🧪 New in 0.12.0, in testing |
-| Real hit damage, fair hit cap, fist fights, no slow motion, cars that only their owner can wreck, getting in and out of cars | 🧪 Fixed from the 0.12.0 test session in 0.13.0, not yet played |
-| Aim at what the crosshair hits, drive-by shot sound, `G` only when you look at a player | 🧪 New in 0.13.0, not yet played |
-| Shared NPCs and zones (`shared_people`, on by default since 0.13.0) | 🧪 In testing (safer limits since 0.9.0) |
-| Fluxer sign-in, server list on Cloudflare | ✅ Live |
-| Character, look and stats saved with your account | 🧪 New in 0.13.0, in testing |
-| Sky camera at Host, Join and Leave | 🧪 New in 0.14.0, in testing |
-| Empty World: random street cars stopped at the source, police and ambulances kept; Light World clears street walkers only | 🧪 New in 0.14.0, in testing (a few street cars still appear; the log now shows where from) |
-| Money, saved weapons and attachments, admin give/take, shared dropped weapons | 🧪 New in 0.14.0, not yet played |
-| Game icons built from your own game files | 🧪 New in 0.14.0, in testing |
-
-**Known limits**
-- Only the game version that LarpCity and VODKA run (the game addresses are version-specific).
-- Duels need an MP character. Jason and Lucia respawn at the hospital, which would end a duel.
-- With the **Duel Set** option, its weapons stay in your inventory after the duel: the game has no proven call that removes one weapon, and a wrong guess could take your own weapons too. That's why your own weapons are the default.
-- The invite chime is made by the mod (no game UI sound could be confirmed for this build).
-- Icons are built from your own game files (`mods\ViceLink\icons.rgba`) the first time the mod starts. If the mod can't find the game files, weapons show as text.
-- Money lives on the server, not in the story wallet: the game's own cash is not changed. Other items (not weapons) are not saved yet.
-- A dropped weapon is a real object only for the one who dropped it; the others see its name on the ground.
-
----
-
-## Roadmap
-
-**Where we are:** `0.14.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list. Every `0.x` release is a test build that fixes what the last test session showed.
-
-**Version 1.0** comes when every step below works in real sessions, not only in tests.
-
-| Step | What it brings | State |
-|---|---|---|
-| **0. A calm, stable world** | Nothing vanishes in front of you, trains run normally, no slow motion, no story calls or companions in the way | 🧪 In `0.14.0`, in testing |
-| **1. Your account** | Sign in once (Fluxer) and keep your character, look and stats on every server and every PC | 🧪 In `0.14.0`, in testing |
-| **2. One shared world** | The server splits the map into areas. Everyone near you sees the same people, loaded bit by bit with safe limits, so nothing freezes or crashes | 📐 Designed |
-| **3. Shared traffic and police** | The same cars, drivers and police for everyone, with their real looks | 📐 Designed |
-| **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 🧪 Money and weapons in `0.14.0`, in testing; cars and items 📐 designed |
-| **5. Homes** | Buy a house or an apartment, see it on the map, store what you own, and come back to it every session | 📐 Designed |
-| **6. Shared trains** | The same trains for everyone, on time and in the same place | 📐 Designed |
-
-**What we aim for:** a living Vice City online, where you and your friends share the same streets, keep what you earn and have a place to call home. Free, open-source and safe: when you host by link, your IP stays hidden.
-
----
-
-## Hosting
-
-- **In game:** **Host** in the menu. With Cloudflare Tunnel on (the default) you get a link to send to friends.
-- **Dedicated server:** run `server\vicelink-server.exe`. The first start writes `server.ini` next to it (PvP, teleport mode, spawn points, duels, admin password, voice range). Docker: [mp-server/deploy/README.md](mp-server/deploy/README.md).
-- **Your own server list:** `vicelink-master` (`master/`) or the Cloudflare Worker in [`cloud/`](cloud/README.md).
-
----
-
-## Reporting bugs
-
-**The full guide for testers:** [TESTING.md](TESTING.md) · [العربية](TESTING.ar.md).
-
-1. When something goes wrong, write down **the time on your PC clock**, what you did and what you expected.
-2. **Close the game**, then zip these files from `mods\ViceLink\` on **every** player's PC:
-   ```
-   ViceLink.log
-   ViceLink.old.log   (if it is there)
-   profile.log        (the host's is enough)
-   ```
-3. Open a **[Bug report](https://git.gtahub.st/NextMP/ViceLink/issues/new)** and drag the zip into it (or send it to the person who gave you the mod).
-
-The log holds no passwords, friend key or IP address. Never send `mp.ini`, `account.dat`, `server.ini` or `economy.txt`.
-
-Tags in the log: `[sky]`, `[empty_world]`, `[economy]`, `[weapons]`, `[duel]`, `[combat]`, `[character]`, `[teleport]`, `[voice]`, `[world]`.
-
----
-
-## Building from source
-
-Requires the Rust MSVC toolchain on Windows. The server and the master service also build on Linux.
-
-```powershell
-# Mod (target\release\ViceLink.dll), server and server list
-cargo build --release -p vicelink-mp -p vicelink-mp-server -p vicelink-master
-
-# All tests (single-threaded: tests share global state)
-cargo test --release --workspace -- --test-threads=1
-```
-
-| Path | Contents |
-|---|---|
-| `mp/` | The mod (`ViceLink.dll`): network, sync, HUD, menu, duels, voice |
-| `mp-server/` | Dedicated server (`vicelink-server`), tunnel bridge, Docker deploy |
-| `master/` | Server-list service (`vicelink-master`) |
-| `cloud/` | Cloudflare Worker + D1: server list, Fluxer sign-in, profiles |
-| `crates/vicelink-mp-proto` | Wire protocol v3 |
-| `crates/vicelink-game` | Game memory, entities, vehicles, peds, pose |
-| `crates/vicelink-hookhub` | Shared tick, Present and skinning hooks |
-| `crates/vicelink-mp-ui` | Menu and HUD drawing |
-| `config/rvas.json` | Game addresses for the game version LarpCity and VODKA run |
-
-The crate names keep the upstream `gottwoapples-` prefix so the history stays easy to follow; the files they build are named Vice Link.
-
----
 
 ## Credits & license
 

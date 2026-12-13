@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.14.0-opt.1 · 2026-12-13 · Experimental
+
+Consolidated Sync Builds 1 and 2 on 0.14.0, preserving ECONOMY and negotiating peer echo separately. Corrected the integration test's ownership prefix. Marked the runtime, remapped build paths and switched examples to documentation addresses. Compose operators must now specify PROXY_SUBNET. Added Windows CI, regression checks, release packaging, checksums and safe staging.
+
+See [the custom history](INVENTORY.md) and [installation and rollback](INSTALL.md).
+
 All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the server `vicelink-server`, and the server list `vicelink-master`.
 
 ---
