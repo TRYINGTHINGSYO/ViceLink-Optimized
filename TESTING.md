@@ -20,7 +20,7 @@ When something looks wrong, write down three things right away:
 2. **What you did** (for example: "I dropped my pistol next to my friend").
 3. **What you expected, and what happened instead** ("he should see it on the ground, he saw nothing").
 
-A screenshot or a short video helps a lot: `Win + Alt + R` starts and stops a recording with the Xbox Game Bar.
+A screenshot or a short video helps a lot: `Win + Alt + R` starts and stops a recording with the Windows Game Bar.
 
 ## 3. After you play: get your log
 

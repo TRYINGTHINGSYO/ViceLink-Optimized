@@ -1,6 +1,6 @@
 # GotTwoApples MP (`GotTwoApplesMP.dll`)
 
-Standalone multiplayer mod DLL (**MP 1.0.0**, Gate 1 skeleton) for GTA VI Xbox Series `1.0.2.1` running under LarpCity (`larp.exe`).
+Standalone multiplayer mod DLL (**MP 1.0.0**, Gate 1 skeleton) running under LarpCity (`larp.exe`) and VODKA.
 
 Built as a plain Windows x64 `cdylib` (`GotTwoApplesMP.dll`, **not** `.asi`) so LarpCity's built-in `mods\` loader loads it **exactly once** on both v1.2.4 and v1.3.0 — standalone, beside our menu (`bin\dxgi.dll`), or beside `ViceHook.dll` + `Kerosene.asi`.
 
@@ -58,7 +58,7 @@ Built as a plain Windows x64 `cdylib` (`GotTwoApplesMP.dll`, **not** `.asi`) so 
 
 ## Gate 1 In-Game Verification Checklist
 
-Run these live checks in GTA VI (`1.0.2.1`) under LarpCity before moving to networking (Gate 2):
+Run these live checks in the game under LarpCity before moving to networking (Gate 2):
 
 ### S1 T1 — LarpCity `mods\` Single-Load Check (v1.2.4 & v1.3.0)
 - [ ] Place `GotTwoApplesMP.dll` in `<LarpRoot>\mods\` (also test alongside `ViceHook.dll` + `Kerosene.asi`).

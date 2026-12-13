@@ -4,13 +4,12 @@
 
 <p align="center">
   <img alt="version" src="https://img.shields.io/badge/version-0.14.0-ff78aa">
-  <img alt="game build" src="https://img.shields.io/badge/game%20build-1.0.2.1-6ee6ff">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-beta%20(testing)-ffd26e">
   <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0--or--later-lightgrey">
 </p>
 
-**Vice Link is an open-source multiplayer mod for the Xbox Series game build `1.0.2.1` running on PC.**
+**Vice Link is an open-source multiplayer mod that runs on LarpCity and VODKA.**
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
@@ -53,7 +52,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### First install (game closed)
 
 1. Unpack the whole FULL zip (right-click, **Extract All**).
-2. Double-click **`Install-ViceLink.cmd`** in the unpacked folder. It finds LarpCity or VODKA by itself, puts every file in the right place, and checks what the mod needs (game build `1.0.2.1`, the Visual C++ runtime, files blocked by Windows).
+2. Double-click **`Install-ViceLink.cmd`** in the unpacked folder. It finds LarpCity or VODKA by itself, puts every file in the right place, and checks what the mod needs (the right game version, the Visual C++ runtime, files blocked by Windows).
 3. Start the game and press **F11** (controller: **RB + D-pad Right**).
 
 **Not working?** Play once, close the game, then run `Install-ViceLink.cmd check`: it reads the game's logs and tells you what went wrong.
@@ -149,9 +148,9 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Game icons built from your own game files | 🧪 New in 0.14.0, in testing |
 
 **Known limits**
-- Only game build `1.0.2.1` (the game addresses are build-specific).
+- Only the game version that LarpCity and VODKA run (the game addresses are version-specific).
 - Duels need an MP character. Jason and Lucia respawn at the hospital, which would end a duel.
-- With the **Duel Set** option, its weapons stay in your inventory after the duel: this game build has no proven call that removes one weapon, and a wrong guess could take your own weapons too. That's why your own weapons are the default.
+- With the **Duel Set** option, its weapons stay in your inventory after the duel: the game has no proven call that removes one weapon, and a wrong guess could take your own weapons too. That's why your own weapons are the default.
 - The invite chime is made by the mod (no game UI sound could be confirmed for this build).
 - Icons are built from your own game files (`mods\ViceLink\icons.rgba`) the first time the mod starts. If the mod can't find the game files, weapons show as text.
 - Money lives on the server, not in the story wallet: the game's own cash is not changed. Other items (not weapons) are not saved yet.
@@ -228,7 +227,7 @@ cargo test --release --workspace -- --test-threads=1
 | `crates/vicelink-game` | Game memory, entities, vehicles, peds, pose |
 | `crates/vicelink-hookhub` | Shared tick, Present and skinning hooks |
 | `crates/vicelink-mp-ui` | Menu and HUD drawing |
-| `config/rvas.json` | Game addresses for build `1.0.2.1` |
+| `config/rvas.json` | Game addresses for the game version LarpCity and VODKA run |
 
 The crate names keep the upstream `gottwoapples-` prefix so the history stays easy to follow; the files they build are named Vice Link.
 

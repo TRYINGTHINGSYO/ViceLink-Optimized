@@ -31,7 +31,7 @@ Both the workspace tests and `scripts/check-public.ps1` must pass before opening
 
 ## Verifying and Documenting RVAs (`config/rvas.json`)
 
-Every game address in `config/rvas.json` targets **GTA VI Xbox `1.0.2.1`** (`game_scarlett_master.exe`).
+Every game address in `config/rvas.json` targets the game version that **LarpCity** and **VODKA** run (`game_scarlett_master.exe`).
 
 1. **Verify directly against the binary** (function start / `.pdata`, native handler 64-bit hash, exact x64 calling convention, and 16-byte vector/struct alignment requirements where SSE/AVX instructions are used).
 2. **Keep `config/rvas.json` and `config/rvas.example.json` in sync:** any new key added to `RvaTable` must appear in `config/rvas.example.json` (set to `0`) and in `config/rvas.json` (with its verified hex RVA).

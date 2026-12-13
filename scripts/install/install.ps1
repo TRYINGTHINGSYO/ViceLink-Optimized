@@ -6,7 +6,7 @@ param([string]$GameDir = "", [switch]$Check)
 
 $ErrorActionPreference = 'Stop'
 $pkg = Split-Path -Parent $MyInvocation.MyCommand.Path
-# Build 1.0.2.1 of the game, as LarpCity names its image in logs\play.log.
+# The game version LarpCity and VODKA run, as LarpCity names its image in logs\play.log.
 $BuildHash = 'b99f876b74d4a77f'
 $problems = 0
 
@@ -165,8 +165,8 @@ if ($launcher -eq 'LarpCity') {
         $dllTime = (Get-Item -LiteralPath (Join-Path $mods 'ViceLink.dll') -ErrorAction SilentlyContinue).LastWriteTime
         if ($txt -match 'larp\s+build (\S+)') { Say "LarpCity version: $($Matches[1])" }
         if ($txt -match 'Xbox Series master \(([0-9a-f]+)\)') {
-            if ($Matches[1].StartsWith($BuildHash)) { Ok "Game build 1.0.2.1 (the one Vice Link needs)" }
-            else { Bad "Your game build is not 1.0.2.1 (image $($Matches[1].Substring(0, 16))). Vice Link only works with build 1.0.2.1." }
+            if ($Matches[1].StartsWith($BuildHash)) { Ok "Game version: the one Vice Link needs" }
+            else { Bad "Your game version is not the one Vice Link needs (image $($Matches[1].Substring(0, 16))). Use the game files LarpCity or VODKA asks for." }
         }
         if ($dllTime -and $when -lt $dllTime) {
             Say "The game has not run since the install: start it once, then run this again with 'check'."

@@ -457,7 +457,7 @@ Fixes from the 0.2.0 two-player test logs.
 - **Mid-Mission Detection Check:** The unverified mid-mission native check currently logs diagnostics instead of refusing sessions in free roam while native verification continues.
 - **Long-Range Player Blips:** When a remote player is outside ped streaming range, their map blip falls back to last-known synced coordinates until their ped streams back in.
 - **Build / Protocol Compatibility:** Hosts, dedicated `gottwoapples-mp-server` instances, and clients must run compatible `v3` protocol / `MP_VERSION` builds.
-- **Game & Loader Target:** Targets GTA VI Xbox `1.0.2.1` under LarpCity (requires `LARP_TRAINER=1` in `bin\launch.ps1` for controller button interception).
+- **Game & Loader Target:** Targets the game under LarpCity (requires `LARP_TRAINER=1` in `bin\launch.ps1` for controller button interception).
 
 ---
 
