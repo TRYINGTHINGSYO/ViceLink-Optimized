@@ -247,21 +247,22 @@ fn init_main() {
         None => logger.info("[profile] no character chosen yet: the picker opens on the first connect".to_string()),
     }
 
-    // 2b. Optional weapon icons (`ViceLink\icons.rgba`, built from the player's game files).
+    // 2b. Icons (`ViceLink\icons.rgba`): built here at first run from the player's own game files.
     let icons_path = paths.data_dir.join("icons.rgba");
-    let icons = match std::fs::read(&icons_path) {
-        Ok(bytes) => match vicelink_mp_ui::icons::IconAtlas::parse(&bytes) {
-            Some(a) => {
-                logger.info(format!("[ui] icons loaded: {} ({} icons, {}x{})", icons_path.display(), a.keys.len(), a.width, a.height));
-                Some(a)
-            }
-            None => {
-                logger.warn(format!("[ui] icons file {} is not valid: kill feed shows names only", icons_path.display()));
-                None
-            }
-        },
-        Err(_) => {
-            logger.info(format!("[ui] no icons file at {}: kill feed shows names only", icons_path.display()));
+    let bytes = crate::game_icons::load_or_build(&paths.data_dir, paths.larp_root.as_deref(), &mut |warn, line| {
+        if warn { logger.warn(line) } else { logger.info(line) }
+    });
+    let icons = match bytes.as_deref().map(vicelink_mp_ui::icons::IconAtlas::parse) {
+        Some(Some(a)) => {
+            logger.info(format!("[ui] icons loaded: {} ({} icons, {}x{})", icons_path.display(), a.keys.len(), a.width, a.height));
+            Some(a)
+        }
+        Some(None) => {
+            logger.warn(format!("[ui] icons file {} is not valid: kill feed shows names only", icons_path.display()));
+            None
+        }
+        None => {
+            logger.info("[ui] no icons: kill feed shows names only".to_string());
             None
         }
     };
@@ -284,7 +285,7 @@ fn init_main() {
     // Full settings snapshot so a shared log shows exactly how the mod was configured.
     logger.info(format!(
         "Config snapshot:\n{}",
-        config.to_ini_string().trim_end()
+        config.to_log_string().trim_end()
     ));
 
     crate::account::load(&paths.data_dir);
@@ -674,6 +675,7 @@ fn run_ui_input_loop(
             voice_shown = voice_now;
             ctrl.refresh_hud();
         }
+        ctrl.hud_clock_tick();
         // 1v1 (0.7.0): answer an invite with its keys; the interact key opens the aimed player's page.
         let free_keys = ctrl.session_connected()
             && !ctrl.ui.menu.is_open()
@@ -991,7 +993,9 @@ fn run_ui_input_loop(
                 }
                 MenuSessionAction::CopyHostLink(link) => match copy_to_clipboard(&link) {
                     Ok(()) => {
-                        logger.info(format!("Copied host share link to clipboard: {link}"));
+                        // A tunnel link hides the IP; a plain address is the host's own, kept out of the log.
+                        let shown = if link.starts_with("https://") { link.as_str() } else { "<address hidden>" };
+                        logger.info(format!("Copied host share link to clipboard: {shown}"));
                         ctrl.set_host_copy_feedback("Copied link to clipboard");
                     }
                     Err(e) => {
@@ -1206,6 +1210,7 @@ fn shutdown_inner(join_threads: bool) {
         // 1. Unregister all HookHub callbacks first (drops wait for in_flight == 0).
         g.pose_debug = None;
         crate::pose::shutdown_shared_pose_hooks();
+        vicelink_game::traffic_gate::uninstall();
         g.tick_token = None;
         g.present_token = None;
         g.input_token = None;

@@ -18,11 +18,12 @@ pub mod npcs;
 pub mod players;
 pub mod presence;
 pub mod protect;
+pub mod sky_camera;
 pub mod vehicles;
 pub mod world;
 pub mod world_env;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use vicelink_game::budget::FrameBudget;
 use vicelink_game::entity::GameThread;
@@ -106,8 +107,20 @@ pub trait SyncModule: Send {
     /// Called when leaving or disconnecting from a session (clean up any spawned entities/state).
     fn on_session_end(&mut self, _reason: &str) {}
 
-    /// Called once per game frame while connected, within `ctx.budget`.
+    /// Called once per game frame while connected, within `ctx.budget`. Modules whose
+    /// [`Self::ticks_after_session`] is true also get it for [`WIND_DOWN`] after the session ends.
     fn on_tick(&mut self, _ctx: &mut TickCtx<'_>) {}
+
+    /// Opt in to the after-session ticks: for modules that finish their `on_session_end` work
+    /// "on the next game tick" and do nothing else while out of a session.
+    fn ticks_after_session(&self) -> bool {
+        false
+    }
+
+    /// Keeps the after-session ticks going past [`WIND_DOWN`] (e.g. the sky camera still up).
+    fn holds_wind_down(&self) -> bool {
+        false
+    }
 
     /// Called on the game thread for each decoded inbound gameplay message from `mp-net`.
     fn on_message(&mut self, _msg: &InboundMsg) {}
@@ -133,6 +146,8 @@ pub fn modules() -> Vec<Box<dyn SyncModule>> {
         Box::new(markers::MarkersModule::new(None)),
         Box::new(mission_lock::MissionLockModule::new(None)),
         Box::new(world_env::WorldEnvModule::new(None)),
+        // Before Empty World: it reads the sky sweep flag this module sets.
+        Box::new(sky_camera::SkyCameraModule::new(None)),
         Box::new(empty_world::EmptyWorldModule::new(None)),
         // After Empty World: a follower's ped density write must come after its own.
         Box::new(npcs::NpcModule::new(None)),
@@ -144,9 +159,14 @@ pub fn modules() -> Vec<Box<dyn SyncModule>> {
 
 /// Owns all registered [`SyncModule`]s and dispatches lifecycle, message, roster, and budgeted
 /// per-frame ticks while recording per-module `sync_<name>` profiler timings.
+/// After a session ends, modules keep ticking this long to put the story world back.
+/// Before 0.14.0 nothing ticked after Leave, so that cleanup only ran at the next Join.
+pub const WIND_DOWN: Duration = Duration::from_secs(15);
+
 pub struct SyncRegistry {
     modules: Vec<Box<dyn SyncModule>>,
     session_active: bool,
+    wind_down_until: Option<Instant>,
 }
 
 impl SyncRegistry {
@@ -165,6 +185,7 @@ impl SyncRegistry {
         Self {
             modules,
             session_active: false,
+            wind_down_until: None,
         }
     }
 
@@ -193,6 +214,7 @@ impl SyncRegistry {
 
     pub fn on_session_start(&mut self, info: &SessionStartInfo) {
         self.session_active = true;
+        self.wind_down_until = None;
         for m in &mut self.modules {
             m.on_session_start(info);
         }
@@ -203,6 +225,7 @@ impl SyncRegistry {
             return;
         }
         self.session_active = false;
+        self.wind_down_until = Some(Instant::now() + WIND_DOWN);
         for m in &mut self.modules {
             m.on_session_end(reason);
         }
@@ -234,8 +257,33 @@ impl SyncRegistry {
         if !self.session_active {
             return;
         }
+        self.tick_modules(ctx, profiler, false);
+    }
+
+    /// Ticks modules after the session ended, for [`WIND_DOWN`] or while one holds it.
+    pub fn on_wind_down_tick(&mut self, ctx: &mut TickCtx<'_>, profiler: Option<&MpProfiler>) {
+        let Some(until) = self.wind_down_until else { return };
+        if self.session_active {
+            return;
+        }
+        if ctx.now >= until && !self.modules.iter().any(|m| m.holds_wind_down()) {
+            self.wind_down_until = None;
+            return;
+        }
+        self.tick_modules(ctx, profiler, true);
+    }
+
+    /// `true` while after-session ticks are still due.
+    pub fn is_winding_down(&self) -> bool {
+        self.wind_down_until.is_some()
+    }
+
+    fn tick_modules(&mut self, ctx: &mut TickCtx<'_>, profiler: Option<&MpProfiler>, after_session: bool) {
         let prof_on = profiler.is_some_and(MpProfiler::is_enabled);
         for m in &mut self.modules {
+            if after_session && !m.ticks_after_session() {
+                continue;
+            }
             if ctx.budget.overrun() {
                 ctx.budget.record_deferred();
                 break;
@@ -373,5 +421,56 @@ mod tests {
         // Default `modules()` contains `presence`.
         let defaults = modules();
         assert!(defaults.iter().any(|m| m.name() == "presence"));
+    }
+
+    struct AfterModule(Arc<Mutex<Vec<String>>>);
+    impl SyncModule for AfterModule {
+        fn name(&self) -> &'static str {
+            "after"
+        }
+        fn on_tick(&mut self, _ctx: &mut TickCtx<'_>) {
+            self.0.lock().unwrap().push("after".into());
+        }
+        fn ticks_after_session(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn after_leave_only_opted_in_modules_tick_and_only_for_the_wind_down() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut reg = SyncRegistry::new(
+            vec![Box::new(SpyModule { log: Arc::clone(&log) }), Box::new(AfterModule(Arc::clone(&log)))],
+            None,
+        );
+        let queues = Arc::new(NetQueues::new());
+        let outbound = queues.outbound_sender();
+        let rvas = RvaTable::default();
+        let snap = SessionSnapshot::default();
+        let tick = |reg: &mut SyncRegistry, now: Instant| {
+            let mut budget = FrameBudget::start_frame();
+            let mut ctx = TickCtx {
+                game: None,
+                title_base: 0,
+                rvas: &rvas,
+                budget: &mut budget,
+                outbound: &outbound,
+                session: &snap,
+                now,
+                dt_secs: 0.016,
+                logger: None,
+            };
+            reg.on_wind_down_tick(&mut ctx, None);
+        };
+        tick(&mut reg, Instant::now());
+        assert!(log.lock().unwrap().is_empty(), "no session yet: nothing to wind down");
+        reg.session_active = true;
+        reg.on_session_end("Left");
+        log.lock().unwrap().clear();
+        tick(&mut reg, Instant::now());
+        assert_eq!(*log.lock().unwrap(), vec!["after"]);
+        tick(&mut reg, Instant::now() + WIND_DOWN + Duration::from_secs(1));
+        assert_eq!(log.lock().unwrap().len(), 1, "stopped after WIND_DOWN");
+        assert!(!reg.is_winding_down());
     }
 }

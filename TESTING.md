@@ -1,0 +1,86 @@
+# Help us test Vice Link
+
+Thank you for testing! Every bug you report with a log gets fixed much faster.
+You don't need to know anything about code: play, write down when something goes wrong, and send us your log.
+
+العربية: [TESTING.ar.md](TESTING.ar.md)
+
+---
+
+## 1. Before you play
+
+- Everyone in the session needs **the same version**. Open the menu (`F11`): the version is at the bottom right (for example `Vice Link 0.14.0`).
+- Install it with `Install-ViceLink.cmd` (see the [README](README.md#install)).
+
+## 2. While you play
+
+When something looks wrong, write down three things right away:
+
+1. **The time on your PC clock** (bottom right of Windows), for example `18:57`. The log uses the same clock, so we can find the moment.
+2. **What you did** (for example: "I dropped my pistol next to my friend").
+3. **What you expected, and what happened instead** ("he should see it on the ground, he saw nothing").
+
+A screenshot or a short video helps a lot: `Win + Alt + R` starts and stops a recording with the Xbox Game Bar.
+
+## 3. After you play: get your log
+
+1. **Close the game completely** (the log is finished only then).
+2. Open your launcher folder (LarpCity or VODKA), then `mods\ViceLink\`.
+3. Take these files:
+
+| File | Who sends it |
+|---|---|
+| `ViceLink.log` | **Everyone** in the session |
+| `ViceLink.old.log` | If it is there (the older part of a big log) |
+| `profile.log` | The **host** (the one who pressed Host) |
+
+4. Select them, right-click, **Send to → Compressed (zipped) folder**. Name the zip like `0.14.0-YourName-18-57.zip`.
+
+**The game crashed?** Also add `logs\play.log` from the launcher folder.
+
+**The mod doesn't start or the menu doesn't open?** Run `Install-ViceLink.cmd check` from the zip folder, then copy what it prints into your report.
+
+## 4. Send it to us
+
+**On the project site (best):**
+
+1. Go to **[git.gtahub.st/NextMP/ViceLink/issues](https://git.gtahub.st/NextMP/ViceLink/issues)** and sign in (a free account).
+2. Click **New issue** and pick **Bug report**.
+3. Fill in the short form and **drag your zip into the text box** to attach it.
+4. If your friends were in the same session, put all your zips in the **same** issue.
+
+**No account?** Send the zip to the person who gave you the mod.
+
+## 5. What is in the log (and what is not)
+
+- **In it:** your player name, the names of the players in the session, the server's name and link, what your character and the mod did, and the time of each line.
+- **Not in it (since 0.14.0):** passwords, your friend key, your friends list, your IP address.
+- **Never send** `mp.ini`, `account.dat`, `server.ini` or `economy.txt`: they hold your own settings, sign-in and passwords. We never need them.
+
+## 6. What to test in 0.14.0
+
+- [ ] **Host / Join / Leave:** the camera goes up into the sky and comes down again. Does it ever get stuck?
+- [ ] **Empty World:** are there still cars driving on the streets? Write the time when you see one.
+- [ ] **People:** in shops, bars and gang areas, do the people stay? On normal streets (Light World), are walkers cleared?
+- [ ] **Money:** `/money`, `/pay`, `/deposit`, `/withdraw`. Does it stay after you leave and join again?
+- [ ] **Admins:** `/give <player> cash 500`, `/give <player> weapon pistol`, `/take`, `/inv`.
+- [ ] **Your weapons come back** when you join again.
+- [ ] **Dropped weapons:** drop a weapon; does your friend see its name on the ground, and can they take it with `E`?
+- [ ] **Attachments:** put a scope or silencer on a gun; does your friend see it on your character?
+- [ ] **Icons:** do weapon pictures and menu icons show?
+
+## 7. A good report
+
+```
+Version: 0.14.0
+Launcher: LarpCity / VODKA
+I was: host / player
+Time (PC clock): 18:57
+What I did: dropped my pistol next to my friend
+What I expected: he sees it and can take it with E
+What happened: he saw nothing
+Others in the session: 2 players
+Attached: 0.14.0-Name-18-57.zip
+```
+
+One problem per report is easiest to fix. Thank you!

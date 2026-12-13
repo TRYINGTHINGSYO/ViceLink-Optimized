@@ -27,7 +27,7 @@ use vicelink_game::budget::FrameBudget;
 use vicelink_game::entity::GameThread;
 use vicelink_game::mem::{PoolSlabDiscovery, USER_MIN_ADDR};
 use vicelink_game::population::{
-    AmbientClearer, ClearConfig, ClearEarlyReturn, ClearStepReport, DEFAULT_CLEAR_RADIUS_M,
+    AmbientClearer, ClearConfig, ClearEarlyReturn, ClearStepReport,
     set_ped_density, set_vehicle_density,
 };
 use vicelink_game::rva::RvaTable;
@@ -40,8 +40,10 @@ use crate::sync::{SessionStartInfo, SyncModule, TickCtx};
 /// Periodic summary logging cadence while Empty World is active.
 pub const SUMMARY_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Clear radius (meters) around the local player used by [`EmptyWorldModule`].
-pub const EMPTY_WORLD_CLEAR_RADIUS_M: f32 = DEFAULT_CLEAR_RADIUS_M;
+/// Clear radius (meters) around the local player used by [`EmptyWorldModule`]: the whole pool.
+/// At 400 m, traffic beyond the ring drove in and stayed once near (0.14.0 test); the game only
+/// keeps entities around the player anyway, so no distance limit is needed.
+pub const EMPTY_WORLD_CLEAR_RADIUS_M: f32 = 100_000.0;
 
 /// Game-thread population backend driven by [`EmptyWorldModule`].
 ///
@@ -80,6 +82,42 @@ pub trait PopulationBackend: Send {
 
     fn reset_clearer(&mut self) {}
 
+    /// Stops (`off = true`) or restores the game's own road traffic spawning. Returns a log line.
+    fn road_population(&mut self, _gt: Option<&GameThread>, _title_base: u64, _rvas: &RvaTable, _off: bool) -> Option<String> {
+        None
+    }
+
+    /// The game's "road traffic allowed this frame" byte, for the 30 s summary.
+    fn road_traffic_allowed(&self, _title_base: u64) -> Option<bool> {
+        None
+    }
+
+    /// The game's own population values read back, for the 30 s summary.
+    fn population_readback(&self, _title_base: u64) -> Option<String> {
+        None
+    }
+
+    /// Street traffic gate ([`vicelink_game::traffic_gate`]): installs it the first time (the
+    /// returned line says what was patched) and turns it on or off.
+    fn traffic_gate(&mut self, _title_base: u64, _on: bool) -> Option<String> {
+        None
+    }
+
+    /// Car requests the gate refused since the last call.
+    fn traffic_gate_refusals(&self) -> Option<String> {
+        None
+    }
+
+    /// Cars the other create calls made, by type, and the live cars by type (street car study).
+    fn car_census(&mut self, _rvas: &RvaTable) -> Option<String> {
+        None
+    }
+
+    /// People on foot near the player as the game describes them (gang/shop study).
+    fn walker_census(&self, _gt: Option<&GameThread>, _title_base: u64, _rvas: &RvaTable) -> Option<String> {
+        None
+    }
+
     /// Most recent `vehicle_pool` slab discovery outcome from the clearer, if any.
     fn last_veh_slab_discovery(&self) -> Option<PoolSlabDiscovery> {
         None
@@ -99,9 +137,16 @@ pub struct LivePopulationBackend {
 
 impl LivePopulationBackend {
     pub fn new() -> Self {
-        Self {
-            clearer: AmbientClearer::new(ClearConfig::default()),
-        }
+        let mut clearer = AmbientClearer::new(ClearConfig::default());
+        // Light World removes street walkers: the ambient models (Kerosene's list, `a_*`).
+        clearer.set_street_walker_models(Some(
+            crate::characters::all()
+                .iter()
+                .filter(|e| e.category.starts_with("Ambient"))
+                .map(|e| e.key)
+                .collect(),
+        ));
+        Self { clearer }
     }
 }
 
@@ -152,12 +197,59 @@ impl PopulationBackend for LivePopulationBackend {
             return ClearStepReport::default();
         };
         self.clearer.set_traffic_only(crate::config::live_light_world());
+        // Sky camera at the top: nobody sees the street, so nothing has to stay for the camera.
+        self.clearer.set_keep_in_view(!crate::sync::sky_camera::SKY_SWEEP.load(Ordering::Acquire));
         self.clearer
             .step(gt, title_base, rvas, radius_m, exclude, budget)
     }
 
     fn reset_clearer(&mut self) {
         self.clearer.reset();
+    }
+
+    fn road_population(&mut self, gt: Option<&GameThread>, title_base: u64, rvas: &RvaTable, off: bool) -> Option<String> {
+        vicelink_game::population::road_population(gt?, title_base, rvas, off)
+    }
+
+    fn road_traffic_allowed(&self, title_base: u64) -> Option<bool> {
+        vicelink_game::population::road_traffic_allowed(title_base)
+    }
+
+    fn population_readback(&self, title_base: u64) -> Option<String> {
+        (title_base != 0).then(|| vicelink_game::population::population_readback(title_base))
+    }
+
+    fn walker_census(&self, gt: Option<&GameThread>, title_base: u64, rvas: &RvaTable) -> Option<String> {
+        Some(self.clearer.walker_census(gt?, title_base, rvas, 12))
+    }
+
+    fn traffic_gate(&mut self, title_base: u64, on: bool) -> Option<String> {
+        use vicelink_game::traffic_gate as tg;
+        let line = if on { tg::install(title_base) } else { None }.map(|r| match r.failed {
+            Some(why) => format!("[empty_world] street traffic gate not installed: {why}"),
+            None => format!(
+                "[empty_world] street traffic gate installed on {} of {} spawner calls, counting on {} of {} other create calls{}",
+                r.patched,
+                tg::SITES.len(),
+                r.counting,
+                tg::COUNT_SITES.len(),
+                if r.skipped.is_empty() { String::new() } else { format!(" (bytes differ, left alone: {})", r.skipped.join(", ")) }
+            ),
+        });
+        tg::set_active(on);
+        line
+    }
+
+    fn traffic_gate_refusals(&self) -> Option<String> {
+        vicelink_game::traffic_gate::take_refusals()
+    }
+
+    fn car_census(&mut self, rvas: &RvaTable) -> Option<String> {
+        Some(format!(
+            "other create calls by type: {}; {}",
+            vicelink_game::traffic_gate::take_type_counts().unwrap_or_else(|| "not installed".into()),
+            self.clearer.car_census(rvas)
+        ))
     }
 
     fn last_veh_slab_discovery(&self) -> Option<PoolSlabDiscovery> {
@@ -211,6 +303,12 @@ pub struct EmptyWorldModule {
     /// Kept this window because the camera may show them / because they are trains.
     window_kept_in_view: u64,
     window_trains_kept: u64,
+    /// Removed this window by population type (index 1..=5).
+    window_vehs_by_pop: [u32; 8],
+    window_walkers_by_pop: [u32; 8],
+    window_emergency_kept: u64,
+    /// Train population types already logged this session (bit per type).
+    train_pop_logged: u16,
     session_peds_removed: u64,
     session_vehs_removed: u64,
     // Once-per-session pool slab discovery & first-time-per-reason early-return diagnostics.
@@ -262,6 +360,10 @@ impl EmptyWorldModule {
             window_vehs_removed: 0,
             window_kept_in_view: 0,
             window_trains_kept: 0,
+            window_vehs_by_pop: [0; 8],
+            window_walkers_by_pop: [0; 8],
+            window_emergency_kept: 0,
+            train_pop_logged: 0,
             session_peds_removed: 0,
             session_vehs_removed: 0,
             veh_slab_logged: false,
@@ -359,6 +461,11 @@ impl EmptyWorldModule {
     ) -> (bool, bool) {
         let ped_ok = self.backend.set_ped_density(gt, title_base, rvas, 1.0);
         let veh_ok = self.backend.set_vehicle_density(gt, title_base, rvas, 1.0);
+        // Story world: the game's street spawners work again.
+        let _ = self.backend.traffic_gate(title_base, false);
+        if let Some(line) = self.backend.road_population(gt, title_base, rvas, false) {
+            self.log_info(None, line);
+        }
         self.density_suppressed = false;
         self.restore_pending = false;
         self.backend.reset_clearer();
@@ -430,12 +537,17 @@ impl SyncModule for EmptyWorldModule {
         "empty_world"
     }
 
+    fn ticks_after_session(&self) -> bool {
+        true
+    }
+
     fn attach_logger(&mut self, logger: LogHandle) {
         self.logger = Some(logger);
     }
 
     fn on_session_start(&mut self, _info: &SessionStartInfo) {
         self.session_active = true;
+        self.train_pop_logged = 0;
         self.summary_window_start = None;
         self.window_peds_removed = 0;
         self.window_vehs_removed = 0;
@@ -582,8 +694,16 @@ impl SyncModule for EmptyWorldModule {
             .set_vehicle_density(ctx.game, ctx.title_base, ctx.rvas, 0.0);
 
         if !self.density_suppressed {
+            if ctx.game.is_some()
+                && let Some(line) = self.backend.traffic_gate(ctx.title_base, true)
+            {
+                self.log_info(ctx.logger, line);
+            }
             self.density_suppressed = true;
             self.summary_window_start = Some(ctx.now);
+            if let Some(line) = self.backend.road_population(ctx.game, ctx.title_base, ctx.rvas, true) {
+                self.log_info(ctx.logger, line);
+            }
         }
 
         // Budgeted incremental clear around local player, excluding all MP copies & local vehicle.
@@ -605,10 +725,24 @@ impl SyncModule for EmptyWorldModule {
             }
             let p = u64::from(report.peds_removed);
             let v = u64::from(report.vehicles_removed);
+            if crate::sync::sky_camera::SKY_SWEEP.load(Ordering::Acquire) {
+                crate::sync::sky_camera::SKY_SWEEP_REMOVED.fetch_add(report.total_removed(), Ordering::AcqRel);
+            }
             self.window_peds_removed += p;
             self.window_vehs_removed += v;
             self.window_kept_in_view += u64::from(report.kept_in_view);
             self.window_trains_kept += u64::from(report.trains_kept);
+            for t in 0..8 {
+                self.window_vehs_by_pop[t] += u32::from(report.vehs_by_pop[t]);
+                self.window_walkers_by_pop[t] += u32::from(report.walkers_by_pop[t]);
+            }
+            self.window_emergency_kept += u64::from(report.emergency_kept);
+            if let Some(t) = report.train_pop_type
+                && self.train_pop_logged & (1 << t) == 0
+            {
+                self.train_pop_logged |= 1 << t;
+                self.log_info(ctx.logger, format!("[empty_world] a train has population type {t} (kept, never cleared)"));
+            }
             self.session_peds_removed += p;
             self.session_vehs_removed += v;
         }
@@ -621,14 +755,38 @@ impl SyncModule for EmptyWorldModule {
             self.log_info(
                 ctx.logger,
                 format!(
-                    "[empty_world] 30s summary: removed {win_total} entities (peds={}, vehs={}; session total={ses_total}); left alone: {} checks in view, {} train checks",
-                    self.window_peds_removed, self.window_vehs_removed, self.window_kept_in_view, self.window_trains_kept,
+                    "[empty_world] 30s summary: removed {win_total} entities (peds={}, vehs={}; session total={ses_total}); left alone: {} checks in view, {} train checks, {} emergency vehicle checks (class 18); game road traffic allowed={:?}",
+                    self.window_peds_removed, self.window_vehs_removed, self.window_kept_in_view, self.window_trains_kept, self.window_emergency_kept,
+                    self.backend.road_traffic_allowed(ctx.title_base),
                 ),
             );
+            // Which population type keeps coming, and what the game holds right now.
+            let by = |a: &[u32; 8]| (1..=5).map(|t| format!("{t}:{}", a[t])).collect::<Vec<_>>().join(" ");
+            self.log_info(
+                ctx.logger,
+                format!(
+                    "[empty_world] removed by population type: cars [{}], on foot [{}]; {}",
+                    by(&self.window_vehs_by_pop),
+                    by(&self.window_walkers_by_pop),
+                    self.backend.population_readback(ctx.title_base).unwrap_or_default(),
+                ),
+            );
+            if let Some(r) = self.backend.traffic_gate_refusals() {
+                self.log_info(ctx.logger, format!("[empty_world] street car requests refused (never made): {r}"));
+            }
+            if let Some(c) = self.backend.car_census(ctx.rvas) {
+                self.log_info(ctx.logger, format!("[empty_world] cars: {c}"));
+            }
+            if let Some(c) = self.backend.walker_census(ctx.game, ctx.title_base, ctx.rvas) {
+                self.log_info(ctx.logger, format!("[empty_world] people on foot within 60 m: {c}"));
+            }
+            self.window_vehs_by_pop = [0; 8];
+            self.window_walkers_by_pop = [0; 8];
             self.window_peds_removed = 0;
             self.window_vehs_removed = 0;
             self.window_kept_in_view = 0;
             self.window_trains_kept = 0;
+            self.window_emergency_kept = 0;
             self.summary_window_start = Some(ctx.now);
         }
     }

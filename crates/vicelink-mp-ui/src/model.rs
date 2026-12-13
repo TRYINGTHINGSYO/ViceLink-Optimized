@@ -30,6 +30,40 @@ pub struct Hud {
     pub voice: Vec<VoiceRow>,
     /// "Name joined" / "Name left" card, top centre (0.9.0).
     pub banner: Option<PlayerBanner>,
+    /// Server status pill at the top centre (0.14.0). `None` draws `top_left` as plain text.
+    pub status: Option<StatusPill>,
+}
+
+/// Connection state shown by the status pill's dot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PillState {
+    #[default]
+    Live,
+    Connecting,
+    /// Kicked, lost or closed: red, shows only `title`.
+    Ended,
+}
+
+/// The server status pill (0.14.0): `● Server | 3/8 | bars 46 ms | HOST 12:04`, and one short
+/// event line under it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusPill {
+    pub state: PillState,
+    /// Server name, or the whole message for `Connecting` / `Ended`.
+    pub title: String,
+    pub players: Option<(u16, u16)>,
+    /// `Some(true)` hosting, `Some(false)` joined.
+    pub hosting: Option<bool>,
+    /// Time in the session, seconds.
+    pub elapsed_s: Option<u32>,
+    /// Short event under the pill (a presence notice).
+    pub event: Option<String>,
+}
+
+/// `754` -> `"12:34"`, `4000` -> `"1:06:40"`.
+pub fn format_elapsed(s: u32) -> String {
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
 }
 
 /// One talker in the voice list.
@@ -194,6 +228,12 @@ impl Hud {
         }
     }
 
+    /// Same HUD drawn with the status pill (0.14.0).
+    pub fn with_status(mut self, status: StatusPill) -> Self {
+        self.status = Some(status);
+        self
+    }
+
     /// Same HUD with signal bars for `ping_ms`.
     pub fn with_ping(mut self, ping_ms: Option<u32>) -> Self {
         self.ping_ms = ping_ms;
@@ -252,7 +292,8 @@ impl Hud {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.top_left.is_empty()
+        self.status.is_none()
+            && self.top_left.is_empty()
             && self.bottom_right.is_empty()
             && self.chat.is_empty()
             && self.toasts.is_empty()

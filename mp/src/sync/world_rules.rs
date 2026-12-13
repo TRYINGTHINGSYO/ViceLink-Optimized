@@ -228,6 +228,10 @@ impl SyncModule for WorldRulesModule {
         "world_rules"
     }
 
+    fn ticks_after_session(&self) -> bool {
+        true
+    }
+
     fn attach_logger(&mut self, logger: LogHandle) {
         self.logger = Some(logger);
     }

@@ -39,6 +39,10 @@ use crate::sync::{SessionStartInfo, SyncModule, TickCtx};
 
 /// Body dead this long before control goes back to the story ped (Kerosene: 2.5 s).
 pub const DEATH_RETURN: Duration = Duration::from_millis(2500);
+/// True while the player's character is wanted but not on yet: the sky camera waits at the top
+/// for it (0.14.0).
+pub static CHARACTER_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The game must be settled (no fade, no switch, alive, on foot) this long before a change.
 const SETTLE: Duration = Duration::from_millis(1200);
 /// Control must reach the new body within this.
@@ -476,7 +480,10 @@ impl CharacterModule {
     fn settled(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, local: ScriptHandle) -> bool {
         let note = if Self::flag(ctx, gt, "native.is_screen_faded_out", rva::IS_SCREEN_FADED_OUT, &[]) {
             Some("screen faded out")
-        } else if Self::flag(ctx, gt, "native.is_player_switch_in_progress", rva::IS_PLAYER_SWITCH_IN_PROGRESS, &[]) {
+        } else if !crate::sync::sky_camera::SKY_SWEEP.load(std::sync::atomic::Ordering::Acquire)
+            && Self::flag(ctx, gt, "native.is_player_switch_in_progress", rva::IS_PLAYER_SWITCH_IN_PROGRESS, &[])
+        {
+            // Our own sky camera waiting at the top is the time to change: it waits for us.
             Some("player switch in progress")
         } else if Self::is_dead(ctx, gt, local) {
             Some("the player is down")
@@ -758,7 +765,15 @@ impl CharacterModule {
                 }
             }
             Phase::Active { mut body, handle, outfit, wish, dead_since } => {
-                // Session over or no character wanted: back to the story character.
+                // Session over or no character wanted: back to the story character. At Leave the
+                // sky camera is rising: wait for the top, where nobody sees the swap.
+                let rising = !self.in_session
+                    && !crate::sync::sky_camera::SKY_SWEEP.load(std::sync::atomic::Ordering::Acquire)
+                    && Self::flag(ctx, gt, "native.is_player_switch_in_progress", rva::IS_PLAYER_SWITCH_IN_PROGRESS, &[]);
+                if want_model == 0 && rising {
+                    self.phase = Phase::Active { body, handle, outfit, wish, dead_since };
+                    return;
+                }
                 if want_model == 0 {
                     let at = Self::coords(ctx, gt, handle);
                     if local == body.entity {
@@ -954,6 +969,14 @@ impl SyncModule for CharacterModule {
         "character"
     }
 
+    fn ticks_after_session(&self) -> bool {
+        true
+    }
+
+    fn holds_wind_down(&self) -> bool {
+        !matches!(self.phase, Phase::Idle)
+    }
+
     fn attach_logger(&mut self, logger: LogHandle) {
         self.logger = Some(logger);
     }
@@ -968,6 +991,7 @@ impl SyncModule for CharacterModule {
 
     fn on_session_end(&mut self, _reason: &str) {
         self.in_session = false;
+        CHARACTER_PENDING.store(false, std::sync::atomic::Ordering::Release);
         profile::cancel_preview();
     }
 
@@ -982,11 +1006,18 @@ impl SyncModule for CharacterModule {
         }
         // After the session only an active body needs work (the way back).
         if !self.in_session && matches!(self.phase, Phase::Idle) {
+            CHARACTER_PENDING.store(false, std::sync::atomic::Ordering::Release);
             return;
         }
         // SAFETY: TickCtx.game is the main-thread proof token; copied out to end the borrow.
         let gt: &GameThread = unsafe { &*(gt as *const GameThread) };
         self.tick_game(ctx, gt);
+        let (want, _, _) = if self.in_session { profile::desired() } else { (0, 0, 0) };
+        let on = matches!(&self.phase, Phase::Active { body, .. } if body.model_hash == want);
+        let given_up = self.backoff_until.is_some_and(|t| ctx.now < t) || self.foreign_noted != 0;
+        // After the session: busy until the player is back in the story character (Leave sky).
+        let returning = !self.in_session && !matches!(self.phase, Phase::Idle);
+        CHARACTER_PENDING.store((want != 0 && !on && !given_up) || returning, std::sync::atomic::Ordering::Release);
     }
 }
 

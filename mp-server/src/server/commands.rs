@@ -23,7 +23,7 @@ pub const TELEPORT_ASK_TTL: std::time::Duration = std::time::Duration::from_secs
 /// Wrong `/login` passwords before the player is kicked.
 pub const MAX_LOGIN_FAILURES: u8 = 3;
 
-const HELP: &str = "/w <player> <text>   /r <text>   /me <action>   /l <text> (nearby)   /players   /tp <player>   /duel <player>   /forfeit   /accept   /deny";
+const HELP: &str = "/w <player> <text>   /r <text>   /me <action>   /l <text> (nearby)   /players   /tp <player>   /duel <player>   /forfeit   /accept   /deny   /money   /pay <player> <amount>   /deposit <amount>   /withdraw <amount>";
 
 /// Checks a ticket against the list service; returns the Fluxer name it vouches for.
 pub type TicketVerifier = std::sync::Arc<dyn Fn(&str, &str) -> Result<String, String> + Send + Sync>;
@@ -77,7 +77,7 @@ fn json_str_field(json: &str, key: &str) -> Option<String> {
     }
     None
 }
-const ADMIN_HELP: &str = "Admin: /kick <player> [reason]   /ban <player> [reason]   /unban <name>   /announce <text>";
+const ADMIN_HELP: &str = "Admin: /kick <player> [reason]   /ban <player> [reason]   /unban <name>   /announce <text>   /give <player> cash|bank <amount>   /give <player> weapon <name>   /take <player> cash|bank|weapon ...   /inv <player>";
 
 /// Names (lowercase) and IPs refused at the door, kept in `bans.txt` (`name` or `ip:<addr>` lines).
 #[derive(Clone, Debug, Default)]
@@ -148,6 +148,11 @@ impl Bans {
         }
         let _ = std::fs::write(f, text);
     }
+}
+
+/// [`split_target`] for the other command modules.
+pub(super) fn split_target_pub(rest: &str) -> (String, String) {
+    split_target(rest)
 }
 
 /// Drops control characters and outer spaces.
@@ -229,6 +234,7 @@ impl Server {
                     self.cfg.logger.info(format!("[account] {asked_as} (id={id}) verified as Fluxer {account}"));
                     c.account = Some(account.clone());
                     out.extend(self.tell(id, &format!("Account verified: {account}"), now));
+                    out.extend(self.econ_attach(id, now));
                 }
                 Err(e) => {
                     self.cfg.logger.warn(format!("[account] {asked_as} (id={id}) not verified: {e}"));
@@ -256,6 +262,9 @@ impl Server {
         };
         let admin = self.clients.iter().any(|c| c.id == sender && c.is_admin);
         let me = self.name_of(sender);
+        if let Some(out) = self.econ_command(sender, &cmd, &rest, admin, now) {
+            return out;
+        }
         let mut out = Vec::new();
         match cmd.as_str() {
             "/w" | "/whisper" | "/msg" | "/pm" | "/tell" => {

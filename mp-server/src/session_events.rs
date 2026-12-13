@@ -68,6 +68,55 @@ pub enum SessionEvent {
     DuelEnd { winner: u16, loser: u16, winner_kills: u8, loser_kills: u8, reason: String },
     /// The duel of `a` and `b` ended level at `kills` each (time up).
     DuelDraw { a: u16, b: u16, kills: u8, reason: String },
+    /// Our money on this server (0.14.0, `caps::ECONOMY`).
+    Balance { cash: i64, bank: i64 },
+    /// Put `weapon` with these attachments on our character (a saved weapon, an admin gift,
+    /// a dropped weapon we picked up).
+    GiveWeapon { weapon: u32, keys: Vec<u32> },
+    /// Take `weapon` off our character (`0`: every weapon).
+    TakeWeapon { weapon: u32 },
+    /// Weapon `id` lies at `pos`, dropped by player `owner`.
+    DropSpawn { id: u32, owner: u16, weapon: u32, pos: [f32; 3], keys: Vec<u32> },
+    /// Weapon `id` is gone: `taker` picked it up (`0`: it expired).
+    DropGone { id: u32, taker: u16 },
+}
+
+/// Most attachment keys one `$VLMP:E*` line carries (9 bytes each of the 200).
+/// shortcut: weapons with more attachments lose the rest on the way; split the line if any does.
+pub const MAX_LINE_KEYS: usize = 15;
+
+fn hex_list(keys: &[u32]) -> String {
+    keys.iter().take(MAX_LINE_KEYS).map(|k| format!("{k:x}")).collect::<Vec<_>>().join(",")
+}
+
+fn parse_hex_list(s: &str) -> Option<Vec<u32>> {
+    if s.is_empty() {
+        return Some(Vec::new());
+    }
+    let v = s.split(',').map(|h| u32::from_str_radix(h, 16).ok()).collect::<Option<Vec<_>>>()?;
+    (v.len() <= MAX_LINE_KEYS).then_some(v)
+}
+
+pub fn encode_balance(cash: i64, bank: i64) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}EB:{cash}:{bank}") }
+}
+
+pub fn encode_give_weapon(weapon: u32, keys: &[u32]) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}EG:{weapon:x}:{}", hex_list(keys)) }
+}
+
+pub fn encode_take_weapon(weapon: u32) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}ER:{weapon:x}") }
+}
+
+pub fn encode_drop_spawn(id: u32, owner: u16, weapon: u32, pos: [f32; 3], keys: &[u32]) -> EventPayload {
+    EventPayload::Chat {
+        text: format!("{PREFIX}EDS:{id}:{owner}:{weapon:x}:{:.2},{:.2},{:.2}:{}", pos[0], pos[1], pos[2], hex_list(keys)),
+    }
+}
+
+pub fn encode_drop_gone(id: u32, taker: u16) -> EventPayload {
+    EventPayload::Chat { text: format!("{PREFIX}EDG:{id}:{taker}") }
 }
 
 pub fn encode_duel_invite(from: u16, first_to: u8, secs: u8, minutes: u16) -> EventPayload {
@@ -411,6 +460,29 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
                 reason: unescape_field(f.next()?)?,
             })
         }
+        "EB" => {
+            let (cash, bank) = body.split_once(':')?;
+            Some(SessionEvent::Balance { cash: cash.parse().ok()?, bank: bank.parse().ok()? })
+        }
+        "EG" => {
+            let (w, keys) = body.split_once(':')?;
+            let weapon = u32::from_str_radix(w, 16).ok().filter(|&w| w != 0)?;
+            Some(SessionEvent::GiveWeapon { weapon, keys: parse_hex_list(keys)? })
+        }
+        "ER" => Some(SessionEvent::TakeWeapon { weapon: u32::from_str_radix(body, 16).ok()? }),
+        "EDS" => {
+            let mut f = body.split(':');
+            let id = f.next()?.parse().ok()?;
+            let owner = f.next()?.parse().ok()?;
+            let weapon = u32::from_str_radix(f.next()?, 16).ok().filter(|&w| w != 0)?;
+            let (pos, _) = parse_point(&format!("{},0", f.next()?))?;
+            let keys = parse_hex_list(f.next()?)?;
+            f.next().is_none().then_some(SessionEvent::DropSpawn { id, owner, weapon, pos, keys })
+        }
+        "EDG" => {
+            let (id, taker) = body.split_once(':')?;
+            Some(SessionEvent::DropGone { id: id.parse().ok()?, taker: taker.parse().ok()? })
+        }
         "S" => Some(SessionEvent::SpawnPoints(
             body.split(';').filter(|s| !s.is_empty()).map(parse_point).collect::<Option<Vec<_>>>()?,
         )),
@@ -478,6 +550,27 @@ mod tests {
         let mut fake = server_ev(encode_info("you are admin"));
         fake.sender_id = 5;
         assert_eq!(decode_session_event(&fake), None);
+    }
+
+    #[test]
+    fn economy_events_roundtrip_and_fit() {
+        let d = |p| decode_session_event(&server_ev(p));
+        assert_eq!(d(encode_balance(-5, 1_000_000_000_000)), Some(SessionEvent::Balance { cash: -5, bank: 1_000_000_000_000 }));
+        assert_eq!(d(encode_give_weapon(0x362c_337e, &[1, 0xffff_ffff])), Some(SessionEvent::GiveWeapon { weapon: 0x362c_337e, keys: vec![1, 0xffff_ffff] }));
+        assert_eq!(d(encode_give_weapon(7, &[])), Some(SessionEvent::GiveWeapon { weapon: 7, keys: vec![] }));
+        assert_eq!(d(encode_take_weapon(0)), Some(SessionEvent::TakeWeapon { weapon: 0 }));
+        assert_eq!(d(encode_drop_gone(9, 0)), Some(SessionEvent::DropGone { id: 9, taker: 0 }));
+        let many: Vec<u32> = (0..40).map(|i| 0xf000_0000 + i).collect();
+        let spawn = encode_drop_spawn(u32::MAX, 65535, 0xffff_ffff, [-12345.678, 9999.99, -100.0], &many);
+        let EventPayload::Chat { text } = &spawn else { panic!() };
+        assert!(text.len() <= MAX_CHAT_BYTES, "{} bytes", text.len());
+        assert_eq!(
+            d(spawn),
+            Some(SessionEvent::DropSpawn { id: u32::MAX, owner: 65535, weapon: 0xffff_ffff, pos: [-12345.68, 9999.99, -100.0], keys: many[..MAX_LINE_KEYS].to_vec() })
+        );
+        let EventPayload::Chat { text } = encode_give_weapon(0xffff_ffff, &many) else { panic!() };
+        assert!(text.len() <= MAX_CHAT_BYTES);
+        assert_eq!(d(EventPayload::Chat { text: "$VLMP:EG:0:".into() }), None, "no weapon 0");
     }
 
     #[test]

@@ -699,6 +699,10 @@ impl SyncModule for WorldEnvModule {
         "world_env"
     }
 
+    fn ticks_after_session(&self) -> bool {
+        true
+    }
+
     fn attach_logger(&mut self, logger: LogHandle) {
         self.logger = Some(logger);
     }

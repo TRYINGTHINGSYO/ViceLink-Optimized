@@ -32,6 +32,8 @@ static PENDING_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mut
 const STALE_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
 /// The last game sound id we made (-1 = none), freed before the next one.
 static LAST_SOUND: AtomicI64 = AtomicI64::new(-1);
+/// Set id of [`LAST_SOUND`], freed with it (0.14.0).
+static LAST_SET: AtomicI64 = AtomicI64::new(-1);
 
 /// The game's script sound table (RVA, 16 slots of 0x80; read from the PLAY_FRONTEND handler 0x04C0F5C0).
 /// PLAY only sets slot+0x79 = 1; the game's update (0x04862C40) plays it once vtable+0x20 says "ready".
@@ -183,8 +185,6 @@ pub fn service(ctx: &TickCtx<'_>, gt: &GameThread) -> Option<String> {
         return Some(format!("[sound] game sound {n} asked for outside a session: not played late"));
     }
     let call = |key: &str, fallback: u64, args: &[Arg]| natives::call(gt, ctx.title_base, ctx.rvas.get(key).unwrap_or(fallback), args);
-    // shortcut: a set is made per play and never freed (no set cleanup native found); fine for a
-    // few invites a session, cache the set id if this ever plays often.
     let thread = borrow_thread(ctx.title_base, ctx.rvas);
     let (line, borrowed) = with_script_context(thread, || play_now(ctx, &call, n));
     line.map(|l| format!("{l} (script context: {})", if borrowed { "borrowed" } else { "none" }))
@@ -195,6 +195,10 @@ fn play_now(ctx: &TickCtx<'_>, call: &dyn Fn(&str, u64, &[Arg]) -> Option<[u64; 
     let prev = LAST_SOUND.swap(-1, Ordering::Relaxed);
     if prev >= 0 {
         let _ = call("native.audio_sound_set_sound_cleanup", rva::AUDIO_SOUND_SET_SOUND_CLEANUP, &[Arg::U32(prev as u32)]);
+    }
+    let prev_set = LAST_SET.swap(-1, Ordering::Relaxed);
+    if prev_set >= 0 {
+        let _ = call("native.audio_sound_set_cleanup", rva::AUDIO_SOUND_SET_CLEANUP, &[Arg::U32(prev_set as u32)]);
     }
     let fail = |why: String| {
         let chimed = chime();
@@ -214,6 +218,7 @@ fn play_now(ctx: &TickCtx<'_>, call: &dyn Fn(&str, u64, &[Arg]) -> Option<[u64; 
     }
     let played = call("native.audio_sound_set_sound_play_frontend", rva::AUDIO_SOUND_SET_SOUND_PLAY_FRONTEND, &[Arg::U32(sound as u32)]).is_some();
     LAST_SOUND.store(i64::from(sound), Ordering::Relaxed);
+    LAST_SET.store(i64::from(set), Ordering::Relaxed);
     let state = slot_state(ctx.title_base as usize, sound as u32);
     *WATCH.lock().unwrap_or_else(|e| e.into_inner()) = Some((sound as u32, ctx.now, state.clone()));
     Some(format!("[sound] game sound {n} ({set_hash:#010x}/{sound_hash:#010x} from {from}): set {set}, sound {sound}, play {}; slot: {state}", if played { "sent" } else { "REFUSED" }))

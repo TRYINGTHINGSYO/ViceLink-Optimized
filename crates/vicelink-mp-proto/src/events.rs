@@ -13,6 +13,8 @@ use crate::{
 pub const MAX_CHAT_BYTES: usize = 200;
 /// Most weapons in one [`EventPayload::Loadout`].
 pub const MAX_LOADOUT_WEAPONS: usize = 16;
+/// Most attachments on one weapon in [`EventPayload::WeaponMods`] (the game's own limit).
+pub const MAX_WEAPON_MODS: usize = 40;
 /// Maximum shots in a single [`EventPayload::WeaponFire`] batch.
 pub const MAX_WEAPON_FIRE_BATCH: usize = 16;
 /// Maximum worn items in a single [`EventPayload::PedLooks`] event.
@@ -440,8 +442,9 @@ mod ev_tag {
     pub const FRIEND_ID: u8 = 18;
     pub const ZONE_STATE: u8 = 19;
     pub const LOADOUT: u8 = 20;
+    pub const WEAPON_MODS: u8 = 21;
     /// Highest known tag; anything above decodes as [`super::EventPayload::Unknown`].
-    pub const LAST_KNOWN: u8 = LOADOUT;
+    pub const LAST_KNOWN: u8 = WEAPON_MODS;
 }
 
 /// Largest health damage one [`EventPayload::PlayerHit`] may carry.
@@ -495,6 +498,9 @@ pub enum EventPayload {
     /// The weapons the sender carries (at most [`MAX_LOADOUT_WEAPONS`], 0.10.0), so copies carry
     /// them too and holstered guns show on the body.
     Loadout { weapons: Vec<u32> },
+    /// The attachments (weapon modifier keys, at most [`MAX_WEAPON_MODS`]) on the sender's
+    /// `weapon` (0.14.0, only to [`crate::caps::ECONOMY`] clients), so copies show them too.
+    WeaponMods { weapon: u32, keys: Vec<u32> },
     /// Unrecognized future event tag preserved opaquely so older clients ignore it without
     /// breaking the reliable channel and servers can relay it unchanged.
     Unknown { tag: u8, data: Vec<u8> },
@@ -520,6 +526,7 @@ impl EventPayload {
             Self::FriendId { .. } => 8,
             Self::ZoneState { .. } => 3,
             Self::Loadout { weapons } => 1 + 4 * weapons.len(),
+            Self::WeaponMods { keys, .. } => 5 + 4 * keys.len(),
             Self::Unknown { data, .. } => data.len(),
         }
     }
@@ -645,6 +652,15 @@ impl EventPayload {
                     w.u32(h);
                 }
             }
+            Self::WeaponMods { weapon, keys } => {
+                if *weapon == 0 || keys.len() > MAX_WEAPON_MODS {
+                    return Err(EncodeError::InvalidValue("invalid weapon mods event"));
+                }
+                w.u8(ev_tag::WEAPON_MODS).u32(*weapon).u8(keys.len() as u8);
+                for &k in keys {
+                    w.u32(k);
+                }
+            }
             Self::Unknown { tag, data } => {
                 if *tag == 0 || *tag <= ev_tag::LAST_KNOWN {
                     return Err(EncodeError::InvalidValue("unknown event tag overlaps known tag"));
@@ -755,6 +771,18 @@ impl EventPayload {
                     weapons.push(h);
                 }
                 Self::Loadout { weapons }
+            }
+            ev_tag::WEAPON_MODS => {
+                let weapon = r.u32()?;
+                let n = usize::from(r.u8()?);
+                if weapon == 0 || n > MAX_WEAPON_MODS {
+                    return Err(DecodeError::Malformed("invalid weapon mods event"));
+                }
+                let mut keys = Vec::with_capacity(n);
+                for _ in 0..n {
+                    keys.push(r.u32()?);
+                }
+                Self::WeaponMods { weapon, keys }
             }
             0 => return Err(DecodeError::Malformed("zero reliable event tag")),
             other => {

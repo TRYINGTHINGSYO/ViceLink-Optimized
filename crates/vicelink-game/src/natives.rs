@@ -195,11 +195,21 @@ pub mod rva {
     pub const AUDIO_SOUND_SET_SOUND_CREATE: u64 = 0x04BF_1B10;
     /// `(u32 sound id)`: plays it as a UI sound (not placed in the world).
     pub const AUDIO_SOUND_SET_SOUND_PLAY_FRONTEND: u64 = 0x04BF_1B70;
+    /// `_AUDIO_SOUND_SET_CLEANUP(u32 set id)`: frees a set made with `AUDIO_SOUND_SET_CREATE`
+    /// (`0xDD9CFCED8AC3AD81`; handler reads one u32 slot, returns nothing; 0.14.0).
+    pub const AUDIO_SOUND_SET_CLEANUP: u64 = 0x04BF_19C0;
     /// `(u32 sound id)`: frees a sound made with `AUDIO_SOUND_SET_SOUND_CREATE`.
     pub const AUDIO_SOUND_SET_SOUND_CLEANUP: u64 = 0x04BF_1AC0;
     pub const IS_SCREEN_FADED_OUT: u64 = 0x03CD_4910;
     pub const IS_PLAYER_SWITCH_IN_PROGRESS: u64 = 0x0445_FE00;
     pub const IS_PED_IN_ANY_VEHICLE: u64 = 0x04BF_5E90;
+    /// `ENTITY::GET_ENTITY_MODEL(entity) -> hash` (`0x6DEF2C9A2589560C`, 16-byte handle, 0.14.0).
+    pub const GET_ENTITY_MODEL: u64 = 0x03C0_A460;
+    /// `PED::IS_PED_USING_ANY_SCENARIO(ped) -> bool` (`0x7F07AEBCA854B5CF`, 0.14.0).
+    pub const IS_PED_USING_ANY_SCENARIO: u64 = 0x0445_FC30;
+    /// `PED::_GET_ROLE_AREA_AMBIENT_TYPE_OF_PED(ped) -> int` (`0x21C0E8FEBFE08354`): model info
+    /// `+0x128` -> definition `0x0511B7D0` -> attribute `0x78` (data-driven, `0x02145130`).
+    pub const GET_ROLE_AREA_AMBIENT_TYPE_OF_PED: u64 = 0x04BC_E500;
     /// `(ped) -> bool`: aiming out of a vehicle (handler read, 0.11.0).
     pub const IS_PED_DOING_DRIVEBY: u64 = 0x04BD_0110;
     /// `(ped, Vec3)`: seated aim pose toward a point, no shots; the game's vehicle-gun task in its

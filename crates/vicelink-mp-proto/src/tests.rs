@@ -2044,3 +2044,22 @@ fn loadout_event_roundtrips_and_rejects_bad_lists() {
         assert!(bad.encode().is_err());
     }
 }
+
+#[test]
+fn weapon_mods_event_roundtrips_and_rejects_bad_lists() {
+    let ev = ReliableEvent {
+        event_seq: 1,
+        sender_id: 0,
+        payload: EventPayload::WeaponMods { weapon: 0x362c_337e, keys: vec![0x1111_2222, 0x3333_4444] },
+    };
+    assert_eq!(ev.payload.wire_size(), 1 + 4 + 1 + 8);
+    let _ = roundtrip(Payload::ReliableEvents(ReliableEventsMsg {
+        events: vec![ev.clone(), ReliableEvent { event_seq: 2, ..ev.clone() }],
+    }));
+    for (weapon, keys) in [(0, vec![]), (7, vec![1; crate::MAX_WEAPON_MODS + 1])] {
+        let bad = Packet::new(1, 0, 0, 0, Payload::ReliableEvents(ReliableEventsMsg {
+            events: vec![ReliableEvent { payload: EventPayload::WeaponMods { weapon, keys }, ..ev.clone() }],
+        }));
+        assert!(bad.encode().is_err());
+    }
+}

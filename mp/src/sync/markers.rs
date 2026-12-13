@@ -300,7 +300,7 @@ pub fn build_visible_nameplates(
             continue;
         }
         // Health only means something with PvP on (players' own Health events).
-        let health_pct = crate::sync::combat::pvp_with(_player_id)
+        let health_pct = (_player_id != 0 && crate::sync::combat::pvp_with(_player_id))
             .then(|| crate::sync::combat::remote_health_pct(_player_id))
             .flatten();
         out.push(NameplateEntry {
@@ -1320,9 +1320,12 @@ impl SyncModule for MarkersModule {
 
         let (vw, vh) = last_viewport_size();
         // Health shows as a bar under the name (see build_visible_nameplates).
+        // Weapons lying on the ground (0.14.0) show like a name, with player id 0 (no bar).
+        let drops = crate::economy::drop_labels(cam.pos);
         let candidates: Vec<(u16, &str, [f32; 3])> = resolved
             .iter()
             .filter_map(|p| p.head_pos.map(|h| (p.player_id, p.name.as_str(), h)))
+            .chain(drops.iter().map(|(l, p)| (0, l.as_str(), *p)))
             .collect();
         let visible = build_visible_nameplates(&cam, vw, vh, &candidates);
         if visible.is_empty() {

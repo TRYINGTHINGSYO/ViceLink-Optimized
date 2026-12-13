@@ -45,6 +45,10 @@ The character picker's list (`mp/data/characters.txt`) is taken from Kerosene's 
 - Full MIT licence notice: [LICENSES/MIT-Kerosene.txt](LICENSES/MIT-Kerosene.txt)
 - sixm (<https://github.com/traidy2222/sixm>, GPL-3.0) was studied for the same technique; no code was copied.
 
+### SparkIV (game archive and texture readers)
+The icon builder (`crates/vicelink-icons`: inflate, BC1/BC3/BC7 decoding, RPF9, ttpf and ztd readers) is a port of SparkIV's readers to Rust. It reads only the player's own game files at run time; nothing from the game is shipped, and the archive keys are read from the player's own game executable.
+- Copyright the SparkIV authors (reditec and contributors), GNU General Public License v3.0 or later, the same licence as Vice Link: see [LICENSE](LICENSE).
+
 ### cloudflared (Cloudflare Tunnel client)
 Release packages bundle the unmodified official `cloudflared` executable by **Cloudflare, Inc.** under the Apache License 2.0 so co-op hosts can share a `trycloudflare.com` link without revealing their public IP address.
 - Copyright Cloudflare, Inc.

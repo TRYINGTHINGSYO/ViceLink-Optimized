@@ -5,7 +5,7 @@
 use crate::font::FontAtlas;
 use crate::model::{
     ConfirmDialog, Menu, MenuAnchor, MenuItem, MenuItemKind, MenuPage, MenuPlacement,
-    ServerEntry, TextInputField, UiState,
+    PillState, ServerEntry, StatusPill, TextInputField, UiState,
 };
 use crate::quad::{MAX_QUADS, QuadInstance, Rgba};
 
@@ -192,7 +192,9 @@ pub fn build_layout(
     // signal bars, then "ms · players · host"; its thin bottom line takes the signal colour.
     // A 1v1 score bar owns the top centre, so the pill steps aside while one is shown.
     if state.hud_visible {
-        if !state.hud.top_left.is_empty() && state.hud.duel.is_none() {
+        if let Some(st) = state.hud.status.as_ref().filter(|_| state.hud.duel.is_none()) {
+            out.hud_top_left = Some(draw_status_pill(&mut builder, st, &state.hud, vw, scale));
+        } else if !state.hud.top_left.is_empty() && state.hud.duel.is_none() {
             let font_px = (13.0 * scale).round();
             let pad_x = (12.0 * scale).round();
             let pad_y = (6.0 * scale).round();
@@ -447,14 +449,143 @@ fn draw_revamp_header(
     b.push_rect(panel.x, panel.y + header_h, panel.w, sep_h, REV_DIVIDER);
 }
 
-/// The key bar: always three (key, what it does) pairs, for the page and the selected row.
-fn revamp_footer_keys(menu: &Menu, page: &MenuPage) -> [(&'static str, String); 3] {
+const PILL_FILL: Rgba = Rgba::new(10, 12, 16, 200);
+const PILL_FILL_ENDED: Rgba = Rgba::new(46, 12, 14, 215);
+const PILL_SEP: Rgba = Rgba::new(255, 255, 255, 36);
+const PILL_MUTED: Rgba = Rgba::new(154, 161, 173, 235);
+const PILL_HOST: Rgba = Rgba::new(127, 227, 168, 255);
+const PILL_PLAYER: Rgba = Rgba::new(169, 193, 255, 255);
+
+/// One pass over the pill's contents from `x`: measures (`draw = false`) or draws. Returns the
+/// x after the last item.
+#[allow(clippy::too_many_arguments)]
+fn status_pill_items(b: &mut QuadBuilder<'_>, st: &StatusPill, ping: Option<u32>, mut x: f32, y: f32, line_h: f32, scale: f32, draw: bool) -> f32 {
+    let px = (13.0 * scale).round();
+    let tag_px = (10.5 * scale).round();
+    let gap = (10.0 * scale).round();
+    let text_y = y + ((line_h - b.atlas().measure_text(px, "Ag").height) * 0.5).floor();
+    let (dot_col, title_col) = match st.state {
+        PillState::Live => (REV_SIGNAL_GREEN, REV_TEXT_PRIMARY),
+        PillState::Connecting => (REV_SIGNAL_AMBER, REV_TEXT_PRIMARY),
+        PillState::Ended => (REV_SIGNAL_RED, Rgba::new(255, 214, 214, 255)),
+    };
+    let dot = (7.0 * scale).round().max(4.0);
+    if draw {
+        b.push_round_rect(x, y + ((line_h - dot) * 0.5).round(), dot, dot, dot * 0.5, dot_col);
+    }
+    x += dot + (8.0 * scale).round();
+    let title = b.atlas().truncate_to_width(px, &st.title, 320.0 * scale);
+    if draw {
+        b.push_text(x, text_y, px, &title, title_col, true);
+    }
+    x += b.atlas().measure_text(px, &title).width;
+    if st.state != PillState::Live {
+        return x;
+    }
+    let sep = |b: &mut QuadBuilder<'_>, x: &mut f32| {
+        *x += gap;
+        if draw {
+            let sh = (14.0 * scale).round();
+            b.push_rect(*x, y + ((line_h - sh) * 0.5).round(), 1.0f32.max(scale.round()), sh, PILL_SEP);
+        }
+        *x += gap;
+    };
+    let text = |b: &mut QuadBuilder<'_>, x: &mut f32, s: &str, col: Rgba| {
+        if draw {
+            b.push_text(*x, text_y, px, s, col, true);
+        }
+        *x += b.atlas().measure_text(px, s).width;
+    };
+    if let Some((n, max)) = st.players {
+        sep(b, &mut x);
+        let ih = (px * 1.15).round();
+        let iy = y + ((line_h - ih) * 0.5).round();
+        let key = u32::from(crate::icons::ui::PERSON);
+        let iw = if draw { b.push_icon_tinted(x, iy, ih, key, PILL_MUTED) } else { crate::icons::icon_atlas().filter(|a| a.uv(key).is_some()).map_or(0.0, |a| (ih * a.aspect(key)).round()) };
+        if iw > 0.0 {
+            x += iw + (5.0 * scale).round();
+        }
+        text(b, &mut x, &format!("{n}/{max}"), REV_TEXT_PRIMARY);
+    }
+    sep(b, &mut x);
+    let lit = ping.map(crate::model::ping_bars);
+    let signal = match lit {
+        Some(4 | 3) => REV_SIGNAL_GREEN,
+        Some(2) => REV_SIGNAL_AMBER,
+        Some(_) => REV_SIGNAL_RED,
+        None => REV_BAR_OFF,
+    };
+    let bar_w = (3.0 * scale).round().max(2.0);
+    let full_h = (12.0 * scale).round();
+    let bottom = y + ((line_h + full_h) * 0.5).round();
+    for i in 0..4u8 {
+        if draw {
+            let bh = (full_h * f32::from(i + 1) / 4.0).round();
+            b.push_rect(x, bottom - bh, bar_w, bh, if lit.is_some_and(|l| i < l) { signal } else { REV_BAR_OFF });
+        }
+        x += bar_w + (2.0 * scale).round().max(1.0);
+    }
+    x += (4.0 * scale).round();
+    text(b, &mut x, &ping.map_or_else(|| "\u{2014} ms".to_owned(), |p| format!("{p} ms")), REV_TEXT_PRIMARY);
+    if st.hosting.is_some() || st.elapsed_s.is_some() {
+        sep(b, &mut x);
+    }
+    if let Some(hosting) = st.hosting {
+        let (label, col) = if hosting { ("HOST", PILL_HOST) } else { ("PLAYER", PILL_PLAYER) };
+        let tw = b.atlas().measure_text(tag_px, label).width;
+        let tp = (6.0 * scale).round();
+        let th = (tag_px + 5.0 * scale).round();
+        if draw {
+            let ty = y + ((line_h - th) * 0.5).round();
+            b.push_round_rect(x, ty, tw + tp * 2.0, th, (4.0 * scale).round(), Rgba::new(col.r, col.g, col.b, 42));
+            let ext_h = b.atlas().measure_text(tag_px, label).height;
+            b.push_text(x + tp, ty + ((th - ext_h) * 0.5).floor(), tag_px, label, col, false);
+        }
+        x += tw + tp * 2.0 + (8.0 * scale).round();
+    }
+    if let Some(s) = st.elapsed_s {
+        text(b, &mut x, &crate::model::format_elapsed(s), PILL_MUTED);
+    }
+    x
+}
+
+/// The server status pill at the top centre (0.14.0) and its event line; returns the pill rect.
+fn draw_status_pill(b: &mut QuadBuilder<'_>, st: &StatusPill, hud: &crate::model::Hud, vw: f32, scale: f32) -> Rect {
+    let pad_x = (12.0 * scale).round();
+    let pad_y = (6.0 * scale).round();
+    let line_h = (17.0 * scale).round();
+    let inner = status_pill_items(b, st, hud.ping_ms, 0.0, 0.0, line_h, scale, false);
+    let w = (inner + pad_x * 2.0).round();
+    let h = line_h + pad_y * 2.0;
+    let x0 = ((vw - w) / 2.0).round().max(0.0);
+    let y0 = (8.0 * scale).round();
+    let fill = if st.state == PillState::Ended { PILL_FILL_ENDED } else { PILL_FILL };
+    b.push_round_rect(x0, y0, w, h, (9.0 * scale).round(), fill);
+    status_pill_items(b, st, hud.ping_ms, x0 + pad_x, y0 + pad_y, line_h, scale, true);
+    // The join / leave card already sits under the pill; other events get a small line.
+    if let Some(ev) = st.event.as_deref().filter(|e| !e.is_empty() && hud.banner.is_none()) {
+        let px = (12.0 * scale).round();
+        let ev = b.atlas().truncate_to_width(px, ev, 420.0 * scale);
+        let ext = b.atlas().measure_text(px, &ev);
+        let ep = (10.0 * scale).round();
+        let eh = (ext.height + 6.0 * scale).round();
+        let ex = ((vw - ext.width - ep * 2.0) / 2.0).round();
+        let ey = y0 + h + (6.0 * scale).round();
+        b.push_round_rect(ex, ey, ext.width + ep * 2.0, eh, (7.0 * scale).round(), Rgba::new(10, 12, 16, 166));
+        b.push_text(ex + ep, ey + ((eh - ext.height) * 0.5).floor(), px, &ev, Rgba::new(207, 211, 218, 255), true);
+    }
+    Rect::new(x0, y0, w, h)
+}
+
+/// The key bar: (key, what it does) pairs for the page and the selected row. Arrow keys that only
+/// move the selection are not listed (0.14.0).
+fn revamp_footer_keys(menu: &Menu, page: &MenuPage) -> Vec<(&'static str, String)> {
     let back = if menu.page_stack.len() > 1 { "Back" } else { "Close" }.to_owned();
     if menu.is_editing_text() {
-        return [("Enter", "Done".into()), ("Ctrl+V", "Paste".into()), ("Esc", "Cancel".into())];
+        return vec![("Enter", "Done".into()), ("Ctrl+V", "Paste".into()), ("Esc", "Cancel".into())];
     }
     let enter = match page.selected_item().map(|i| &i.kind) {
-        Some(MenuItemKind::Choice { .. }) => return [("\u{2190} \u{2192}", "Change".into()), ("\u{2191} \u{2193}", "Move".into()), ("Esc", back)],
+        Some(MenuItemKind::Choice { .. }) => return vec![("\u{2190} \u{2192}", "Change".into()), ("Esc", back)],
         Some(MenuItemKind::Toggle { .. }) => "Switch".to_owned(),
         Some(MenuItemKind::ServerRow(_)) => "Join".to_owned(),
         Some(MenuItemKind::Submenu { .. }) => "Open".to_owned(),
@@ -462,8 +593,7 @@ fn revamp_footer_keys(menu: &Menu, page: &MenuPage) -> [(&'static str, String); 
         _ => "Select".to_owned(),
     };
     let enter = page.enter_hint.clone().unwrap_or(enter);
-    let moves = if page.tiles { "\u{2190} \u{2191} \u{2192} \u{2193}" } else { "\u{2191} \u{2193}" };
-    [("Enter", enter), (moves, "Move".into()), ("Esc", back)]
+    vec![("Enter", enter), ("Esc", back)]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1668,6 +1798,14 @@ impl<'a> QuadBuilder<'a> {
         }
         self.quads
             .push(QuadInstance::rect(x, y, w, h, self.atlas.white_uv(), color));
+    }
+
+    /// A rect with rounded corners (`r` px).
+    pub(crate) fn push_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, color: Rgba) {
+        if self.quads.len() >= self.limit || w <= 0.0 || h <= 0.0 || color.a == 0 {
+            return;
+        }
+        self.quads.push(QuadInstance::rounded_rect(x, y, w, h, r, self.atlas.white_uv(), color));
     }
 
     /// Fills `w` x `h` with image `key`, cropped from its middle to keep its proportions.

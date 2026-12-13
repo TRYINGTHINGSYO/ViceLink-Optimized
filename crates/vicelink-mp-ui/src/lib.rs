@@ -27,7 +27,7 @@ pub use font::{
 pub use input::{InputEvent, InputState, PressTimer, handle_menu_input, handle_ui_input};
 pub use layout::{LayoutOutput, Rect, build_layout, resolution_scale};
 pub use model::{
-    ConfirmDialog, DeathCard, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, Hud, ScoreRow, Scoreboard, Toast, ToastTone, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
+    ConfirmDialog, DeathCard, DuelBig, DuelHud, DuelInviteCard, DuelScoreBar, DuelTone, Hud, ScoreRow, Scoreboard, Toast, ToastTone, StatusPill, PillState, format_elapsed, MAX_OFFSET_PCT, MIN_OFFSET_PCT, Menu, MenuAnchor, MenuItem,
     MenuItemKind, MenuPage, MenuPlacement, ServerEntry, TextInputField, UiAction, UiState, PlayerBanner, VoiceRow,
 };
 pub use nameplates::{
@@ -237,6 +237,40 @@ mod tests {
         assert_eq!(out.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 6);
         let tl = out.hud_top_left.expect("top_left");
         assert!((tl.x + tl.w / 2.0 - 960.0).abs() <= 1.0);
+    }
+
+    #[test]
+    fn status_pill_is_centred_rounded_and_shows_each_state() {
+        let atlas = FontAtlas::builtin();
+        let mut state = UiState::new();
+        let live = StatusPill {
+            state: PillState::Live,
+            title: "Tide's server".into(),
+            players: Some((3, 8)),
+            hosting: Some(true),
+            elapsed_s: Some(724),
+            event: Some("Alex joined".into()),
+        };
+        state.set_hud(Hud::new("", "").with_ping(Some(46)).with_status(live.clone()));
+        let out = build_layout(&state, &atlas, 1920, 1080);
+        let pill = out.hud_top_left.expect("pill");
+        assert!((pill.x + pill.w / 2.0 - 960.0).abs() <= 1.0, "centred");
+        let rounded = |o: &LayoutOutput| o.quads.iter().filter(|q| q.flags & quad::FLAG_ROUNDED != 0).count();
+        // Pill, status dot, HOST tag, event line.
+        assert_eq!(rounded(&out), 4);
+        let below = out.quads.iter().filter(|q| q.pos_px[1] > pill.bottom()).count();
+        assert!(below > 0, "the event line sits under the pill");
+
+        // Connecting and ended pills show only the dot and the message: narrower than live.
+        for st in [PillState::Connecting, PillState::Ended] {
+            let s = StatusPill { state: st, title: "Kicked by host".into(), ..StatusPill::default() };
+            state.set_hud(Hud::new("", "").with_status(s));
+            let o = build_layout(&state, &atlas, 1920, 1080);
+            assert_eq!(rounded(&o), 2, "{st:?}: pill and dot");
+            assert!(o.hud_top_left.expect("pill").w < pill.w);
+        }
+        assert_eq!(format_elapsed(724), "12:04");
+        assert_eq!(format_elapsed(4000), "1:06:40");
     }
 
     #[test]
@@ -539,8 +573,9 @@ mod tests {
             .iter()
             .filter(|q| q.uv_min == white_uv && !q.is_shadowed_text())
             .count();
-        // Editing adds the 1px underline accent + 1px cursor bar rects.
-        assert_eq!(rects_editing, rects_before + 2);
+        // Editing adds the 1px underline accent + 1px cursor bar rects, and the key bar shows a
+        // third key cap (Enter / Ctrl+V / Esc against Enter / Esc; 0.14.0 has no Move hint).
+        assert_eq!(rects_editing, rects_before + 3);
     }
 
     #[test]
@@ -695,7 +730,8 @@ mod tests {
             .iter()
             .filter(|q| q.uv_min == white_uv && !q.is_shadowed_text())
             .count();
-        assert_eq!(rects_editing, rects_before + 2);
+        // Underline + cursor, and the editing key bar's third key cap.
+        assert_eq!(rects_editing, rects_before + 3);
     }
 
     #[test]

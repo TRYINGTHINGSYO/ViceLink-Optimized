@@ -87,13 +87,16 @@ pub fn display_name(hash: u32) -> String {
     }
 }
 
-/// Icon character for the kill feed (`""` when the class has no icon; the renderer also draws
-/// nothing for keys missing from `icons.rgba`).
+/// Icon character for the kill feed (`""` without an icon; the renderer also draws nothing for
+/// keys missing from `icons.rgba`).
 pub fn icon_text(hash: u32) -> String {
-    match class_of(hash) {
-        None | Some(WeaponClass::Unarmed | WeaponClass::Cause | WeaponClass::Animal | WeaponClass::Special) => String::new(),
-        Some(c) => format!("{} ", vicelink_mp_ui::icons::icon_char(c as u8)),
-    }
+    crate::game_icons::key_for(hash).map_or(String::new(), |k| format!("{} ", vicelink_mp_ui::icons::icon_char(k)))
+}
+
+/// Every hash the game files list, with class and name.
+#[cfg(test)]
+pub fn all() -> impl Iterator<Item = (u32, WeaponClass, &'static str)> {
+    table::WEAPONS.iter().copied()
 }
 
 /// `true` when holding `hash` and pressing attack fires a gun.
@@ -122,9 +125,9 @@ mod tests {
     }
 
     #[test]
-    fn kill_feed_icons_use_the_class_key() {
-        // Key = WeaponClass as u8, the same keys make_icons.py writes (Pistol = 1).
-        assert_eq!(icon_text(0x362c_337e), format!("{} ", vicelink_mp_ui::icons::icon_char(1)));
-        assert_eq!(icon_text(0), "", "fists have no icon");
+    fn kill_feed_icons_use_the_atlas_key() {
+        let k = crate::game_icons::key_for(0x362c_337e).unwrap();
+        assert_eq!(icon_text(0x362c_337e), format!("{} ", vicelink_mp_ui::icons::icon_char(k)));
+        assert_eq!(icon_text(0xdead_beef), "", "unknown hash has no icon");
     }
 }

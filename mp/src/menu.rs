@@ -13,7 +13,7 @@ use vicelink_mp_proto::MP_VERSION;
 pub const MP_PRERELEASE: &str = "";
 use vicelink_mp_ui::{
     ConfirmDialog, Hud, InputEvent, InputState, Menu, MenuAnchor, MenuItem, MenuItemKind,
-    MenuPage, PressTimer, ServerEntry as UiServerEntry, TextInputField, UiAction, UiState,
+    MenuPage, PillState, PressTimer, StatusPill, ServerEntry as UiServerEntry, TextInputField, UiAction, UiState,
     handle_ui_input,
 };
 
@@ -253,6 +253,10 @@ pub struct MpMenuController {
     char_view: (crate::sync::character::CharacterStatus, (usize, usize)),
     /// The scoreboard key is held (0.5.0).
     scoreboard_held: bool,
+    /// When this session connected (status pill clock, 0.14.0).
+    connected_since: Option<std::time::Instant>,
+    /// Clock second last drawn, so the HUD redraws once a second.
+    clock_shown: Option<u32>,
 }
 
 impl MpMenuController {
@@ -285,6 +289,8 @@ impl MpMenuController {
             last_try: None,
             char_view: Default::default(),
             scoreboard_held: false,
+            connected_since: None,
+            clock_shown: None,
         };
         ctrl.sync_character_pages();
         ctrl.sync_account_page();
@@ -292,7 +298,7 @@ impl MpMenuController {
         ctrl
     }
 
-    /// Returns the formatted version badge (`"Vice Link 0.13.0"`).
+    /// Returns the formatted version badge (`"Vice Link 0.14.0"`).
     pub fn version_badge() -> String {
         format!("Vice Link {MP_VERSION}{MP_PRERELEASE}")
     }
@@ -764,7 +770,62 @@ impl MpMenuController {
         v
     }
 
+    /// Seconds in the current session (the status pill's clock).
+    fn session_secs(&self) -> Option<u32> {
+        self.connected_since.map(|t| t.elapsed().as_secs().min(u64::from(u32::MAX)) as u32)
+    }
+
+    /// Redraws the HUD when the status pill's clock moves to the next second.
+    pub fn hud_clock_tick(&mut self) {
+        if self.session.is_connected() && self.session_secs() != self.clock_shown {
+            self.refresh_hud();
+        }
+    }
+
+    /// The status pill (0.14.0) for the current session state, if any.
+    fn status_pill(&mut self) -> Option<StatusPill> {
+        use crate::session::SessionState;
+        if !self.session.is_connected() {
+            self.connected_since = None;
+            self.clock_shown = None;
+        }
+        match &self.session.state {
+            SessionState::Connected => {
+                let since = *self.connected_since.get_or_insert_with(std::time::Instant::now);
+                let secs = since.elapsed().as_secs().min(u64::from(u32::MAX)) as u32;
+                self.clock_shown = Some(secs);
+                let title = if !self.session.server_name.is_empty() {
+                    self.session.server_name.clone()
+                } else if self.session.is_hosting || self.session.host_name.is_empty() {
+                    format!("{}'s server", self.config.player_name)
+                } else {
+                    format!("{}'s server", self.session.host_name)
+                };
+                let players = self.session.player_count.min(usize::from(u16::MAX)) as u16;
+                Some(StatusPill {
+                    state: PillState::Live,
+                    title,
+                    players: Some((players, u16::from(self.session.max_players.max(1)))),
+                    hosting: Some(self.session.is_hosting),
+                    elapsed_s: Some(secs),
+                    event: self.hud_notice.clone(),
+                })
+            }
+            SessionState::Connecting { target } => Some(StatusPill {
+                state: PillState::Connecting,
+                title: format!("Connecting to {target}\u{2026}"),
+                ..StatusPill::default()
+            }),
+            _ => self.hud_notice.clone().filter(|s| !s.is_empty()).map(|title| StatusPill {
+                state: PillState::Ended,
+                title,
+                ..StatusPill::default()
+            }),
+        }
+    }
+
     pub fn refresh_hud(&mut self) {
+        let status = self.status_pill();
         if self.session.is_connected() {
             let host_display = if self.session.host_name.is_empty() {
                 self.config.player_name.as_str()
@@ -799,10 +860,13 @@ impl MpMenuController {
                 .with_overlays(crate::toasts::visible(now), crate::toasts::card(now), board)
                 .with_people(self.voice_rows(now), crate::toasts::player_banner(now))
                 .with_duel(duel, prompt);
-            self.ui.set_hud(hud);
-        } else if let Some(notice) = self.hud_notice.as_deref().filter(|s| !s.is_empty()) {
-            let hud = Hud::new(notice, Self::version_badge());
-            self.ui.set_hud(hud);
+            self.ui.set_hud(match status {
+                Some(s) => hud.with_status(s),
+                None => hud,
+            });
+        } else if let Some(s) = status {
+            let top = self.hud_notice.clone().unwrap_or_default();
+            self.ui.set_hud(Hud::new(top, Self::version_badge()).with_status(s));
         } else if self.preview_hud {
             let hud = Hud::new(
                 Self::format_preview_top_left(&self.config.player_name),
@@ -1569,6 +1633,9 @@ impl MpMenuController {
                     }
                     if !is_self {
                         base_label.push_str(&format_player_score(p.id));
+                    } else if let Some((cash, bank)) = crate::economy::balance() {
+                        // Our money on this server (0.14.0); /money in chat says the same.
+                        base_label.push_str(&format!(" \u{00B7} ${cash} \u{00B7} bank ${bank}"));
                     }
                     let ping = format_player_ping(&self.session, p);
                     let id = player_item_id(p.id);
@@ -2731,11 +2798,11 @@ mod tests {
         assert!(!ctrl.ui.is_visible());
         assert!(ctrl.ui.hud.is_empty());
 
-        // Open menu -> bottom-right shows "Vice Link 0.13.0", top-left stays empty.
+        // Open menu -> bottom-right shows "Vice Link 0.14.0", top-left stays empty.
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.is_open());
         assert_eq!(ctrl.ui.hud.top_left, "");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.13.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.14.0");
 
         // Navigate to Settings -> Preview HUD -> turn On.
         ctrl.handle_event(InputEvent::Right); // Host
@@ -2750,7 +2817,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.13.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.14.0");
 
         // Close menu -> Preview HUD stays visible with both corners.
         let fx = ctrl.handle_event(InputEvent::ToggleOpen);
@@ -2758,7 +2825,7 @@ mod tests {
         assert!(!ctrl.ui.menu.is_open());
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.13.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.14.0");
 
         // Verify layout renders the em-dash and middle dot without falling back to '?'; with the
         // menu closed the only rectangles are the status pill and its accent line (0.13.0).
@@ -2843,7 +2910,7 @@ mod tests {
         // Live HUD is always shown while connected, even when menu is closed.
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "46 ms · 3/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.13.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.14.0");
 
         // With presence notice active.
         ctrl.sync_session(&connected_snap, &host_snap, Some("Alex joined"));
@@ -3022,7 +3089,7 @@ mod tests {
                 .find(|i| i.id == id)
                 .and_then(MenuItem::right_text)
         };
-        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.13.0"));
+        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.14.0"));
         // Technical rows (load path, hook owner, position) are not shown to players any more.
         for gone in ["about_load_path", "about_menu_detected", "about_hub_owner", "about_player_pos"] {
             assert!(val(gone).is_none(), "{gone} still on the About page");

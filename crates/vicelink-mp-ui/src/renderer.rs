@@ -106,6 +106,8 @@ struct VSOut {
     float4 uvRect : TEXCOORD1;
     float4 color  : COLOR0;
     nointerpolation uint flags : TEXCOORD2;
+    float2 local  : TEXCOORD3;
+    nointerpolation float2 half_size : TEXCOORD4;
 };
 
 float2 unpack_uv(uint packed) {
@@ -136,6 +138,8 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     o.uvRect = float4(uv0, uv1);
     o.color = unpack_rgba(q.rgba);
     o.flags = q.flags;
+    o.local = q.size_px * corner;
+    o.half_size = q.size_px * 0.5;
     return o;
 }
 
@@ -202,6 +206,13 @@ float4 PSMain(VSOut i) : SV_Target {
         return float4(rgb * fg_a, out_a);
     } else {
         float cov = gAtlas.SampleLevel(gSamp, i.uv, 0.0).r;
+        if ((i.flags & 4u) != 0u) {
+            // Rounded rect: signed distance to the corner arcs, one pixel of anti-aliasing.
+            float r = float((i.flags >> 8u) & 0xFFu);
+            float2 q = abs(i.local - i.half_size) - (i.half_size - r);
+            float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            cov *= saturate(0.5 - d);
+        }
         float out_a = cov * i.color.a;
         if (out_a <= 0.001) discard;
         return float4(rgb * out_a, out_a);

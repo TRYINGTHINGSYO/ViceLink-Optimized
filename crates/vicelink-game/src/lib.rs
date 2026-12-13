@@ -31,4 +31,6 @@ pub mod ped;
 pub mod pools;
 pub mod population;
 pub mod rva;
+pub mod traffic_gate;
+pub mod weapon_mods;
 pub mod vehicle;

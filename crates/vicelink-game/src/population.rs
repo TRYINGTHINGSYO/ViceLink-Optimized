@@ -74,6 +74,19 @@ pub fn is_train_vehicle(slab: &PoolSlab, ent: usize, rvas: &RvaTable) -> bool {
     is_train_model_info(veh_read::<u8>((mi + 0x99) as usize), veh_read::<u32>((mi + 0x1DC) as usize))
 }
 
+/// `GET_VEHICLE_CLASS` reads `[model info + 0x3DA] & 0x1F` (inner `0x04AAC1F0`). Class 18 is
+/// emergency: the game's scripts use the same numbers as before for 13 (cycles), 14 (boats) and
+/// 15/16 (helicopters/planes), and test the player's car against 18 next to them (0.14.0).
+pub const EMERGENCY_CLASS: u8 = 18;
+
+/// Vehicle class of `ent` (see [`EMERGENCY_CLASS`]).
+pub fn vehicle_class(slab: &PoolSlab, ent: usize, rvas: &RvaTable) -> Option<u8> {
+    let mi = slab
+        .read_field_in_entity::<u64>(ent, rvas.entity_model_info_off as usize)
+        .filter(|&m| (USER_MIN_ADDR as u64..USER_MAX_ADDR as u64).contains(&m))?;
+    veh_read::<u8>((mi + 0x3DA) as usize).map(|c| c & 0x1F)
+}
+
 /// The model-info half of [`is_train_vehicle`] (`kind` = `[+0x99]`, `vtype` = `[+0x1DC]`).
 pub fn is_train_model_info(kind: Option<u8>, vtype: Option<u32>) -> bool {
     kind.is_some_and(|k| k & 7 == 5) && vtype.is_some_and(|t| t & !1 == 12)
@@ -236,6 +249,80 @@ pub fn set_light_world_density(_gt: &GameThread, base: u64, rvas: &RvaTable) -> 
     wrote > 0
 }
 
+/// `POPULATION::DISABLE_AMBIENT_ROAD_POPULATION(bool, bool)` handler (`0x577DA37A39233D5C`).
+pub const DISABLE_AMBIENT_ROAD_POPULATION: u64 = 0x044F_E260;
+/// `POPULATION::ENABLE_AMBIENT_ROAD_POPULATION()` handler (`0x1ADD715E436F420B`).
+pub const ENABLE_AMBIENT_ROAD_POPULATION: u64 = 0x044F_E670;
+/// The game's list of road-traffic blocks: `u32 capacity`, `u32 count`, then 8-byte entries
+/// `{u32 script id, u8 arg1, u8 arg0}` (written by `0x031088C0`, 0.14.0).
+pub const ROAD_BLOCK_LIST: u64 = 0x07F4_AC78;
+/// Byte the game sets every frame from `0x00A204F0`: 1 while road traffic may be made, 0 once
+/// an entry has `arg0` set (`0x00A20460` stores it; read by the 0.14.0 test log).
+pub const ROAD_TRAFFIC_ALLOWED: u64 = 0x06C5_B04E;
+
+/// Factors of the game's effective random-vehicle density, `0x0513F300` (1.0.2.1): the product
+/// of these floats, then the minimum with the cap `0x0A4A7D1C`. `0x0A4A7D38` counts twice. Its
+/// result <= 0 stops the spawner `0x0310A850` (via `0x00274720`) and `0x00D57360`.
+const EFFECTIVE_VEH_DENSITY_FACTORS: [u64; 9] =
+    [0x0A4A_7D14, 0x0A4A_7D2C, 0x0A4A_7D28, 0x0A4A_7D0C, 0x0A4A_7CF0, 0x0A4A_7CFC, 0x0A4A_7D08, 0x0A4A_7D38, 0x0A4A_7D38];
+const VEH_DENSITY_CAP_RANDOM: u64 = 0x0A4A_7D1C;
+/// `_SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER`'s value; the next bytes are the switches of
+/// `_ENABLE_AMBIENT_POPULATION_TYPE` (`0x05F18500`: type 0 -> +4, 1 -> +5, 2 -> +7, 3 -> +6) and
+/// `_SET_AMBIENT_POPULATION_SUBTYPES_ENABLED` (`0x0451B530`: bits 1/2/4 -> +8/+9/+10).
+const MAX_AMBIENT_PED_DENSITY: u64 = 0x06D3_1B58;
+
+/// What the game really holds for population this frame, read back for the log (0.14.0).
+pub fn population_readback(title_base: u64) -> String {
+    let f = |rva: u64| veh_read::<f32>((title_base + rva) as usize);
+    let cap = f(VEH_DENSITY_CAP_RANDOM);
+    let eff = EFFECTIVE_VEH_DENSITY_FACTORS
+        .iter()
+        .try_fold(1.0f32, |acc, &r| f(r).map(|v| acc * v))
+        .zip(cap)
+        .map(|(p, c)| p.min(c));
+    let b = |o: u64| veh_read::<u8>((title_base + MAX_AMBIENT_PED_DENSITY + o) as usize).map_or(-1, i32::from);
+    format!(
+        "car density cap={cap:?} effective={eff:?}; max ambient ped density={:?}; population types on [0,1,2,3]=[{},{},{},{}] subtypes [1,2,4]=[{},{},{}]",
+        f(MAX_AMBIENT_PED_DENSITY),
+        b(4), b(5), b(7), b(6), b(8), b(9), b(10)
+    )
+}
+
+/// The game's own "road traffic allowed this frame" byte ([`ROAD_TRAFFIC_ALLOWED`]).
+pub fn road_traffic_allowed(title_base: u64) -> Option<bool> {
+    veh_read::<u8>((title_base + ROAD_TRAFFIC_ALLOWED) as usize).map(|b| b != 0)
+}
+
+/// Stops (`off`) or restores the game's road traffic at its source (0.14.0).
+///
+/// Read from the exe: the handler passes (current script id, arg0, arg1) to `0x031088C0`, which
+/// adds one entry per script id. Without a script thread the id is `0`, and ENABLE (`0x03108C00`)
+/// removes the id-`0` entry again, so the pair works from the mod.
+/// - `arg1` only stops one spawner, the budget loop `0x00A2ECF0` (`0x0310A8AA` -> `0x03108BB0`).
+///   With `arg1` alone (0.14.0 first test) cars kept driving past the player.
+/// - `arg0` is the main switch: `0x030F8620` checks it for `0x00A204F0`, whose result the game
+///   stores each frame as [`ROAD_TRAFFIC_ALLOWED`]. Setting it also runs `0x030FCEC0` and sets
+///   `0x07F563AE`; ENABLE undoes both flags when the last `arg0` entry goes.
+pub fn road_population(gt: &GameThread, title_base: u64, rvas: &RvaTable, off: bool) -> Option<String> {
+    use crate::natives::{self, Arg};
+    let r = if off {
+        natives::call(gt, title_base, rvas.get("native.disable_ambient_road_population").unwrap_or(DISABLE_AMBIENT_ROAD_POPULATION), &[Arg::Bool(true), Arg::Bool(true)])
+    } else {
+        natives::call(gt, title_base, rvas.get("native.enable_ambient_road_population").unwrap_or(ENABLE_AMBIENT_ROAD_POPULATION), &[])
+    };
+    let list = title_base + rvas.get("road_block_list").unwrap_or(ROAD_BLOCK_LIST);
+    let count = veh_read::<u32>((list + 4) as usize).unwrap_or(u32::MAX);
+    let mine = (0..count.min(16)).find_map(|i| {
+        let e = list + 8 + u64::from(i) * 8;
+        (veh_read::<u32>(e as usize)? == 0).then(|| Some((veh_read::<u8>((e + 5) as usize)?, veh_read::<u8>((e + 4) as usize)?)))?
+    });
+    Some(format!(
+        "[empty_world] road traffic at the source: {} called={} (block list: {count} entries, ours (arg0, arg1)={mine:?})",
+        if off { "DISABLE_AMBIENT_ROAD_POPULATION(true, true)" } else { "ENABLE_AMBIENT_ROAD_POPULATION()" },
+        r.is_some()
+    ))
+}
+
 /// Tuning parameters for [`AmbientClearer`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClearConfig {
@@ -247,7 +334,8 @@ pub struct ClearConfig {
     /// (default [`NEW_ENTITY_GRACE`], 5 s).
     pub new_entity_grace: std::time::Duration,
     /// Light World: only cars with someone inside (moving traffic) and their occupants; parked
-    /// cars and people on foot stay.
+    /// cars stay, and people on foot too unless they are street walkers
+    /// ([`AmbientClearer::set_street_walker_models`]).
     pub traffic_only: bool,
     /// NPC-sync follower (0.8.0): only people on foot; cars and everyone sitting in one stay.
     pub peds_only: bool,
@@ -317,6 +405,86 @@ impl ClearEarlyReturn {
     }
 }
 
+fn dist_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
+}
+
+impl AmbientClearer {
+    /// For the gang/shop study (0.14.0): people on foot of an ambient population type within
+    /// [`CENSUS_RADIUS_M`], nearest first, with model, type, relationship group, role-area type
+    /// and scenario use, as the game reports them. Read only; nothing is changed.
+    /// Every live car by population type (all 16, not only ambient), the moving ones near the
+    /// player, and what removed cars were before (0.14.0 street car study). Remembers each car's
+    /// type so a later removal can tell whether it changed.
+    pub fn car_census(&mut self, rvas: &RvaTable) -> String {
+        let Some(slab) = self.veh_slab else { return "no vehicle pool yet".into() };
+        let center = self.last_center;
+        let (off_pop, off_pos) = (rvas.entity_pop_flags_off as usize, rvas.ped_pos_packed as usize);
+        let mut by_type = [0u16; 16];
+        let mut near = [0u16; 16];
+        let mut seen = std::collections::HashMap::with_capacity(self.veh_types.len());
+        for slot in 0..slab.max_count {
+            let Some(fl) = slab.read_slot_flags(slot) else { continue };
+            if !slab.is_flags_live(fl) {
+                continue;
+            }
+            let Some(ent) = slab.entity_ptr(slot) else { continue };
+            let Some(w) = slab.read_field_in_entity::<u32>(ent, off_pop) else { continue };
+            let t = ((w >> 18) & 0xF) as u8;
+            by_type[t as usize] += 1;
+            seen.insert(ent as u64, t);
+            if let (Some(c), Some(raw)) = (center, slab.read_field_in_entity::<[u32; 4]>(ent, off_pos))
+                && dist_sq(unpack_sector_pos(raw), c) <= CENSUS_RADIUS_M * CENSUS_RADIUS_M * 4.0
+            {
+                near[t as usize] += 1;
+            }
+        }
+        self.veh_types = seen;
+        let fmt = |a: &[u16; 16]| a.iter().enumerate().filter(|(_, n)| **n > 0).map(|(t, n)| format!("{t}:{n}")).collect::<Vec<_>>().join(" ");
+        let samples = std::mem::take(&mut self.car_samples);
+        format!(
+            "live cars by type [{}], within {:.0} m [{}]; kept in view by type [{}]; removed cars: {}",
+            fmt(&by_type),
+            CENSUS_RADIUS_M * 2.0,
+            fmt(&near),
+            fmt(&std::mem::take(&mut self.cars_in_view)),
+            if samples.is_empty() { "none".into() } else { samples.join(" | ") }
+        )
+    }
+
+    pub fn walker_census(&self, gt: &GameThread, base: u64, rvas: &RvaTable, max: usize) -> String {
+        use crate::natives::{self, Arg, rva as nrva};
+        let (Some(slab), Some(center)) = (self.ped_slab, self.last_center) else {
+            return "no ped pool yet".into();
+        };
+        let mut cursor = 0;
+        let mut cands = Vec::new();
+        scan_ambient_candidates(&slab, &mut cursor, slab.max_count, 256, center, CENSUS_RADIUS_M, rvas, |_, _| false, &mut cands);
+        cands.sort_by(|a, b| dist_sq(a.pos, center).total_cmp(&dist_sq(b.pos, center)));
+        let mut out = Vec::new();
+        for c in cands {
+            if out.len() >= max {
+                break;
+            }
+            let Some(h) = crate::entity::get_script_handle(gt, base, rvas, c.entity) else { continue };
+            let n = |r: u64| natives::call(gt, base, r, &[Arg::Handle(h)]);
+            if natives::call(gt, base, nrva::IS_PED_IN_ANY_VEHICLE, &[Arg::Handle(h), Arg::Bool(false)]).is_some_and(natives::ret_bool) {
+                continue;
+            }
+            out.push(format!(
+                "model {:#010x} type {} rel {:#010x} role {} scenario {} at {:.0} m",
+                n(nrva::GET_ENTITY_MODEL).map_or(0, natives::ret_u32),
+                c.pop,
+                n(nrva::GET_PED_RELATIONSHIP_GROUP_HASH).map_or(0, natives::ret_u32),
+                n(nrva::GET_ROLE_AREA_AMBIENT_TYPE_OF_PED).map_or(-1, natives::ret_i32),
+                n(nrva::IS_PED_USING_ANY_SCENARIO).is_some_and(natives::ret_bool),
+                dist_sq(c.pos, center).sqrt(),
+            ));
+        }
+        if out.is_empty() { "nobody on foot nearby".into() } else { out.join(" | ") }
+    }
+}
+
 /// Summary of one incremental [`AmbientClearer::step`] invocation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClearStepReport {
@@ -327,8 +495,15 @@ pub struct ClearStepReport {
     pub kept_in_view: u32,
     /// Train engines and carriages left alone.
     pub trains_kept: u32,
+    /// Police cars, ambulances and fire trucks left alone, with their crew (0.14.0).
+    pub emergency_kept: u32,
+    /// Population type (bits 18..21) of a train seen this step, for the log (0.14.0).
+    pub train_pop_type: Option<u8>,
     /// Set when `step()` returned early before scanning pools.
     pub early_return: Option<ClearEarlyReturn>,
+    /// Removed vehicles / people on foot by population type (index 1..=5), for the log (0.14.0).
+    pub vehs_by_pop: [u16; 8],
+    pub walkers_by_pop: [u16; 8],
 }
 
 impl ClearStepReport {
@@ -345,7 +520,11 @@ impl ClearStepReport {
             slots_scanned: 0,
             kept_in_view: 0,
             trains_kept: 0,
+            emergency_kept: 0,
+            train_pop_type: None,
             early_return: Some(reason),
+            vehs_by_pop: [0; 8],
+            walkers_by_pop: [0; 8],
         }
     }
 }
@@ -358,6 +537,8 @@ pub struct AmbientCandidate {
     pub entity: u64,
     /// World position read by the scan.
     pub pos: [f32; 3],
+    /// Population type (bits 18..21 of the pop word), always 1..=5 here.
+    pub pop: u8,
 }
 
 /// Walks up to `max_slots` entries in `slab` starting at `*cursor` (wrapping
@@ -443,7 +624,8 @@ pub fn scan_ambient_candidates(
         let Some(pop_word) = slab.read_field_in_entity::<u32>(ent_usize, off_pop) else {
             continue;
         };
-        if !is_ambient_pop_type(((pop_word >> 18) & 0xF) as u8) {
+        let pop = ((pop_word >> 18) & 0xF) as u8;
+        if !is_ambient_pop_type(pop) {
             continue;
         }
 
@@ -463,6 +645,7 @@ pub fn scan_ambient_candidates(
                 flags: fl,
                 entity: ent,
                 pos,
+                pop,
             });
         }
     }
@@ -491,6 +674,17 @@ pub struct AmbientClearer {
     cand_scratch: Vec<AmbientCandidate>,
     /// When each candidate `(entity, slot flags)` was first seen; see [`NEW_ENTITY_GRACE`].
     first_seen: AgeTracker,
+    /// Each car's population type at the last [`Self::car_census`].
+    veh_types: std::collections::HashMap<u64, u8>,
+    /// A few removed cars since the last census, for the log.
+    car_samples: Vec<String>,
+    /// Cars left because the camera may show them, by type.
+    cars_in_view: [u16; 16],
+    /// Player position of the last [`AmbientClearer::step`], for [`AmbientClearer::walker_census`].
+    last_center: Option<[f32; 3]>,
+    /// Light World also removes people on foot whose model is in this set (the `a_*` ambient
+    /// models), unless they use a scenario or have a role area: see [`is_street_walker`].
+    street_walker_models: Option<std::collections::HashSet<u64>>,
     /// Peds last seen sitting in a train, and when (see [`TRAIN_CREW_MEMORY`]).
     train_crew: std::collections::HashMap<u64, std::time::Instant>,
 }
@@ -499,6 +693,14 @@ pub struct AmbientClearer {
 /// spawned next to the player must survive long enough for its creator to finish with it.
 /// Deleting a freshly spawned menu car crashed one such menu (it kept using the freed car).
 pub const NEW_ENTITY_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Vehicles farther than this from the player skip [`NEW_ENTITY_GRACE`]: a menu spawns its car
+/// next to the player, while the game creates traffic far away. With the grace, new traffic drove
+/// 5 s into view before it could go (0.14.0 test); the pool scan sees it within ~0.25 s.
+pub const NO_GRACE_BEYOND_M: f32 = 60.0;
+
+/// Radius of [`AmbientClearer::walker_census`].
+pub const CENSUS_RADIUS_M: f32 = 60.0;
 
 /// First-seen times of clear candidates, keyed by entity pointer + pool slot flags (the flags
 /// carry the slot generation, so a new entity reusing the same address starts a new age).
@@ -552,6 +754,11 @@ impl AmbientClearer {
             occupant_scratch: Vec::with_capacity(32),
             cand_scratch: Vec::with_capacity(16),
             first_seen: AgeTracker::default(),
+            veh_types: std::collections::HashMap::new(),
+            car_samples: Vec::new(),
+            cars_in_view: [0; 16],
+            last_center: None,
+            street_walker_models: None,
             train_crew: std::collections::HashMap::new(),
         }
     }
@@ -560,6 +767,16 @@ impl AmbientClearer {
     /// Switches between Empty World (everything ambient) and Light World (traffic only).
     pub fn set_traffic_only(&mut self, on: bool) {
         self.config.traffic_only = on;
+    }
+
+    /// Sky camera sweep (0.14.0): `false` clears what the camera could show too.
+    pub fn set_keep_in_view(&mut self, on: bool) {
+        self.config.keep_in_view = on;
+    }
+
+    /// Light World: models of street people to remove (`None`: people on foot all stay).
+    pub fn set_street_walker_models(&mut self, models: Option<std::collections::HashSet<u64>>) {
+        self.street_walker_models = models;
     }
 
     /// NPC-sync follower mode: clear only people on foot (see [`ClearConfig::peds_only`]).
@@ -735,6 +952,7 @@ impl AmbientClearer {
         let Some(center) = center else {
             return ClearStepReport::early(ClearEarlyReturn::LocalPedPosUnreadable);
         };
+        self.last_center = Some(center);
 
         // 3. Locate local player's current vehicle (if any).
         let local_vehicle = lookup_rva(rvas, "current_vehicle", rvas.current_vehicle)
@@ -852,17 +1070,30 @@ impl AmbientClearer {
                     break;
                 }
                 let cand = self.cand_scratch[ci];
+                let veh_grace = if dist_sq(cand.pos, center) > NO_GRACE_BEYOND_M * NO_GRACE_BEYOND_M {
+                    std::time::Duration::ZERO
+                } else {
+                    grace
+                };
                 if !self
                     .first_seen
-                    .old_enough((cand.entity, cand.flags), now, grace)
+                    .old_enough((cand.entity, cand.flags), now, veh_grace)
                 {
                     continue;
                 }
-                let train = is_train_vehicle(&veh_slab, cand.entity as usize, rvas);
+                let mut train = is_train_vehicle(&veh_slab, cand.entity as usize, rvas);
                 if train {
                     report.trains_kept += 1;
+                    report.train_pop_type = veh_slab
+                        .read_field_in_entity::<u32>(cand.entity as usize, rvas.entity_pop_flags_off as usize)
+                        .map(|w| ((w >> 18) & 0xF) as u8);
+                } else if vehicle_class(&veh_slab, cand.entity as usize, rvas) == Some(EMERGENCY_CLASS) {
+                    // Kept like a train: the car and everyone in it stay.
+                    report.emergency_kept += 1;
+                    train = true;
                 } else if keep_in_view && may_be_in_view(cam, cand.pos) {
                     report.kept_in_view += 1;
+                    self.cars_in_view[cand.pop as usize & 15] = self.cars_in_view[cand.pop as usize & 15].saturating_add(1);
                     continue;
                 }
 
@@ -966,13 +1197,28 @@ impl AmbientClearer {
                 {
                     destroyed_total += 1;
                     report.vehicles_removed += 1;
+                    report.vehs_by_pop[cand.pop as usize & 7] += 1;
+                    if self.car_samples.len() < 8 {
+                        let was = self.veh_types.get(&cand.entity).copied();
+                        self.car_samples.push(format!(
+                            "type {}{} at {:.0} m, {} inside",
+                            cand.pop,
+                            match was {
+                                Some(t) if t != cand.pop => format!(" (was type {t})"),
+                                Some(_) => String::new(),
+                                None => " (new since the last census)".into(),
+                            },
+                            dist_sq(cand.pos, center).sqrt(),
+                            self.occupant_scratch.len()
+                        ));
+                    }
                 }
             }
         }
 
-        // 6. Incremental ped pool scan & destroy (not in Light World: people on foot stay).
+        // 6. Incremental ped pool scan & destroy (Light World: street walkers only).
         if let Some(ped_slab) = self.ped_slab
-            && !self.config.traffic_only
+            && (!self.config.traffic_only || self.street_walker_models.is_some())
             && destroyed_total < max_destroys
             && !budget.overrun()
         {
@@ -1017,6 +1263,14 @@ impl AmbientClearer {
                 if self.config.peds_only && ped_in_any_vehicle(gt, base, rvas, cand.entity) != Some(false) {
                     continue;
                 }
+                if self.config.traffic_only
+                    && !self
+                        .street_walker_models
+                        .as_ref()
+                        .is_some_and(|m| ped_is_street_walker(gt, base, rvas, cand.entity, m))
+                {
+                    continue;
+                }
                 if try_destroy_ped_checked(
                     gt,
                     base,
@@ -1028,12 +1282,43 @@ impl AmbientClearer {
                 ) {
                     destroyed_total += 1;
                     report.peds_removed += 1;
+                    report.walkers_by_pop[cand.pop as usize & 7] += 1;
                 }
             }
         }
 
         report
     }
+}
+
+/// A person walking the street: an ambient model, on foot, in no scenario (a shop customer,
+/// a gang hangout pose) and in no role area (shop staff). Unknown answers keep the person.
+pub fn is_street_walker(
+    models: &std::collections::HashSet<u64>,
+    model: Option<u64>,
+    in_vehicle: Option<bool>,
+    in_scenario: Option<bool>,
+    role: Option<i32>,
+) -> bool {
+    model.is_some_and(|m| models.contains(&m)) && in_vehicle == Some(false) && in_scenario == Some(false) && role == Some(0)
+}
+
+/// [`is_street_walker`] with the answers read from the game.
+fn ped_is_street_walker(gt: &GameThread, base: u64, rvas: &RvaTable, ped: u64, models: &std::collections::HashSet<u64>) -> bool {
+    use crate::natives::{Arg, call, ret_bool, ret_i32, rva};
+    let Some(h) = crate::entity::get_script_handle(gt, base, rvas, ped) else { return false };
+    let one = |r: u64| call(gt, base, r, &[Arg::Handle(h)]);
+    let model = one(rva::GET_ENTITY_MODEL).map(|r| r[0]);
+    if !model.is_some_and(|m| models.contains(&m)) {
+        return false;
+    }
+    is_street_walker(
+        models,
+        model,
+        ped_in_any_vehicle(gt, base, rvas, ped),
+        one(rva::IS_PED_USING_ANY_SCENARIO).map(ret_bool),
+        one(rva::GET_ROLE_AREA_AMBIENT_TYPE_OF_PED).map(ret_i32),
+    )
 }
 
 /// `IS_PED_IN_ANY_VEHICLE(ped, false)` through the script handler (`None`: no handle or no
@@ -1519,6 +1804,38 @@ mod tests {
         assert_eq!(destroyed, vec![ambient_driver, ambient_veh_with_npc]);
         assert_eq!((r.vehicles_removed, r.peds_removed), (1, 1));
         assert!(!destroyed.contains(&parked) && !destroyed.contains(&ambient_ped_near));
+
+        // A long grace still protects a new car 30 m away (it may be a menu spawn), but a new car
+        // farther than NO_GRACE_BEYOND_M is game traffic and goes on first sight.
+        DESTROYED_LOG.lock().unwrap().clear();
+        let cfg = ClearConfig {
+            new_entity_grace: std::time::Duration::from_secs(3600),
+            slots_per_pool_per_tick: 32,
+            max_destroys_per_tick: 16,
+            traffic_only: true,
+            peds_only: false,
+            keep_in_view: false,
+        };
+        let mut graced = AmbientClearer::new(cfg);
+        graced.step(&gt, base, &rvas, 150.0, &exclude, &mut FrameBudget::start_frame());
+        assert!(DESTROYED_LOG.lock().unwrap().is_empty(), "a new car 30 m away keeps its grace");
+        let moved = veh_pool.set_entity(2, 3, [100.0 + NO_GRACE_BEYOND_M + 30.0, 200.0, 10.0], 0x40000 | 2, 5);
+        let mut graced = AmbientClearer::new(cfg);
+        graced.step(&gt, base, &rvas, 150.0, &exclude, &mut FrameBudget::start_frame());
+        assert!(DESTROYED_LOG.lock().unwrap().contains(&moved), "a new car far away goes at once");
+    }
+
+    #[test]
+    fn only_free_walking_ambient_people_are_street_walkers() {
+        let models: std::collections::HashSet<u64> = [0xA].into();
+        let walk = |m, v, s, r| is_street_walker(&models, m, v, s, r);
+        assert!(walk(Some(0xA), Some(false), Some(false), Some(0)));
+        assert!(!walk(Some(0xB), Some(false), Some(false), Some(0)), "gang, shop staff, police: not in the set");
+        assert!(!walk(Some(0xA), Some(true), Some(false), Some(0)), "in a car");
+        assert!(!walk(Some(0xA), Some(false), Some(true), Some(0)), "scenario: customer or hangout");
+        assert!(!walk(Some(0xA), Some(false), Some(false), Some(3)), "role area");
+        assert!(!walk(None, Some(false), Some(false), Some(0)) && !walk(Some(0xA), None, Some(false), Some(0)));
+        assert!(!walk(Some(0xA), Some(false), None, Some(0)) && !walk(Some(0xA), Some(false), Some(false), None));
     }
 
     #[test]

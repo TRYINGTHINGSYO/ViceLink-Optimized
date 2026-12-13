@@ -22,6 +22,9 @@ pub const FLAG_TEXT_SHADOW: u32 = 1 << 0;
 /// Flag bit 1: quad samples the RGBA icon texture (t2) tinted by its color.
 pub const FLAG_ICON: u32 = 1 << 1;
 
+/// Flag bit 2: plain rect with rounded corners; the radius in px is in bits 8..15 (0.14.0).
+pub const FLAG_ROUNDED: u32 = 1 << 2;
+
 /// Straight (non-premultiplied) 8-bit sRGB RGBA color.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rgba {
@@ -90,6 +93,13 @@ impl QuadInstance {
             rgba: color.to_u32(),
             flags: 0,
         }
+    }
+
+    /// A rect with corners rounded by `radius` px (clamped to half the short side, max 255).
+    #[inline]
+    pub fn rounded_rect(x: f32, y: f32, w: f32, h: f32, radius: f32, white_uv: [u16; 2], color: Rgba) -> Self {
+        let r = radius.min(w.min(h) * 0.5).clamp(0.0, 255.0).round() as u32;
+        Self { flags: FLAG_ROUNDED | (r << 8), ..Self::rect(x, y, w, h, white_uv, color) }
     }
 
     #[inline]

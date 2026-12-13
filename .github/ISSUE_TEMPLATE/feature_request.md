@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an improvement or new feature for GotTwoApples
+about: Suggest an improvement or new feature for Vice Link
 title: "[Feature]: "
 labels: enhancement
 ---

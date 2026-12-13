@@ -4,6 +4,44 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.14.0 (Vice Link, test build) — 2026-12-13
+
+### Joining and leaving: the sky camera
+- **Host** and **Join** now lift the camera into the sky like the game's own character switch. Up there the world is cleared and your MP character is put on, then the camera comes down. Nobody sees cars vanish in front of them.
+- **Leave** does the same the other way: the story world, the traffic and your story character come back while the camera is up.
+- The camera can't get stuck: leaving while it is still up brings it down by itself, and a 40 s limit stops it in any case.
+
+### A really empty world (Empty World)
+- **Moving traffic is stopped where the game makes it**, not only removed afterwards: the game's street car spawners are asked to make no random cars during a session. Everything goes back to normal when you leave.
+- New cars far from you are removed the first time they are seen. Cars near you still get a short wait, so nothing pops out in front of you.
+- **Police cars, ambulances and fire trucks** and their crews are never removed, like trains.
+- **Light World** now also clears people who just walk the street, but keeps shop staff, people doing something (sitting, working, talking) and gangs.
+- The world clearing works without a distance limit for the whole session.
+
+### Money and weapons saved on the server
+- **Every player has money** (cash and bank) and **their weapons with attachments**, saved by the server in `economy.txt` next to `server.ini`. The key is your verified Fluxer account (or your name on servers that check no accounts).
+- When you join, your saved weapons come back and you see your money next to your name in **Players**.
+- Chat: `/money`, `/pay <player> <amount>`, `/deposit <amount>`, `/withdraw <amount>`.
+- Server admins: `/give <player> cash|bank <amount>`, `/give <player> weapon <name>`, `/take ...`, `/inv <player>`.
+- **Attachments** (scopes, silencers, grips...) of the weapon in your hand are sent, so other players' copies carry them too.
+- **Dropped weapons are shared:** drop a weapon and everyone near sees its name where it lies. The first one to press **E** next to it gets it. If someone takes it before you pick yours back up, the copy in your hands is taken off, so weapons are never duplicated.
+
+### Looks
+- New server status pill: rounded, with players, signal, ping, HOST or PLAYER and the session clock.
+- **Icons everywhere:** the mod builds its own icons from your game files the first time it starts (about 0.1 s): 106 weapon pictures, menu icons and kill causes. Nothing from the game is shipped.
+- The `↑ ↓ Move` hint is gone from the bottom of the menu.
+- Menu sounds no longer pile up.
+
+### Your privacy in the log
+- The log no longer contains your friend key, your friends list, the join password, the last server's address or your own address when you copy a host link. You can share `ViceLink.log` safely.
+
+### Under the hood
+- Everyone in a session needs 0.14.0.
+- The log now explains where the remaining street cars come from (counts by spawner and by population type), and which people on foot are kept and why.
+- Thanks to **SparkIV** (GPL-3): the icon readers are ports of its code.
+
+---
+
 ## 0.13.0 (Vice Link, test build) — 2026-12-13
 
 ### Your account

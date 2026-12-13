@@ -2,12 +2,13 @@
 //! Optional color icon atlas (`icons.rgba` next to the DLL), drawn with quad flag
 //! [`crate::quad::FLAG_ICON`] from a second RGBA texture.
 //!
-//! The icons are not part of this source: they are built from the player's own game files
-//! (made by a local tool from your own game files; not shipped). Without the file the renderer
+//! The icons are not part of this source: the mod builds them at first run from the player's
+//! own game files (crate `vicelink-icons`; nothing is shipped). Without the file the renderer
 //! binds a 1x1 transparent texture and text shows no icons.
 //!
-//! File: `b"G2AI"`, `u32 width`, `u32 cell_h`, `u32 count`, `count x u32 key`, then
-//! `width x (cell_h * count)` RGBA8 pixels (straight alpha), one icon per `cell_h` rows.
+//! File: `b"G2AI"`, `u32 width`, `u32 cell_h`, `u32 count`, `count x u32 key`, then RGBA8 pixels
+//! (straight alpha). Cells are [`CELL_W`] wide (the whole width if narrower), left to right,
+//! then top to bottom.
 //!
 //! In text, `icon_char(key)` (a private-use character) stands for the icon with that key.
 
@@ -57,6 +58,10 @@ const BANNER_H: u32 = 128;
 static BANNER_RGBA: &[u8] = include_bytes!("../assets/banner.rgba");
 
 const MAGIC: &[u8; 4] = b"G2AI";
+/// Width of one atlas cell.
+pub const CELL_W: u32 = 128;
+/// Icon keys go up to this (exclusive): `ICON_CHAR_BASE + key` stays in the private-use area.
+pub const KEY_END: u32 = 0x1900;
 const MAX_SIDE: u32 = 2048;
 /// First private-use code point; `ICON_CHAR_BASE + key` marks an icon inside text.
 pub const ICON_CHAR_BASE: u32 = 0xE000;
@@ -69,8 +74,13 @@ impl IconAtlas {
             return None;
         }
         let (width, cell_h, count) = (u32_at(4)?, u32_at(8)?, u32_at(12)?);
-        let height = cell_h.checked_mul(count)?;
-        if width == 0 || cell_h == 0 || count == 0 || width > MAX_SIDE || height > MAX_SIDE {
+        if width == 0 || cell_h == 0 || count == 0 || width > MAX_SIDE || count > MAX_SIDE {
+            return None;
+        }
+        let cols = (width / CELL_W).max(1);
+        let cell_w = width / cols;
+        let height = cell_h.checked_mul(count.div_ceil(cols))?;
+        if height > MAX_SIDE {
             return None;
         }
         let keys: Vec<u32> = (0..count as usize).map(|i| u32_at(16 + i * 4)).collect::<Option<_>>()?;
@@ -79,15 +89,23 @@ impl IconAtlas {
         if bytes.len() != start + len {
             return None;
         }
-        // UI icons (keys from [`ui::FIRST`]) are square, centered in their cell; weapon icons use the whole cell.
+        let rgba = &bytes[start..];
+        // UI icons (keys from [`ui::FIRST`]) are square, centered in their cell; other pictures
+        // are cut to the columns they draw in, so text after them does not start far away.
         let rects = (0..count)
-            .map(|i| if keys[i as usize] >= u32::from(ui::FIRST) && keys[i as usize] < 0x100 && width > cell_h {
-                [(width - cell_h) / 2, i * cell_h, cell_h, cell_h]
-            } else {
-                [0, i * cell_h, width, cell_h]
+            .map(|i| {
+                let (x0, y0) = ((i % cols) * cell_w, (i / cols) * cell_h);
+                if keys[i as usize] >= u32::from(ui::FIRST) && keys[i as usize] < 0x100 && cell_w > cell_h {
+                    return [x0 + (cell_w - cell_h) / 2, y0, cell_h, cell_h];
+                }
+                let drawn = |x: u32| (y0..y0 + cell_h).any(|y| rgba[((y * width + x) * 4 + 3) as usize] != 0);
+                match ((x0..x0 + cell_w).find(|&x| drawn(x)), (x0..x0 + cell_w).rev().find(|&x| drawn(x))) {
+                    (Some(a), Some(b)) => [a, y0, b - a + 1, cell_h],
+                    _ => [x0, y0, cell_w, cell_h],
+                }
             })
             .collect();
-        Some(Self { width, height, cell_h, keys, rgba: bytes[start..].to_vec(), rects })
+        Some(Self { width, height, cell_h, keys, rgba: rgba.to_vec(), rects })
     }
 
     /// `icons` (may be absent) with the built-in banner added below them.
@@ -136,14 +154,15 @@ pub fn icon_atlas() -> Option<Arc<IconAtlas>> {
 }
 
 /// Character that stands for icon `key` inside HUD text.
-pub fn icon_char(key: u8) -> char {
-    char::from_u32(ICON_CHAR_BASE + u32::from(key)).unwrap_or(' ')
+pub fn icon_char(key: impl Into<u32>) -> char {
+    let key = key.into();
+    if key < KEY_END { char::from_u32(ICON_CHAR_BASE + key).unwrap_or(' ') } else { ' ' }
 }
 
 /// Icon key of `c`, if it is an icon character.
 pub fn icon_key(c: char) -> Option<u32> {
     let v = u32::from(c);
-    (ICON_CHAR_BASE..ICON_CHAR_BASE + 0x100).contains(&v).then(|| v - ICON_CHAR_BASE)
+    (ICON_CHAR_BASE..ICON_CHAR_BASE + KEY_END).contains(&v).then(|| v - ICON_CHAR_BASE)
 }
 
 #[cfg(test)]
@@ -182,6 +201,27 @@ mod tests {
     }
 
     #[test]
+    fn grid_atlas_cells_and_tight_pictures() {
+        // 2 columns of 128x2 cells, 3 icons -> 256x4; icon 0x100 draws only in columns 10..=19.
+        let (w, h) = (256u32, 4u32);
+        let mut b = MAGIC.to_vec();
+        for v in [w, 2, 3, 0x100, u32::from(ui::CHECK), 0x101] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        let start = b.len();
+        b.resize(start + (w * h * 4) as usize, 0);
+        for x in 10..20 {
+            b[start + (x * 4 + 3) as usize] = 255;
+        }
+        let a = IconAtlas::parse(&b).expect("valid grid");
+        assert_eq!((a.width, a.height), (256, 4));
+        assert_eq!(a.uv(0x100), Some([10.0 / 256.0, 0.0, 20.0 / 256.0, 0.5]));
+        assert_eq!(a.aspect(0x100), 5.0);
+        assert_eq!(a.uv(u32::from(ui::CHECK)), Some([(128.0 + 63.0) / 256.0, 0.0, (128.0 + 65.0) / 256.0, 0.5]));
+        assert_eq!(a.uv(0x101), Some([0.0, 0.5, 0.5, 1.0]), "empty cell keeps the whole cell");
+    }
+
+    #[test]
     fn banner_goes_below_the_icons_and_keeps_their_pixels() {
         assert_eq!(BANNER_RGBA.len(), (BANNER_W * BANNER_H * 4) as usize);
         let a = IconAtlas::with_banner(IconAtlas::parse(&file(8, 2, &[1, 6])));
@@ -198,7 +238,9 @@ mod tests {
 
     #[test]
     fn icon_chars_round_trip() {
-        assert_eq!(icon_key(icon_char(9)), Some(9));
+        assert_eq!(icon_key(icon_char(9u8)), Some(9));
+        assert_eq!(icon_key(icon_char(0x1234u32)), Some(0x1234), "per-weapon keys go past u8");
+        assert_eq!(icon_char(KEY_END), ' ');
         assert_eq!(icon_key('A'), None);
     }
 }

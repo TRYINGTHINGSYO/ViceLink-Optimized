@@ -3,7 +3,7 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.13.0-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.14.0-ff78aa">
   <img alt="game build" src="https://img.shields.io/badge/game%20build-1.0.2.1-6ee6ff">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-beta%20(testing)-ffd26e">
@@ -14,7 +14,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. Features new in 0.5.0 to 0.13.0 are **still being tested**; see [Status](#status).
+> **Status:** beta. Features new in 0.5.0 to 0.14.0 are **still being tested**; see [Status](#status). **Want to help?** See [TESTING.md](TESTING.md) ([العربية](TESTING.ar.md)).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -33,7 +33,7 @@ Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, 
 | [Status](#status) | What works, what is in testing, known issues |
 | [Roadmap](#roadmap) | Where Vice Link is going, on the way to 1.0 |
 | [Hosting](#hosting) | In game, dedicated server, server list |
-| [Reporting bugs](#reporting-bugs) | Which logs to send |
+| [Reporting bugs](#reporting-bugs) | How to help us test, and which logs to send |
 | [Building from source](#building-from-source) | Rust toolchain, tests |
 | [Credits & license](#credits--license) | |
 
@@ -45,10 +45,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v0.13.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v0.13.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v0.14.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v0.14.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v0.13.0-source.zip` | The source code of this release. |
+| `ViceLink-v0.14.0-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -70,7 +70,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v0.13.0-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v0.14.0-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---
@@ -85,6 +85,7 @@ Get-FileHash .\ViceLink-v0.13.0-FULL.zip   # compare with SHA256SUMS.txt
 | Voice (hold, or Open Mic in Settings) | `N` | — |
 | Aimed player's page (1v1, teleport, friend) | `G` | — |
 | Accept / decline a 1v1 | `Y` / `X` | — |
+| Pick up a weapon another player dropped | `E` | — |
 
 Every key can be changed in **Settings**.
 
@@ -93,7 +94,9 @@ Every key can be changed in **Settings**.
 ## Features
 
 ### 🌴 Vice City, together
-Drive, fly, sail or just walk the streets with your friends. Everyone sees the same cars, outfits, weather, time of day and even the same radio station. Want quieter streets? One switch clears the traffic.
+Drive, fly, sail or just walk the streets with your friends. Everyone sees the same cars, outfits, weather, time of day and even the same radio station. Want quieter streets? One switch clears the traffic: random cars are stopped where the game makes them, while police, ambulances, trains, shop staff and gangs stay.
+
+When you host, join or leave, the camera rises into the sky like the game's own character switch, the world is made ready up there, and it comes back down.
 
 ### 🧍 Be anyone
 Pick your own character from about 1,400 people in the game and keep your look. Jason and Lucia are always kept safe.
@@ -102,6 +105,9 @@ Pick your own character from about 1,400 people in the game and keep your look. 
 - **Free-for-all PvP** with every weapon in the game, plus a kill feed. Hits show blood and reactions, and one hit never takes more than 40% of your health, so fights stay fair.
 - **1v1 duels:** aim at a player, press `G`, and challenge them. A 3-2-1 countdown, a private arena, a live score, and a big VICTORY at the end. The host picks the kills, the time and the arena size.
 
+### 💰 Your money and weapons, saved
+Every server keeps your **cash, bank and weapons with their attachments**. They come back each time you join. Pay friends with `/pay`, and server admins can give or take money and weapons. Drop a weapon and the others see it on the ground: the first to press `E` gets it.
+
 ### 🎙️ Talk
 Chat, private messages, and **voice chat in stereo**: you hear your friends from where they stand.
 
@@ -109,7 +115,8 @@ Chat, private messages, and **voice chat in stereo**: you hear your friends from
 - Find games in the in-game **Server Browser**, or host your own and share a link. Your IP stays private.
 - Add friends with a code like `Name#1234`, and jump to them with `/tp`, car and passengers included.
 - See the same people on the street as your friends (on by default since 0.13.0).
-- A calm status panel at the top of the screen (ping, players, host), and each server's version in the list: green when it matches yours.
+- A calm status panel at the top of the screen (ping, players, host, session clock), and each server's version in the list: green when it matches yours.
+- Real game icons for weapons, the menu and the kill feed, built by the mod from your own game files the first time it starts.
 
 ### ✅ Sign in with Fluxer (optional)
 Get a **verified** name on servers and keep your **character, look and stats** (kills, deaths, duel wins) online: sign in on any PC and they come back. Your password stays with Fluxer, and everything works without an account too.
@@ -135,30 +142,36 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Aim at what the crosshair hits, drive-by shot sound, `G` only when you look at a player | 🧪 New in 0.13.0, not yet played |
 | Shared NPCs and zones (`shared_people`, on by default since 0.13.0) | 🧪 In testing (safer limits since 0.9.0) |
 | Fluxer sign-in, server list on Cloudflare | ✅ Live |
-| Character, look and stats saved with your account | 🧪 New in 0.13.0, not yet played |
+| Character, look and stats saved with your account | 🧪 New in 0.13.0, in testing |
+| Sky camera at Host, Join and Leave | 🧪 New in 0.14.0, in testing |
+| Empty World: random street cars stopped at the source, police and ambulances kept; Light World clears street walkers only | 🧪 New in 0.14.0, in testing (a few street cars still appear; the log now shows where from) |
+| Money, saved weapons and attachments, admin give/take, shared dropped weapons | 🧪 New in 0.14.0, not yet played |
+| Game icons built from your own game files | 🧪 New in 0.14.0, in testing |
 
 **Known limits**
 - Only game build `1.0.2.1` (the game addresses are build-specific).
 - Duels need an MP character. Jason and Lucia respawn at the hospital, which would end a duel.
 - With the **Duel Set** option, its weapons stay in your inventory after the duel: this game build has no proven call that removes one weapon, and a wrong guess could take your own weapons too. That's why your own weapons are the default.
 - The invite chime is made by the mod (no game UI sound could be confirmed for this build).
-- Weapon icons need `icons.rgba`, built from your own game files. It isn't shipped, so without it weapons show as text.
+- Icons are built from your own game files (`mods\ViceLink\icons.rgba`) the first time the mod starts. If the mod can't find the game files, weapons show as text.
+- Money lives on the server, not in the story wallet: the game's own cash is not changed. Other items (not weapons) are not saved yet.
+- A dropped weapon is a real object only for the one who dropped it; the others see its name on the ground.
 
 ---
 
 ## Roadmap
 
-**Where we are:** `0.13.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list. Every `0.x` release is a test build that fixes what the last test session showed.
+**Where we are:** `0.14.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list. Every `0.x` release is a test build that fixes what the last test session showed.
 
 **Version 1.0** comes when every step below works in real sessions, not only in tests.
 
 | Step | What it brings | State |
 |---|---|---|
-| **0. A calm, stable world** | Nothing vanishes in front of you, trains run normally, no slow motion, no story calls or companions in the way | 🧪 In `0.13.0`, in testing |
-| **1. Your account** | Sign in once (Fluxer) and keep your character, look and stats on every server and every PC | 🧪 In `0.13.0`, in testing |
+| **0. A calm, stable world** | Nothing vanishes in front of you, trains run normally, no slow motion, no story calls or companions in the way | 🧪 In `0.14.0`, in testing |
+| **1. Your account** | Sign in once (Fluxer) and keep your character, look and stats on every server and every PC | 🧪 In `0.14.0`, in testing |
 | **2. One shared world** | The server splits the map into areas. Everyone near you sees the same people, loaded bit by bit with safe limits, so nothing freezes or crashes | 📐 Designed |
 | **3. Shared traffic and police** | The same cars, drivers and police for everyone, with their real looks | 📐 Designed |
-| **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 📐 Designed |
+| **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 🧪 Money and weapons in `0.14.0`, in testing; cars and items 📐 designed |
 | **5. Homes** | Buy a house or an apartment, see it on the map, store what you own, and come back to it every session | 📐 Designed |
 | **6. Shared trains** | The same trains for everyone, on time and in the same place | 📐 Designed |
 
@@ -176,14 +189,20 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Reporting bugs
 
-Close the game, then send from **every** player's PC:
+**The full guide for testers:** [TESTING.md](TESTING.md) · [العربية](TESTING.ar.md).
 
-```
-mods\ViceLink\ViceLink.log
-mods\ViceLink\profile.log      (the host's is enough)
-```
+1. When something goes wrong, write down **the time on your PC clock**, what you did and what you expected.
+2. **Close the game**, then zip these files from `mods\ViceLink\` on **every** player's PC:
+   ```
+   ViceLink.log
+   ViceLink.old.log   (if it is there)
+   profile.log        (the host's is enough)
+   ```
+3. Open a **[Bug report](https://git.gtahub.st/NextMP/ViceLink/issues/new)** and drag the zip into it (or send it to the person who gave you the mod).
 
-Say what you did, what you expected, and the time it happened. Tags in the log: `[duel]`, `[combat]`, `[character]`, `[teleport]`, `[voice]`, `[world]`.
+The log holds no passwords, friend key or IP address. Never send `mp.ini`, `account.dat`, `server.ini` or `economy.txt`.
+
+Tags in the log: `[sky]`, `[empty_world]`, `[economy]`, `[weapons]`, `[duel]`, `[combat]`, `[character]`, `[teleport]`, `[voice]`, `[world]`.
 
 ---
 
@@ -221,6 +240,7 @@ The crate names keep the upstream `gottwoapples-` prefix so the history stays ea
 - **[menyoo-dx12](https://github.com/joeplenty/menyoo-dx12)** by **joeplenty**: parts of the game layer (MIT).
 - **[VISE](https://github.com/letilav0/VISE)** by **letilav0**: natives research (MIT).
 - **[Kerosene](https://github.com/ACDevkit/Kerosene)** by ACDevkit and contributors: the character list and the body-switch technique (MIT).
+- **SparkIV** by **reditec** and contributors: the readers for the game's archives and textures that build the icons are ports of its code (GPL-3.0).
 - **[cloudflared](https://github.com/cloudflare/cloudflared)** by **Cloudflare, Inc.**: the tunnel client in the FULL zip (Apache-2.0, unmodified and signed by Cloudflare).
 
 Vice Link is free software under the **GNU General Public License v3.0 or later**. See [LICENSE](LICENSE), [NOTICE.md](NOTICE.md) and [LICENSES/](LICENSES/).

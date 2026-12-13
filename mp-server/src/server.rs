@@ -23,7 +23,9 @@ use crate::registry::EntityRegistry;
 
 mod commands;
 mod duel;
+mod economy;
 mod npc;
+mod weapon_names;
 pub use commands::Bans;
 use crate::session_events::{
     RosterEntry, encode_player_joined, encode_player_left, encode_roster_events,
@@ -96,6 +98,8 @@ pub struct Client {
     pending_ping: Option<(u32, Instant)>,
     next_ping_at: Instant,
     pub packets_rx: u64,
+    /// Money, saved weapons and attachments (0.14.0).
+    pub econ: economy::PlayerEcon,
 }
 
 impl Client {
@@ -134,6 +138,8 @@ pub struct Server {
     duels: duel::Duels,
     /// Shared NPC zones (0.8.0, `npc_sync`).
     zones: npc::Zones,
+    /// Money, saved weapons and dropped weapons (0.14.0, `economy.txt`).
+    economy: economy::Economy,
 }
 
 /// Time a player may stay a story character (Jason/Lucia) while `require_character` is on.
@@ -162,7 +168,12 @@ impl Server {
         if !bans.is_empty() {
             cfg.logger.info(format!("{} ban entries loaded", bans.len()));
         }
+        let economy = economy::Economy::new(cfg.economy_file.clone());
+        if economy.ledger.len() > 0 {
+            cfg.logger.info(format!("[economy] {} saved players loaded", economy.ledger.len()));
+        }
         Self {
+            economy,
             bans,
             account_checks: commands::AccountChecks::default(),
             teleport_asks: HashMap::new(),
@@ -552,6 +563,8 @@ impl Server {
             .iter()
             .filter_map(|c| c.last_looks.clone().map(|l| (c.id, l)))
             .collect();
+        let existing_mods: Vec<(u16, u32, Vec<u32>)> =
+            self.clients.iter().flat_map(|c| c.econ.mods.iter().map(move |(w, k)| (c.id, *w, k.clone()))).collect();
         let existing_friend_ids: Vec<(u16, u64)> =
             self.clients.iter().filter_map(|c| c.friend_id.map(|f| (c.id, f))).collect();
         let mut existing_veh_looks: Vec<(u16, VehicleLooksState)> = self
@@ -589,6 +602,7 @@ impl Server {
             pending_ping: None,
             next_ping_at: now + self.cfg.ping_interval,
             packets_rx: 1,
+            econ: economy::PlayerEcon::default(),
         });
         let new_idx = self.clients.len() - 1;
 
@@ -668,9 +682,16 @@ impl Server {
                 flush_new = true;
             }
         }
+        if (negotiated_caps & caps::ECONOMY) != 0 {
+            for (pid, weapon, keys) in existing_mods {
+                self.clients[new_idx].reliable.enqueue(pid, EventPayload::WeaponMods { weapon, keys });
+                flush_new = true;
+            }
+        }
         if flush_new {
             out.extend(self.flush_reliable_for(new_idx, now));
         }
+        out.extend(self.econ_attach(id, now));
 
         out
     }
@@ -1206,6 +1227,11 @@ impl Server {
 
         if !delivered.is_empty() {
             for ev in &delivered {
+                match &ev.payload {
+                    EventPayload::Loadout { weapons } => self.econ_on_loadout(sender_id, weapons, now),
+                    EventPayload::WeaponMods { weapon, keys } => self.econ_on_mods(sender_id, *weapon, keys),
+                    _ => {}
+                }
                 if let EventPayload::FriendId { id } = ev.payload {
                     self.clients[idx].friend_id = Some(id);
                 }
@@ -1257,6 +1283,12 @@ impl Server {
                             || (self.clients[i].caps & caps::PVP) == 0)
                     {
                         // A hit goes only to its victim, and only if it understands tag 16.
+                        continue;
+                    }
+                    if matches!(ev.payload, EventPayload::WeaponMods { .. })
+                        && (self.clients[i].caps & caps::ECONOMY) == 0
+                    {
+                        // Tag 21 only to clients that know it (0.14.0).
                         continue;
                     }
                     if matches!(ev.payload, EventPayload::FriendId { .. })
@@ -1553,6 +1585,7 @@ impl Server {
     /// Note: `PlayerState` and `VehicleState` are NEVER queued or held for `tick()`.
     pub fn tick(&mut self, now: Instant) -> Vec<Datagram> {
         let mut out = self.finish_account_checks(now);
+        out.extend(self.econ_tick(now));
         out.extend(self.duel_tick(now));
         out.extend(self.npc_tick(now));
         let now_ms = self.server_time_ms_u64(now);

@@ -185,6 +185,8 @@ pub struct SessionDriver {
     last_published: UiSessionSnapshot,
     disconnect_notice: Option<(String, Instant)>,
     logger: Option<LogHandle>,
+    /// Sender into queues nobody reads, for the after-session ticks (bounded, drop-oldest).
+    idle_outbound: OutboundSender,
 }
 
 impl SessionDriver {
@@ -195,6 +197,7 @@ impl SessionDriver {
             attached_gen: 0,
             queues: None,
             outbound: None,
+            idle_outbound: Arc::new(NetQueues::new()).outbound_sender(),
             ev_scratch: Vec::with_capacity(MAX_EVENTS_PER_TICK),
             state_scratch: Vec::with_capacity(MAX_STATES_PER_TICK),
             last_tick_at: None,
@@ -318,6 +321,8 @@ impl SessionDriver {
         self.last_tick_at = Some(now);
 
         let Some(queues) = self.queues.as_ref() else {
+            // After Leave there is no connection: the wind-down ticks still have to run.
+            self.wind_down_tick(game, title_base, rvas, budget, profiler, now, dt_secs);
             return;
         };
 
@@ -354,6 +359,7 @@ impl SessionDriver {
                             welcome.negotiated_caps & vicelink_mp_proto::caps::SERVER_EXTRAS != 0,
                         );
                         crate::sync::character::set_spawn_points(Vec::new());
+                        crate::economy::on_connected(welcome.player_id);
                         crate::duel::on_connected(
                             welcome.player_id,
                             welcome.negotiated_caps & vicelink_mp_proto::caps::DUEL != 0,
@@ -379,6 +385,7 @@ impl SessionDriver {
                         crate::chat::set_server_commands(false);
                         crate::sync::character::set_spawn_points(Vec::new());
                         crate::duel::reset();
+                        crate::economy::reset();
                         crate::toasts::on_local_alive();
                         self.registry.on_session_end(&reason);
                         if !reason.is_empty() {
@@ -449,6 +456,14 @@ impl SessionDriver {
                             .map_or_else(|| format!("Player {id}"), |p| p.name.clone())
                     };
                     use vicelink_mp_server::SessionEvent as Sev;
+                    if crate::economy::on_notice(&notice) {
+                        if let (Sev::DropGone { taker, .. }, Some(l)) = (&notice, self.logger.as_ref())
+                            && *taker != 0
+                        {
+                            l.info(format!("[economy] a weapon on the ground was picked up by {}", name(*taker)));
+                        }
+                        continue;
+                    }
                     match notice {
                         Sev::Whisper { peer, outgoing: false, text } => {
                             crate::chat::note_whisper_from(peer);
@@ -583,7 +598,38 @@ impl SessionDriver {
             }
         } else {
             self.state_scratch.clear();
+            self.wind_down_tick(game, title_base, rvas, budget, profiler, now, dt_secs);
         }
+    }
+
+    /// Ticks the modules that finish work after the session ([`SyncRegistry::on_wind_down_tick`]).
+    #[allow(clippy::too_many_arguments)]
+    fn wind_down_tick(
+        &mut self,
+        game: Option<&GameThread>,
+        title_base: u64,
+        rvas: &RvaTable,
+        budget: &mut FrameBudget,
+        profiler: Option<&MpProfiler>,
+        now: Instant,
+        dt_secs: f32,
+    ) {
+        if !self.registry.is_winding_down() {
+            return;
+        }
+        let snap = self.session.snapshot();
+        let mut ctx = TickCtx {
+            game,
+            title_base,
+            rvas,
+            budget,
+            outbound: &self.idle_outbound,
+            session: &snap,
+            now,
+            dt_secs,
+            logger: self.logger.as_ref(),
+        };
+        self.registry.on_wind_down_tick(&mut ctx, profiler);
     }
 
     /// Publishes an updated [`UiSessionSnapshot`] to `bridge` only if anything changed.
@@ -613,5 +659,52 @@ impl Drop for SessionDriver {
         if self.registry.is_session_active() {
             self.registry.on_session_end("Driver stopped");
         }
+    }
+}
+
+#[cfg(test)]
+mod wind_down_tests {
+    use super::*;
+    use crate::sync::SyncModule;
+
+    struct After(Arc<Mutex<u32>>);
+    impl SyncModule for After {
+        fn name(&self) -> &'static str {
+            "after"
+        }
+        fn on_tick(&mut self, _ctx: &mut TickCtx<'_>) {
+            *self.0.lock().unwrap() += 1;
+        }
+        fn ticks_after_session(&self) -> bool {
+            true
+        }
+    }
+
+    /// 0.14.0 test: after Leave there are no queues, and the tick returned before the wind-down.
+    #[test]
+    fn modules_tick_after_leave_with_no_connection() {
+        let n = Arc::new(Mutex::new(0));
+        let mut driver = SessionDriver::new(SyncRegistry::new(vec![Box::new(After(Arc::clone(&n)))], None), None);
+        let info = SessionStartInfo {
+            local_player_id: 1,
+            local_player_name: "A".into(),
+            server_name: "S".into(),
+            host_name: "A".into(),
+            max_players: 8,
+            player_tick_hz: 30,
+            vehicle_tick_hz: 30,
+            traffic_tick_hz: 20,
+            negotiated_caps: vicelink_mp_proto::caps::ALL_V3,
+            is_hosting: true,
+        };
+        driver.registry.on_session_start(&info);
+        driver.detach_direct("Left session");
+        assert!(driver.queues.is_none());
+        let rvas = RvaTable::default();
+        // A 10 s budget: the frame one (a few ms) can run out on a busy test machine before
+        // the module is reached, which made this test fail at random.
+        let mut budget = FrameBudget::with_cutoffs(10_000_000, 10_000_000, 10_000_000);
+        driver.tick(None, 0, &rvas, &mut budget, None, Instant::now());
+        assert_eq!(*n.lock().unwrap(), 1);
     }
 }
