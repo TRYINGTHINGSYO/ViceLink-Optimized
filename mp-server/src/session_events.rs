@@ -79,22 +79,43 @@ pub enum SessionEvent {
     DropSpawn { id: u32, owner: u16, weapon: u32, pos: [f32; 3], keys: Vec<u32> },
     /// Weapon `id` is gone: `taker` picked it up (`0`: it expired).
     DropGone { id: u32, taker: u16 },
+    /// Attachment keys past the first [`MAX_LINE_KEYS`] of the `GiveWeapon` / `DropSpawn` line
+    /// that follows (`caps::ECONOMY_KEYS`); the receiver appends them to that line's keys.
+    MoreKeys { keys: Vec<u32> },
 }
 
-/// Most attachment keys one `$VLMP:E*` line carries (9 bytes each of the 200).
-/// shortcut: weapons with more attachments lose the rest on the way; split the line if any does.
+/// Most attachment keys one `$VLMP:EG` / `$VLMP:EDS` line (or a `/drop` command) carries
+/// (9 bytes each of the 200). The rest go first in `$VLMP:EK` lines (`/dropkeys` the other way).
 pub const MAX_LINE_KEYS: usize = 15;
+/// Most keys one `$VLMP:EK:` line (or `/dropkeys` command) carries: 10 + 20 * 9 bytes.
+pub const MORE_KEYS_PER_LINE: usize = 20;
 
-fn hex_list(keys: &[u32]) -> String {
-    keys.iter().take(MAX_LINE_KEYS).map(|k| format!("{k:x}")).collect::<Vec<_>>().join(",")
+/// Keys as `hex,hex,...`.
+pub fn hex_list(keys: &[u32]) -> String {
+    keys.iter().map(|k| format!("{k:x}")).collect::<Vec<_>>().join(",")
 }
 
-fn parse_hex_list(s: &str) -> Option<Vec<u32>> {
+/// `hex,hex,...` with at most `max` keys.
+pub fn parse_hex_list(s: &str, max: usize) -> Option<Vec<u32>> {
     if s.is_empty() {
         return Some(Vec::new());
     }
     let v = s.split(',').map(|h| u32::from_str_radix(h, 16).ok()).collect::<Option<Vec<_>>>()?;
-    (v.len() <= MAX_LINE_KEYS).then_some(v)
+    (v.len() <= max).then_some(v)
+}
+
+fn line_keys(keys: &[u32]) -> String {
+    hex_list(&keys[..keys.len().min(MAX_LINE_KEYS)])
+}
+
+/// The `$VLMP:EK` lines that go right before a line made with `keys`: every key past the first
+/// [`MAX_LINE_KEYS`] (none for a weapon with fewer).
+pub fn encode_more_keys(keys: &[u32]) -> Vec<EventPayload> {
+    keys.get(MAX_LINE_KEYS..)
+        .unwrap_or_default()
+        .chunks(MORE_KEYS_PER_LINE)
+        .map(|c| EventPayload::Chat { text: format!("{PREFIX}EK:{}", hex_list(c)) })
+        .collect()
 }
 
 pub fn encode_balance(cash: i64, bank: i64) -> EventPayload {
@@ -102,7 +123,7 @@ pub fn encode_balance(cash: i64, bank: i64) -> EventPayload {
 }
 
 pub fn encode_give_weapon(weapon: u32, keys: &[u32]) -> EventPayload {
-    EventPayload::Chat { text: format!("{PREFIX}EG:{weapon:x}:{}", hex_list(keys)) }
+    EventPayload::Chat { text: format!("{PREFIX}EG:{weapon:x}:{}", line_keys(keys)) }
 }
 
 pub fn encode_take_weapon(weapon: u32) -> EventPayload {
@@ -111,7 +132,7 @@ pub fn encode_take_weapon(weapon: u32) -> EventPayload {
 
 pub fn encode_drop_spawn(id: u32, owner: u16, weapon: u32, pos: [f32; 3], keys: &[u32]) -> EventPayload {
     EventPayload::Chat {
-        text: format!("{PREFIX}EDS:{id}:{owner}:{weapon:x}:{:.2},{:.2},{:.2}:{}", pos[0], pos[1], pos[2], hex_list(keys)),
+        text: format!("{PREFIX}EDS:{id}:{owner}:{weapon:x}:{:.2},{:.2},{:.2}:{}", pos[0], pos[1], pos[2], line_keys(keys)),
     }
 }
 
@@ -467,7 +488,7 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
         "EG" => {
             let (w, keys) = body.split_once(':')?;
             let weapon = u32::from_str_radix(w, 16).ok().filter(|&w| w != 0)?;
-            Some(SessionEvent::GiveWeapon { weapon, keys: parse_hex_list(keys)? })
+            Some(SessionEvent::GiveWeapon { weapon, keys: parse_hex_list(keys, MAX_LINE_KEYS)? })
         }
         "ER" => Some(SessionEvent::TakeWeapon { weapon: u32::from_str_radix(body, 16).ok()? }),
         "EDS" => {
@@ -476,9 +497,10 @@ pub fn decode_session_event(ev: &ReliableEvent) -> Option<SessionEvent> {
             let owner = f.next()?.parse().ok()?;
             let weapon = u32::from_str_radix(f.next()?, 16).ok().filter(|&w| w != 0)?;
             let (pos, _) = parse_point(&format!("{},0", f.next()?))?;
-            let keys = parse_hex_list(f.next()?)?;
+            let keys = parse_hex_list(f.next()?, MAX_LINE_KEYS)?;
             f.next().is_none().then_some(SessionEvent::DropSpawn { id, owner, weapon, pos, keys })
         }
+        "EK" => Some(SessionEvent::MoreKeys { keys: parse_hex_list(body, MORE_KEYS_PER_LINE)? }),
         "EDG" => {
             let (id, taker) = body.split_once(':')?;
             Some(SessionEvent::DropGone { id: id.parse().ok()?, taker: taker.parse().ok()? })
@@ -570,6 +592,18 @@ mod tests {
         );
         let EventPayload::Chat { text } = encode_give_weapon(0xffff_ffff, &many) else { panic!() };
         assert!(text.len() <= MAX_CHAT_BYTES);
+        // The other 25 keys of a fully fitted weapon travel in EK lines that fit too.
+        let more = encode_more_keys(&many);
+        assert_eq!(more.len(), 2);
+        let mut back = Vec::new();
+        for p in more {
+            let EventPayload::Chat { text } = &p else { panic!() };
+            assert!(text.len() <= MAX_CHAT_BYTES, "{} bytes", text.len());
+            let Some(SessionEvent::MoreKeys { keys }) = d(p) else { panic!() };
+            back.extend(keys);
+        }
+        assert_eq!(back, many[MAX_LINE_KEYS..].to_vec());
+        assert!(encode_more_keys(&many[..MAX_LINE_KEYS]).is_empty());
         assert_eq!(d(EventPayload::Chat { text: "$VLMP:EG:0:".into() }), None, "no weapon 0");
     }
 

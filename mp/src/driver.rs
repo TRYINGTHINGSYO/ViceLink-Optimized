@@ -359,7 +359,10 @@ impl SessionDriver {
                             welcome.negotiated_caps & vicelink_mp_proto::caps::SERVER_EXTRAS != 0,
                         );
                         crate::sync::character::set_spawn_points(Vec::new());
-                        crate::economy::on_connected(welcome.player_id);
+                        crate::economy::on_connected(
+                            welcome.player_id,
+                            welcome.negotiated_caps & vicelink_mp_proto::caps::ECONOMY_KEYS != 0,
+                        );
                         crate::duel::on_connected(
                             welcome.player_id,
                             welcome.negotiated_caps & vicelink_mp_proto::caps::DUEL != 0,

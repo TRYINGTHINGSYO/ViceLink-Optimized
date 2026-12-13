@@ -400,6 +400,8 @@ pub struct PlayerSyncModule {
     local_shots: crate::sync::players::track::LocalShotCounter,
     /// Weapons we carry, last sent as `Loadout`, and when we last looked / sent (0.10.0).
     loadout: LocalLoadout,
+    /// New weapon objects on the ground near us (real drops, 0.15.0).
+    drop_scan: DropScan,
     /// What each remote player carries, given to their copy one weapon per tick.
     remote_loadouts: HashMap<u16, RemoteLoadout>,
     local_model_hash: u64,
@@ -466,6 +468,7 @@ impl PlayerSyncModule {
             local_entity: 0,
             local_shots: Default::default(),
             loadout: LocalLoadout::default(),
+            drop_scan: DropScan::default(),
             remote_loadouts: HashMap::new(),
             local_model_hash: 0,
             local_pos: [0.0; 3],
@@ -838,6 +841,7 @@ impl SyncModule for PlayerSyncModule {
         crate::friends::clear_player_ids();
         self.friend_id_sent = false;
         self.loadout = LocalLoadout::default();
+        self.drop_scan = DropScan::default();
         self.remote_loadouts.clear();
         self.session_epoch = now;
         self.last_tick_now = Some(now);
@@ -893,6 +897,7 @@ impl SyncModule for PlayerSyncModule {
         crate::friends::clear_player_ids();
         self.friend_id_sent = false;
         self.loadout = LocalLoadout::default();
+        self.drop_scan = DropScan::default();
         self.remote_loadouts.clear();
         if !self.session_active && self.remotes.is_empty() && self.pending_despawns.is_empty() {
             with_world(|w| {
@@ -1034,6 +1039,9 @@ impl SyncModule for PlayerSyncModule {
                     EventPayload::Loadout { ref weapons } => {
                         let l = self.remote_loadouts.entry(ev.sender_id).or_default();
                         if l.weapons != *weapons {
+                            // What the player no longer carries leaves their copy too.
+                            let gone: Vec<u32> = l.given.iter().copied().filter(|w| !weapons.contains(w)).collect();
+                            l.taken.extend(gone);
                             l.weapons = weapons.clone();
                             l.given.retain(|w| weapons.contains(w));
                         }
@@ -1317,12 +1325,24 @@ impl SyncModule for PlayerSyncModule {
                     self.friend_id_sent = id == 0 || ctx.outbound.send_reliable_event(EventPayload::FriendId { id });
                 }
                 tick_local_combat(&mut self.combat, &self.roster_names, log, gt, &ped_ctx, &local, ctx);
+                if local.weapon_hash != self.loadout.held {
+                    // A weapon left our hand: read the carried list soon, not in up to 3 s.
+                    if self.loadout.held != 0 && crate::economy::balance().is_some() {
+                        crate::economy::on_held_change(self.loadout.held, ctx.now);
+                        self.loadout.due = Some(ctx.now + HELD_CHANGE_POLL);
+                    }
+                    self.loadout.held = local.weapon_hash;
+                }
                 let before = self.loadout.sent.clone();
                 let polled = self.loadout.poll(gt, &ped_ctx, local.entity, ctx.now);
-                tick_local_economy(log, gt, &ped_ctx, &local, (&before, polled.as_deref()), ctx);
+                self.drop_scan.tick(log, gt, &ped_ctx, self.pools.objects.as_mut(), local.pos, ctx, local_now_ms);
+                let hold = tick_local_economy(log, gt, &ped_ctx, &local, (&before, polled.as_deref()), self.pools.objects.as_ref(), ctx);
                 if let Some(weapons) = polled {
                     log_line(log, format!("[weapons] carrying {} weapons: {}", weapons.len(), weapons.iter().map(|&w| crate::weapons::display_name(w)).collect::<Vec<_>>().join(", ")));
-                    if ctx.outbound.send_reliable_event(EventPayload::Loadout { weapons }) {
+                    if hold {
+                        // Dead or changing bodies: the server keeps the weapons we had (sent once back).
+                        self.loadout.sent_at = None;
+                    } else if ctx.outbound.send_reliable_event(EventPayload::Loadout { weapons }) {
                         self.loadout.sent_at = Some(ctx.now);
                     }
                 }
@@ -3732,29 +3752,156 @@ fn tick_copy_armour(
     );
 }
 
+/// Sends an economy command (`/drop`, `/pickup`, ...) to the server, logged.
+fn send_economy(log: Option<&LogHandle>, ctx: &TickCtx<'_>, cmd: String) {
+    log_line(log, format!("[economy] {cmd}"));
+    if !ctx.outbound.send_reliable_event(EventPayload::Chat { text: cmd }) {
+        log_line(log, "[economy] not sent (not connected)");
+    }
+}
+
+/// An object-pool slot and generation as one number (the economy's object id).
+fn object_id(key: vicelink_game::pools::EntityKey) -> u64 {
+    (u64::from(key.slot) << 16) | u64::from(key.generation)
+}
+
+fn object_key(id: u64) -> vicelink_game::pools::EntityKey {
+    vicelink_game::pools::EntityKey { slot: (id >> 16) as u16, generation: id as u16 }
+}
+
+/// Object-pool slots looked at per tick (the whole pool in a few frames).
+const DROP_SCAN_SLOTS: usize = 256;
+/// Weapon objects near us are checked this often while a weapon waits for one.
+const DROP_CHECK_EVERY: Duration = Duration::from_millis(250);
+
+/// Watches the object pool for objects that appear next to us (0.15.0): a weapon dropped through
+/// the game's weapon wheel lies there as a weapon object. Only objects that show up after the
+/// first full pass count (never the ones already around), and only those checked with the
+/// game's `IS_PICKUP_WEAPON_OBJECT_VALID` and attached to no ped or vehicle become drops.
+#[derive(Default)]
+struct DropScan {
+    /// Pool storage the scan warmed up on (a reloaded pool starts over).
+    storage: usize,
+    scanned: usize,
+    events: Vec<vicelink_game::pools::PoolEvent>,
+    /// New objects near us: (key, first seen).
+    recent: Vec<(vicelink_game::pools::EntityKey, Instant)>,
+    checked_at: Option<Instant>,
+    /// Last check result per object, so each is logged once (and again when it changes).
+    logged: HashMap<u64, bool>,
+}
+
+impl DropScan {
+    #[allow(clippy::too_many_arguments)]
+    fn tick(
+        &mut self,
+        log: Option<&LogHandle>,
+        gt: &GameThread,
+        ped_ctx: &PedContext<'_>,
+        pool: Option<&mut vicelink_game::pools::PoolIndex>,
+        me: [f32; 3],
+        ctx: &TickCtx<'_>,
+        now_ms: f64,
+    ) {
+        use vicelink_game::natives::{self, Arg, rva};
+        use vicelink_game::pools::PoolEvent;
+        let Some(pool) = pool else { return };
+        if crate::economy::balance().is_none() {
+            return;
+        }
+        let now = ctx.now;
+        if pool.slab.storage != self.storage {
+            log_line(log, format!("[economy] watching {} object slots for dropped weapons", pool.slab.max_count));
+            *self = Self { storage: pool.slab.storage, ..Self::default() };
+        }
+        self.events.clear();
+        let offsets = vicelink_game::pools::PoolOffsets::from_rvas(ped_ctx.rvas);
+        pool.scan_slice(DROP_SCAN_SLOTS, &offsets, now_ms, Some(&mut self.events));
+        let warm = self.scanned >= pool.slab.max_count;
+        self.scanned = self.scanned.saturating_add(DROP_SCAN_SLOTS);
+        if warm {
+            for ev in &self.events {
+                let key = match *ev {
+                    PoolEvent::Spawned { key, .. } | PoolEvent::Recycled { new_key: key, .. } => key,
+                    PoolEvent::Despawned { .. } => continue,
+                };
+                // Room for the throw: it is checked against DROP_SCAN_M where it lies.
+                if pool.get_by_key(key).is_some_and(|e| dist_3d(e.last_pos, me) <= crate::economy::DROP_SCAN_M + 2.0) {
+                    self.recent.push((key, now));
+                }
+            }
+        }
+        self.recent.retain(|(k, t)| now.saturating_duration_since(*t) < Duration::from_secs(8) && pool.is_key_live(*k));
+        self.logged.retain(|id, _| self.recent.iter().any(|(k, _)| object_id(*k) == *id));
+        if !crate::economy::wants_ground_at(now) || self.checked_at.is_some_and(|t| now.saturating_duration_since(t) < DROP_CHECK_EVERY) {
+            return;
+        }
+        self.checked_at = Some(now);
+        let n = |key: &str, fallback: u64, args: &[Arg]| natives::call(gt, ped_ctx.base, ped_ctx.rvas.get(key).unwrap_or(fallback), args);
+        for &(key, _) in &self.recent {
+            let id = object_id(key);
+            if crate::economy::object_known(id) {
+                continue;
+            }
+            let Some(e) = pool.get_by_key(key) else { continue };
+            let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, e.ptr as u64) else {
+                if self.logged.insert(id, false).is_none() {
+                    log_line(log, format!("[economy] new object {id:#x} {:.1} m away: no script handle, skipped", dist_3d(e.last_pos, me)));
+                }
+                continue;
+            };
+            let flag = |k: &str, rva: u64| n(k, rva, &[Arg::Handle(h)]).is_some_and(natives::ret_bool);
+            let weapon = flag("native.is_pickup_weapon_object_valid", rva::IS_PICKUP_WEAPON_OBJECT_VALID);
+            let on_ped = flag("native.is_entity_attached_to_any_ped", rva::IS_ENTITY_ATTACHED_TO_ANY_PED);
+            let on_vehicle = flag("native.is_entity_attached_to_any_vehicle", rva::IS_ENTITY_ATTACHED_TO_ANY_VEHICLE);
+            let pos = n("native.get_entity_coords", rva::GET_ENTITY_COORDS, &[Arg::Handle(h), Arg::Bool(false)]).map_or(e.last_pos, natives::ret_vec3);
+            let away = dist_3d(pos, me);
+            let ok = weapon && !on_ped && !on_vehicle && away <= crate::economy::DROP_SCAN_M;
+            if self.logged.insert(id, ok) != Some(ok) {
+                let model = n("native.get_entity_model", rva::GET_ENTITY_MODEL, &[Arg::Handle(h)]).map_or(0, natives::ret_u32);
+                log_line(
+                    log,
+                    format!(
+                        "[economy] new object {id:#x} model {model:#010x} {away:.1} m away at ({:.2}, {:.2}, {:.2}): weapon pickup {weapon}, on a ped {on_ped}, on a vehicle {on_vehicle} -> {}",
+                        pos[0],
+                        pos[1],
+                        pos[2],
+                        if ok { "a dropped weapon" } else { "not ours" }
+                    ),
+                );
+            }
+            if ok {
+                for cmd in crate::economy::on_ground_weapon(id, pos, now) {
+                    send_economy(log, ctx, cmd);
+                }
+            }
+        }
+    }
+}
+
+/// How soon the carried list is read after a weapon left our hand.
+const HELD_CHANGE_POLL: Duration = Duration::from_millis(500);
+
 /// Our side of the server economy, once per tick on the game thread: weapons the server gave or
 /// took, attachments of the weapon in hand, drops and pickups (0.14.0, `crate::economy`).
+/// Returns whether our carried list must not go to the server now (dead or changing bodies).
 fn tick_local_economy(
     log: Option<&LogHandle>,
     gt: &GameThread,
     ped_ctx: &PedContext<'_>,
     local: &vicelink_game::ped::LocalPedState,
     (before, polled): (&[u32], Option<&[u32]>),
+    objects: Option<&vicelink_game::pools::PoolIndex>,
     ctx: &TickCtx<'_>,
-) {
+) -> bool {
     use vicelink_game::natives::{self, Arg, rva};
     use vicelink_game::weapon_mods as wm;
     if crate::economy::balance().is_none() {
-        return;
+        return false;
     }
     let now = ctx.now;
-    let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity) else { return };
-    let send = |cmd: String| {
-        log_line(log, format!("[economy] {cmd}"));
-        if !ctx.outbound.send_reliable_event(EventPayload::Chat { text: cmd }) {
-            log_line(log, "[economy] not sent (not connected)");
-        }
-    };
+    let Some(h) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity) else { return false };
+    let send = |cmd: String| send_economy(log, ctx, cmd);
     if let Some((w, keys)) = crate::economy::next_grant(now) {
         let r = vicelink_game::ped::give_ped_weapon(gt, ped_ctx, local.entity, local.entity_id, w);
         log_line(log, format!("[economy] server gave {} ({} attachments): {r:?}", crate::weapons::display_name(w), keys.len()));
@@ -3796,21 +3943,31 @@ fn tick_local_economy(
         }
     }
     let dead = (local.flags & ped_flag::DEAD) != 0 || (local.max_health > 0.0 && local.health <= 0.0);
+    let in_duel = crate::duel::opponent().is_some();
+    let own_body = !dead && !crate::sync::character::between_bodies(now);
+    for w in crate::economy::lost_carried(before, now) {
+        let ok = wm::remove_weapon(gt, ped_ctx.base, h, w);
+        log_line(log, format!("[economy] our dropped {} was picked up by someone else: {}", crate::weapons::display_name(w), if ok { "taken off us" } else { "could not take it off" }));
+    }
     if let Some(after) = polled {
-        let alive = !dead && !crate::sync::character::between_bodies(now) && crate::duel::opponent().is_none();
-        let (cmds, remove) = crate::economy::on_local_loadout(before, after, local.pos, alive, now);
+        let alive = own_body && !in_duel;
+        let object_live = |id: u64| objects.is_none_or(|p| p.is_key_live(object_key(id)));
+        let (cmds, remove) = crate::economy::on_local_loadout(before, after, local.pos, alive, now, &object_live);
         for w in remove {
             let ok = wm::remove_weapon(gt, ped_ctx.base, h, w);
             log_line(log, format!("[economy] {} was picked up by someone else first: {}", crate::weapons::display_name(w), if ok { "taken off again" } else { "could not take it off" }));
         }
         cmds.into_iter().for_each(send);
     }
+    let hold = crate::economy::tick_life(own_body, in_duel, before, now);
     let ui_open = crate::input::MP_INPUT_STATE.block_menu_nav.load(std::sync::atomic::Ordering::Acquire);
-    if !dead
-        && let Some(cmd) = crate::economy::poll_pickup(local.pos, crate::input::key_down(crate::economy::PICKUP_VK), ui_open)
-    {
+    if let Some(cmd) = crate::economy::poll_pickup(local.pos, crate::input::key_down(crate::economy::PICKUP_VK), ui_open || dead) {
         send(cmd);
     }
+    for note in crate::economy::take_notes() {
+        log_line(log, format!("[economy] {note}"));
+    }
+    hold
 }
 
 /// How often our own carried weapons are checked (about 200 game calls each time).
@@ -3821,16 +3978,21 @@ struct LocalLoadout {
     sent: Vec<u32>,
     polled_at: Option<Instant>,
     sent_at: Option<Instant>,
+    /// The weapon in hand last tick (0: none).
+    held: u32,
+    /// Read again at this time (a weapon just left our hand).
+    due: Option<Instant>,
 }
 
 impl LocalLoadout {
     /// The carried weapons when they changed since the last send (or a newcomer needs them).
     fn poll(&mut self, gt: &GameThread, ped_ctx: &PedContext<'_>, ped: u64, now: Instant) -> Option<Vec<u32>> {
         use vicelink_game::natives::{self, Arg, rva};
-        if self.polled_at.is_some_and(|t| now.saturating_duration_since(t) < LOADOUT_POLL) {
+        if self.polled_at.is_some_and(|t| now.saturating_duration_since(t) < LOADOUT_POLL) && !self.due.is_some_and(|d| now >= d) {
             return None;
         }
         self.polled_at = Some(now);
+        self.due = None;
         let h = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped)?;
         let has = ped_ctx.rvas.get("native.has_ped_got_weapon").unwrap_or(rva::HAS_PED_GOT_WEAPON);
         let mut now_carried: Vec<u32> = crate::weapons::carriable_hashes()
@@ -3854,14 +4016,23 @@ struct RemoteLoadout {
     weapons: Vec<u32>,
     given_to: u64,
     given: Vec<u32>,
+    /// Given to the copy but no longer carried by the player: taken off the copy.
+    taken: Vec<u32>,
 }
 
 impl RemoteLoadout {
-    /// Gives the copy the next carried weapon it lacks (one per tick keeps the frame cheap).
+    /// Takes off the copy one weapon the player no longer carries, or gives it the next carried
+    /// weapon it lacks (one per tick keeps the frame cheap).
     fn give_next(&mut self, log: Option<&LogHandle>, gt: &GameThread, ped_ctx: &PedContext<'_>, (player_id, name): (u16, &str), (ped, ent_id): (u64, u32)) {
         if self.given_to != ped {
             self.given_to = ped;
             self.given.clear();
+            self.taken.clear();
+        }
+        if let Some(w) = self.taken.pop() {
+            let ok = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped).is_some_and(|h| vicelink_game::weapon_mods::remove_weapon(gt, ped_ctx.base, h, w));
+            log_line(log, format!("[weapons] copy of '{name}' (#{player_id}) no longer carries {}: {}", crate::weapons::display_name(w), if ok { "taken off" } else { "it had none" }));
+            return;
         }
         let Some(&w) = self.weapons.iter().find(|w| !self.given.contains(w)) else {
             return;
