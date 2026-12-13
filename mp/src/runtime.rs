@@ -852,8 +852,13 @@ fn run_ui_input_loop(
         if crate::account::take_dirty() | crate::stats::take_dirty() {
             ctrl.sync_account_page();
         }
-        // Stats (0.7.0): to the online profile while signed in, at most once a minute.
-        if let Some(token) = crate::account::token()
+        // 0.13.0: the online profile is read once per sign-in before anything is sent.
+        if let Some(token) = crate::account::token() {
+            crate::online_profile::pull_if_needed(&ctrl.config.master_url, &token, logger.clone());
+        }
+        // Stats and character (0.7.0 / 0.13.0): to the online profile while signed in, at most
+        // once a minute, and only after this sign-in's online copy was read.
+        if let Some(token) = crate::account::token().filter(|t| crate::online_profile::ready(t))
             && let Some(body) = crate::stats::upload_due(Instant::now())
         {
             let url = ctrl.config.master_url.clone();

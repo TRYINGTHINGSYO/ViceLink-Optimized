@@ -204,15 +204,13 @@ mod tests {
             assert!((out.scale - expected_scale).abs() < 1e-3);
             assert!(!out.quads.is_empty());
 
-            // HUD-only must contain ONLY shadowed text quads (zero background rectangles/pills).
-            assert!(
-                out.quads.iter().all(QuadInstance::is_shadowed_text),
-                "HUD-only must not emit background rects"
-            );
+            // 0.13.0: the status is one glass pill at the top centre (pill + accent line).
+            assert_eq!(out.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 2, "pill and its accent line");
+            let _ = (exp_x, exp_y);
 
             let tl = out.hud_top_left.expect("top_left bounds");
-            assert_eq!(tl.x, exp_x, "top_left x at {vw}x{vh}");
-            assert_eq!(tl.y, exp_y, "top_left y at {vw}x{vh}");
+            assert!((tl.x + tl.w / 2.0 - vw as f32 / 2.0).abs() <= 1.0, "status centred at {vw}x{vh}");
+            assert_eq!(tl.y, (8.0 * expected_scale).round(), "status y at {vw}x{vh}");
             assert!(tl.w > prev_tl_w, "top_left text should scale up with resolution");
             prev_tl_w = tl.w;
 
@@ -233,11 +231,12 @@ mod tests {
                 assert!(q.pos_px[1] >= 0.0 && q.pos_px[1] + q.size_px[1] <= vh as f32 + 2.0);
             }
         }
-        // With ping: exactly 4 signal bars (rects) before the text, text moves right.
+        // With ping: 4 signal bars inside the pill, still centred.
         state.set_hud(Hud::connected(46, 3, 8, "Tide", "1.0.0"));
         let out = build_layout(&state, &atlas, 1920, 1080);
-        assert_eq!(out.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 4);
-        assert!(out.hud_top_left.expect("top_left").x > 14.0);
+        assert_eq!(out.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 6);
+        let tl = out.hud_top_left.expect("top_left");
+        assert!((tl.x + tl.w / 2.0 - 960.0).abs() <= 1.0);
     }
 
     #[test]

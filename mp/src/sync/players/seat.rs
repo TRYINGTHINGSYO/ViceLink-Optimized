@@ -323,6 +323,27 @@ pub fn task_leave_vehicle(gt: &GameThread, ctx: &PedContext<'_>, ped: u64) -> bo
     natives::call(gt, ctx.base, f, &[Arg::Handle(h), Arg::I32(0), Arg::I32(0)]).is_some()
 }
 
+/// `TASK::CLEAR_PED_TASKS_IMMEDIATELY` handler (`0x834CDF67555CB075`): `(ped, bool, bool)` into
+/// `0x1C97670`, which takes the ped out of the car at `[ped+0x9C]` (`0x1C97B40`); the second bool
+/// only adds a settle animation (`0x9072A713`). Read from the exe for 0.13.0.
+const RVA_CLEAR_PED_TASKS_IMMEDIATELY_H: u64 = 0x044B_D5C0;
+/// An on-foot copy is asked this often whether the game still has it in a car.
+pub const STUCK_IN_CAR_CHECK_FRAMES: u64 = 10;
+
+/// Whether the game has `ped` seated in any car (`IS_PED_IN_ANY_VEHICLE(ped, false)` reads the
+/// car at `[ped+0x9C]`); `None` when it could not be asked.
+pub fn ped_seated_in_any_car(gt: &GameThread, ctx: &PedContext<'_>, ped: u64) -> Option<bool> {
+    vicelink_game::population::ped_in_any_vehicle(gt, ctx.base, ctx.rvas, ped)
+}
+
+/// Takes `ped` out of whatever car it sits in, at once (no get-out animation).
+pub fn eject_from_car_now(gt: &GameThread, ctx: &PedContext<'_>, ped: u64) -> bool {
+    use vicelink_game::natives::{self, Arg};
+    let Some(h) = get_script_handle(gt, ctx.base, ctx.rvas, ped) else { return false };
+    let f = ctx.rvas.get("native.clear_ped_tasks_immediately").unwrap_or(RVA_CLEAR_PED_TASKS_IMMEDIATELY_H);
+    natives::call(gt, ctx.base, f, &[Arg::Handle(h), Arg::Bool(false), Arg::Bool(false)]).is_some()
+}
+
 /// A seated copy is checked this often; one the game no longer has in its seat is seated again.
 pub const SEATED_CHECK_FRAMES: u64 = 15;
 /// Right after seating the game may need a moment before the seat reads back.

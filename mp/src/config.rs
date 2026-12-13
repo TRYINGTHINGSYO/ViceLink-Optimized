@@ -230,7 +230,7 @@ pub struct MpConfig {
     pub duel_arena_m: u16,
     /// Duelists fight with the weapons they carry (true) or both get the server's duel set.
     pub duel_own_weapons: bool,
-    /// When hosting, shared NPCs and zones (0.8.0, test feature, default `false`).
+    /// When hosting, shared NPCs and zones (0.8.0; default `true` since 0.13.0).
     pub npc_sync: bool,
     /// Our random friend id (`friend_key`, hex); generated on first start.
     pub friend_key: u64,
@@ -303,9 +303,9 @@ impl Default for MpConfig {
             duel_first_to: 10,
             duel_minutes: 30,
             duel_arena_m: 60,
-            npc_sync: false,
+            npc_sync: true,
             duel_own_weapons: true,
-            pvp: false,
+            pvp: true,
             server_password: String::new(),
             join_password: String::new(),
             friend_key: 0,
@@ -484,7 +484,9 @@ impl MpConfig {
                         cfg.server_port = p;
                     }
                 }
-                "pvp" | "friendly_fire" => {
+                // 0.13.0: players hurt each other by default; the old `pvp` key (saved `false` by
+                // every older version) is no longer read so everyone starts with it on once.
+                "players_hurt_each_other" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.pvp = b;
                     }
@@ -507,8 +509,10 @@ impl MpConfig {
                 "duel_weapons" => cfg.duel_own_weapons = !val.eq_ignore_ascii_case("set"),
                 // 0.9.0: renamed so every saved `npc_sync = true` (the 0.8.0 default) turns off;
                 // the old key is read and ignored.
-                "npc_sync" => {}
-                "shared_npcs" => {
+                // 0.13.0: on by default; renamed again so every saved `shared_npcs = false` (the
+                // 0.9.0 to 0.12.0 default) starts on once. Both old keys are read and ignored.
+                "npc_sync" | "shared_npcs" => {}
+                "shared_people" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.npc_sync = b;
                     }
@@ -658,11 +662,11 @@ impl MpConfig {
         out.push_str(&format!("use_tunnel = {}\r\n", self.use_tunnel));
         out.push_str(&format!("port = {}\r\n", self.server_port));
         out.push_str(&format!("max_players = {}\r\n", self.max_players));
-        out.push_str(&format!("pvp = {}\r\n", self.pvp));
+        out.push_str(&format!("players_hurt_each_other = {} ; when hosting: players can hurt and kill each other\r\n", self.pvp));
         out.push_str(&format!("duel_first_to = {} ; kills that win a 1v1\r\n", self.duel_first_to));
         out.push_str(&format!("duel_minutes = {} ; 1v1 time limit, 0 = none\r\n", self.duel_minutes));
         out.push_str(&format!("duel_arena_m = {} ; 1v1 arena radius in metres\r\n", self.duel_arena_m));
-        out.push_str(&format!("shared_npcs = {} ; when hosting: players near each other see the same people (test feature, off by default)\r\n", self.npc_sync));
+        out.push_str(&format!("shared_people = {} ; when hosting: players near each other see the same people\r\n", self.npc_sync));
         out.push_str(&format!("duel_weapons = {} ; own = each fights with what they carry, set = both get the server's duel weapons\r\n", if self.duel_own_weapons { "own" } else { "set" }));
         out.push_str(&format!("password = {} ; empty = anyone can join\r\n", self.server_password));
         out.push_str("\r\n[sync]\r\n");
@@ -1051,10 +1055,14 @@ mod tests {
     }
 
     #[test]
-    fn shared_npcs_start_off_and_the_beta8_key_no_longer_turns_them_on() {
-        assert!(!MpConfig::default().npc_sync);
-        assert!(!MpConfig::parse_ini("npc_sync = true\n").npc_sync, "old saved default is ignored");
-        let on = MpConfig::parse_ini("shared_npcs = true\n");
+    fn shared_people_start_on_and_old_saved_keys_are_ignored() {
+        assert!(MpConfig::default().npc_sync);
+        assert!(MpConfig::parse_ini("shared_npcs = false\n").npc_sync, "0.12.0 saved default is ignored");
+        assert!(MpConfig::parse_ini("npc_sync = false\n").npc_sync, "0.8.0 key is ignored");
+        let off = MpConfig::parse_ini("shared_people = false\n");
+        assert!(!off.npc_sync);
+        assert!(!MpConfig::parse_ini(&off.to_ini_string()).npc_sync, "saved under the new key");
+        let on = MpConfig::parse_ini("shared_people = true\n");
         assert!(on.npc_sync);
         assert!(MpConfig::parse_ini(&on.to_ini_string()).npc_sync, "saved under the new key");
     }

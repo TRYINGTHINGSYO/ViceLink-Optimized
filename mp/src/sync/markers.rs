@@ -140,6 +140,67 @@ pub fn pick_aimed(cam_pos: [f32; 3], forward: [f32; 3], peers: &[(u16, [f32; 3])
     best.map(|(_, id)| id)
 }
 
+/// `SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE` handler, read for 0.13.0:
+/// `(vec3 from, vec3 to, i32 flags +0x20, entity to ignore +0x28, i32 options +0x38) -> i32 id`.
+const RVA_SYNC_LOS_PROBE_H: u64 = 0x0446_2E00;
+/// `SHAPETEST::GET_SHAPE_TEST_RESULT(id, *hit, *end, *normal, *entity, bool) -> status`
+/// (`0x1ABA1A0`): 2 = done; `*hit` is a dword; `*end` / `*normal` get 16 bytes with `vmovaps`
+/// (16-byte aligned buffers); the entity goes through `0x2A6520` (the bool `false` keeps peds).
+const RVA_SHAPE_TEST_RESULT_H: u64 = 0x0445_F390;
+/// World, vehicles, peds and objects.
+const RAY_FLAGS: i32 = 1 | 2 | 4 | 16;
+
+/// Where the camera's line of sight first hits something within `max_m` of the camera, and the
+/// entity hit (if any). Starts at the player's own depth, so the camera's few metres behind
+/// never hit our own body; `ignore` (our ped or car) is skipped too.
+#[allow(clippy::too_many_arguments)]
+pub fn camera_ray_hit(
+    gt: &GameThread,
+    base: u64,
+    rvas: &vicelink_game::rva::RvaTable,
+    cam: [f32; 3],
+    fwd: [f32; 3],
+    me: [f32; 3],
+    ignore: u64,
+    max_m: f32,
+) -> Option<([f32; 3], Option<vicelink_game::entity::ScriptHandle>)> {
+    use vicelink_game::natives::{self, Arg};
+    #[repr(C, align(16))]
+    struct Out([u32; 4]);
+    let ignore_h = vicelink_game::entity::get_script_handle(gt, base, rvas, ignore)?;
+    let depth = ((me[0] - cam[0]) * fwd[0] + (me[1] - cam[1]) * fwd[1] + (me[2] - cam[2]) * fwd[2]).max(0.0) + 0.6;
+    if depth >= max_m {
+        return None;
+    }
+    let from: [f32; 3] = core::array::from_fn(|k| cam[k] + fwd[k] * depth);
+    let to: [f32; 3] = core::array::from_fn(|k| cam[k] + fwd[k] * max_m);
+    let start = rvas.get("native.start_expensive_synchronous_shape_test_los_probe").unwrap_or(RVA_SYNC_LOS_PROBE_H);
+    let id = natives::call(gt, base, start, &[Arg::Vec3(from), Arg::Vec3(to), Arg::I32(RAY_FLAGS), Arg::Handle(ignore_h), Arg::I32(7)])?[0] as i32;
+    if id == 0 {
+        return None;
+    }
+    let (mut hit, mut end, mut normal, mut ent) = (Out([0; 4]), Out([0; 4]), Out([0; 4]), Out([0; 4]));
+    let res = rvas.get("native.get_shape_test_result").unwrap_or(RVA_SHAPE_TEST_RESULT_H);
+    let ptr = |o: &mut Out| Arg::U64(o.0.as_mut_ptr() as u64);
+    let status = natives::call(gt, base, res, &[Arg::I32(id), ptr(&mut hit), ptr(&mut end), ptr(&mut normal), ptr(&mut ent), Arg::Bool(false)])?[0] as u32;
+    let p = [f32::from_bits(end.0[0]), f32::from_bits(end.0[1]), f32::from_bits(end.0[2])];
+    if status != 2 || hit.0[0] == 0 || !p.iter().all(|v| v.is_finite()) || p == [0.0; 3] {
+        return None;
+    }
+    let h = vicelink_game::entity::ScriptHandle([u64::from(ent.0[0]) | (u64::from(ent.0[1]) << 32), u64::from(ent.0[2]) | (u64::from(ent.0[3]) << 32)]);
+    Some((p, h.is_valid().then_some(h)))
+}
+
+/// Whether a ray hit at `hit` (entity `hit_h`) is on the body of a player standing at `pelvis`
+/// whose copy has handle `copy_h`: the same entity, or a point inside the body's column.
+pub fn ray_hit_is_body(hit: [f32; 3], hit_h: Option<vicelink_game::entity::ScriptHandle>, pelvis: [f32; 3], copy_h: Option<vicelink_game::entity::ScriptHandle>) -> bool {
+    if hit_h.is_some() && hit_h == copy_h {
+        return true;
+    }
+    let dxy = ((hit[0] - pelvis[0]).powi(2) + (hit[1] - pelvis[1]).powi(2)).sqrt();
+    dxy <= 0.45 && (-1.0..=0.9).contains(&(hit[2] - pelvis[2]))
+}
+
 /// Far point sent as the aim target when the line of sight hits no player.
 pub const AIM_FAR_M: f32 = 50.0;
 
@@ -1208,7 +1269,20 @@ impl SyncModule for MarkersModule {
         let aimed = match (&cam, paused) {
             (Some(c), false) => {
                 let bodies: Vec<(u16, [f32; 3])> = resolved.iter().map(|p| (p.player_id, p.blip_pos)).collect();
-                pick_aimed(c.pos, c.forward, &bodies)
+                // 0.13.0: the near-the-line guess only picks a candidate; the game's own ray must
+                // land on that body (0.12.0 showed the prompt whenever someone stood close by).
+                pick_aimed(c.pos, c.forward, &bodies).filter(|&id| {
+                    let Some(p) = resolved.iter().find(|p| p.player_id == id) else { return false };
+                    let mine = (ctx.rvas.local_player_ped != 0)
+                        .then(|| veh_read::<u64>((ctx.title_base + ctx.rvas.local_player_ped) as usize))
+                        .flatten()
+                        .filter(|&e| (e as usize) >= USER_MIN_ADDR);
+                    let own_car = with_world(|w| w.local_vehicle_entity);
+                    let Some(me) = mine else { return false };
+                    let copy_h = with_world(|w| w.player_copy_handles.get(&id).filter(|(pe, _)| *pe == p.live_ped && pe != &0).map(|(_, h)| *h));
+                    camera_ray_hit(gt, ctx.title_base, ctx.rvas, c.pos, c.forward, c.pos, if own_car != 0 { own_car } else { me }, AIM_MAX_M + 4.0)
+                        .is_some_and(|(hit, hh)| ray_hit_is_body(hit, hh, p.blip_pos, copy_h))
+                })
             }
             _ => None,
         };

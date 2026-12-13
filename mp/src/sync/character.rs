@@ -219,6 +219,10 @@ pub struct CharacterModule {
     /// 1v1 (0.7.0): the body the duel weapons went to, whether we hold it still for the
     /// countdown, endless ammo on, and when the weapon in hand was last checked.
     duel: DuelBody,
+    /// Story companions (the other protagonist following us) hidden for the session: never
+    /// deleted, shown again once the session ends.
+    companions: Vec<(u64, ScriptHandle)>,
+    last_companion_scan: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -247,6 +251,8 @@ impl CharacterModule {
             foreign_noted: 0,
             models_calibrated: false,
             duel: DuelBody::default(),
+            companions: Vec::new(),
+            last_companion_scan: None,
         }
     }
 
@@ -514,6 +520,52 @@ impl CharacterModule {
         ok
     }
 
+    /// In a session, Jason or Lucia walking after the player (the story's companion) is hidden
+    /// like the story ped we leave behind; after the session they come back. Checked once a second.
+    fn companions_step(&mut self, ctx: &TickCtx<'_>, gt: &GameThread, ped_ctx: &PedContext<'_>, local: u64) {
+        if !self.in_session {
+            for (_, h) in std::mem::take(&mut self.companions) {
+                if Self::exists(ctx, gt, h) {
+                    Self::hide(ctx, gt, h, false);
+                }
+            }
+            return;
+        }
+        // The player took one of them over (a trainer's swap): never leave the player invisible.
+        if let Some(i) = self.companions.iter().position(|c| c.0 == local) {
+            let (_, h) = self.companions.remove(i);
+            Self::hide(ctx, gt, h, false);
+            self.log(ctx, format!("[character] the player now controls hidden companion {local:#x}: shown again"));
+        }
+        if self.last_companion_scan.is_some_and(|t| ctx.now.saturating_duration_since(t) < Duration::from_secs(1)) {
+            return;
+        }
+        self.last_companion_scan = Some(ctx.now);
+        let Some(slab) = ped_ctx.ped_slab else { return };
+        let story = self.story.map(|s| s.0);
+        let ours: Vec<u64> = crate::sync::world::with_world(|w| {
+            w.player_copies.values().map(|c| c.entity).chain(w.local_character_peds.iter().copied()).collect()
+        });
+        for slot in 0..slab.max_count {
+            let Some(fl) = slab.read_slot_flags(slot) else { continue };
+            if !slab.is_flags_live(fl) {
+                continue;
+            }
+            let Some(ent) = slab.entity_ptr(slot).map(|e| e as u64) else { continue };
+            if ent == local || Some(ent) == story || ours.contains(&ent) || self.companions.iter().any(|c| c.0 == ent) {
+                continue;
+            }
+            if !profile::is_story_lead(read_ped_model_hash64(ped_ctx, ent)) {
+                continue;
+            }
+            let Some(h) = get_script_handle(gt, ctx.title_base, ctx.rvas, ent) else { continue };
+            Self::hide(ctx, gt, h, true);
+            self.companions.push((ent, h));
+            self.log(ctx, format!("[character] story companion {ent:#x} near the player hidden for the session (not deleted)"));
+        }
+        self.companions.retain(|&(_, h)| Self::exists(ctx, gt, h));
+    }
+
     /// Asks the game about a few picker models per frame (`IS_MODEL_A_PED`, full key), once the
     /// known-good protagonist key passes (a check made while loading can't reject everything).
     fn check_models(&mut self, ctx: &TickCtx<'_>, gt: &GameThread) {
@@ -559,6 +611,7 @@ impl CharacterModule {
         }
         let Some(local) = Self::local_ptr(ctx) else { return };
         let Some(local_h) = get_script_handle(gt, ctx.title_base, ctx.rvas, local) else { return };
+        self.companions_step(ctx, gt, ped_ctx, local);
         self.teleport_step(ctx, gt, local_h);
         let (want_model, want_outfit, want_gen) = if self.in_session { profile::desired() } else { (0, 0, 0) };
         let local_model = read_ped_model_hash64(ped_ctx, local);

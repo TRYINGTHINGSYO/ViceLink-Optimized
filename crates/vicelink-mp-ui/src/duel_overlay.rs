@@ -264,17 +264,36 @@ fn rules_line(first_to: u8, minutes: u16) -> String {
     if minutes == 0 { format!("First to {first_to} kills") } else { format!("First to {first_to} kills  ·  {minutes} min") }
 }
 
-/// "[G]  Name" under the crosshair.
+/// The interact hint (0.13.0), bottom right like the game's own button hints: a small key cap,
+/// then what it does. `text` is `"key\tlabel"`. It sits above the version badge in the corner.
 pub(crate) fn prompt(b: &mut QuadBuilder<'_>, text: &str, vw: f32, vh: f32, scale: f32) {
-    let px = (14.0 * scale).round();
-    let pad = (10.0 * scale).round();
-    let w = b.atlas().measure_text(px, text).width + pad * 2.0;
-    let x = ((vw - w) / 2.0).round();
-    let y = (vh / 2.0 + 46.0 * scale).round();
-    b.push_rect(x, y, w, px + pad, PANEL);
-    b.push_rect(x, y, (3.0 * scale).round().max(2.0), px + pad, PINK);
-    b.push_text(x + pad, y + (pad / 2.0).round(), px, text, TEXT, true);
+    let (key, label) = text.split_once('\t').unwrap_or((text, ""));
+    let key_px = (12.0 * scale).round();
+    let label_px = (13.0 * scale).round();
+    let pad = (5.0 * scale).round();
+    let kw = b.atlas().measure_text(key_px, key).width;
+    let lw = b.atlas().measure_text(label_px, label).width;
+    let cap_w = (kw + pad * 2.0).max(key_px + pad * 2.0).round();
+    let cap_h = (key_px + pad * 1.6).round();
+    let gap = (8.0 * scale).round();
+    let right = vw - (22.0 * scale).round();
+    let y = (vh - (44.0 * scale).round() - cap_h).round();
+    let lx = (right - lw).round();
+    let cx = (lx - gap - cap_w).round();
+    if cx < 0.0 || y < 0.0 {
+        return;
+    }
+    let edge = (1.0 * scale).round().max(1.0);
+    b.push_rect(cx - edge, y - edge, cap_w + edge * 2.0, cap_h + edge * 2.0, KEY_RIM);
+    b.push_rect(cx, y, cap_w, cap_h, KEY_FACE);
+    b.push_text((cx + (cap_w - kw) / 2.0).round(), y + ((cap_h - key_px) / 2.0).round(), key_px, key, KEY_TEXT, false);
+    b.push_text(lx, y + ((cap_h - label_px) / 2.0).round(), label_px, label, TEXT, true);
 }
+
+/// Key cap: light face, dark letter, thin rim (the game's button-hint look).
+const KEY_RIM: Rgba = Rgba::new(0, 0, 0, 120);
+const KEY_FACE: Rgba = Rgba::new(236, 238, 242, 235);
+const KEY_TEXT: Rgba = Rgba::new(16, 18, 24, 255);
 
 #[cfg(test)]
 mod tests {

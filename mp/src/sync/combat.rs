@@ -176,6 +176,10 @@ pub struct CombatCounters {
     pub hits_sent: u32,
     pub hits_received: u32,
     pub hits_ignored: u32,
+    /// Why hits were ignored: PvP off, spawn protection, already dead.
+    pub ignored_pvp_off: u32,
+    pub ignored_spawn_protection: u32,
+    pub ignored_dead: u32,
     pub damage_taken: u32,
     pub deaths: u32,
     pub kills: u32,
@@ -186,6 +190,8 @@ pub struct CombatCounters {
 #[derive(Debug, Default)]
 pub struct CombatState {
     pub counters: CombatCounters,
+    /// Frames on which the game was slowed (death, focus, crash) and we put it back to normal.
+    pub slowmo_fixes: u32,
     logged_counters: CombatCounters,
     last_summary: Option<Instant>,
     /// Set once the startup capability line has been logged.
@@ -420,6 +426,13 @@ impl CombatState {
         let protected = self.revived_at.is_some_and(|t| now.saturating_duration_since(t) < SPAWN_PROTECTION);
         if !pvp || self.local_id == 0 || attacker == self.local_id || self.local_dead || protected {
             self.counters.hits_ignored += 1;
+            if !pvp {
+                self.counters.ignored_pvp_off += 1;
+            } else if self.local_dead {
+                self.counters.ignored_dead += 1;
+            } else if protected {
+                self.counters.ignored_spawn_protection += 1;
+            }
             return;
         }
         // Victim-side cap: also protects against older shooters that do not scale.
@@ -438,6 +451,11 @@ impl CombatState {
             && hp_after > 0.0
             && self.local_max_health >= 1.0
             && (damage >= self.local_max_health * 0.25 || hp_after < self.local_max_health / 3.0)
+    }
+
+    /// Player id of the last hit we took.
+    pub fn last_hit_attacker(&self) -> Option<u16> {
+        self.last_attacker.map(|(a, _, _)| a)
     }
 
     /// Weapon of the last hit we took.
@@ -525,8 +543,8 @@ impl CombatState {
         self.logged_counters = self.counters;
         let c = self.counters;
         Some(format!(
-            "[combat] totals: pvp={pvp} bullets_mirrored={} hits_sent={} hits_received={} hits_ignored={} damage_taken={} kills={} deaths={}",
-            c.bullets_mirrored, c.hits_sent, c.hits_received, c.hits_ignored, c.damage_taken, c.kills, c.deaths
+            "[combat] totals: pvp={pvp} bullets_mirrored={} hits_sent={} hits_received={} hits_ignored={} (pvp off {}, spawn protection {}, dead {}) damage_taken={} kills={} deaths={}",
+            c.bullets_mirrored, c.hits_sent, c.hits_received, c.hits_ignored, c.ignored_pvp_off, c.ignored_spawn_protection, c.ignored_dead, c.damage_taken, c.kills, c.deaths
         ))
     }
 

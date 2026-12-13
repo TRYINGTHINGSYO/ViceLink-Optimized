@@ -29,6 +29,7 @@ pub mod menu;
 pub mod net;
 pub mod paths;
 pub mod profile;
+pub mod online_profile;
 pub mod pose;
 pub mod profiler;
 pub mod runtime;

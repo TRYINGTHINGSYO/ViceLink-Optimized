@@ -480,6 +480,16 @@ pub fn put_profile(master_url: &str, token: &str, body: &[u8]) -> Result<(), Str
     if status == 200 { Ok(()) } else { Err(extract_http_error(status, &resp)) }
 }
 
+/// Our online profile (`GET /v1/profile`): the `profile` object as saved.
+pub fn get_profile(master_url: &str, token: &str) -> Result<serde_json::Value, String> {
+    let (status, resp) = auth_request("GET", master_url, "/v1/profile", Some(token), b"")?;
+    if status != 200 {
+        return Err(extract_http_error(status, &resp));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&resp).map_err(|e| format!("profile reply is not JSON: {e}"))?;
+    Ok(v.get("profile").cloned().unwrap_or(serde_json::Value::Null))
+}
+
 fn auth_request(method: &str, master_url: &str, endpoint: &str, bearer: Option<&str>, body: &[u8]) -> Result<(u32, Vec<u8>), String> {
     let parsed = parse_master_url(master_url)?;
     if !parsed.secure && !vicelink_mp_server::winhttp::is_loopback_host(&parsed.host) {
@@ -491,7 +501,7 @@ fn auth_request(method: &str, master_url: &str, endpoint: &str, bearer: Option<&
     if let Some(a) = auth.as_deref() {
         headers.push(("Authorization", a));
     }
-    winhttp_request(method, &parsed, &path, &headers, Some(body))
+    winhttp_request(method, &parsed, &path, &headers, (!body.is_empty()).then_some(body))
 }
 
 /// Starts a Fluxer sign-in: the reply holds the page to open and the poll secret.

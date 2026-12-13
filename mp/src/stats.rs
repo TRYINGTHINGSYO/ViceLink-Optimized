@@ -61,13 +61,55 @@ pub fn render(s: &Stats) -> String {
     )
 }
 
-/// The profile body: `{"stats": {...}}`.
+/// The profile body: `{"stats": {...}, "character": {...}}`. One body, because `PUT /v1/profile`
+/// replaces the whole profile (0.13.0: the character rides along so it follows the account).
 pub fn profile_json(s: &Stats) -> String {
     serde_json::json!({ "stats": {
         "kills": s.kills, "deaths": s.deaths,
         "duel_wins": s.duel_wins, "duel_losses": s.duel_losses, "duel_draws": s.duel_draws,
-    }})
+    }, "character": crate::profile::current().to_json() })
     .to_string()
+}
+
+/// Stats from the online profile's `stats` object (missing fields = 0).
+pub fn from_json(v: &serde_json::Value) -> Stats {
+    let n = |k: &str| v.get(k).and_then(serde_json::Value::as_u64).map_or(0, |n| n.min(u64::from(u32::MAX)) as u32);
+    Stats { kills: n("kills"), deaths: n("deaths"), duel_wins: n("duel_wins"), duel_losses: n("duel_losses"), duel_draws: n("duel_draws") }
+}
+
+/// Field by field the larger of two copies: counts only grow, so nothing played is lost when
+/// two PCs share one account.
+pub fn merged(a: Stats, b: Stats) -> Stats {
+    Stats {
+        kills: a.kills.max(b.kills),
+        deaths: a.deaths.max(b.deaths),
+        duel_wins: a.duel_wins.max(b.duel_wins),
+        duel_losses: a.duel_losses.max(b.duel_losses),
+        duel_draws: a.duel_draws.max(b.duel_draws),
+    }
+}
+
+/// Takes in the online counts after sign-in; the result is saved and sent back.
+pub fn merge_online(online: Stats) {
+    with(|s| {
+        let m = merged(s.stats, online);
+        if m != s.stats {
+            s.stats = m;
+            s.dirty = true;
+            if let Some(p) = &s.path {
+                let _ = std::fs::write(p, render(&s.stats));
+            }
+            if let Some(l) = &s.log {
+                l.info(format!("[stats] merged with the online profile: {}", summary(&s.stats)));
+            }
+        }
+        s.unsent = true;
+    });
+}
+
+/// Something in the profile changed (the character): send it with the next upload.
+pub fn mark_unsent() {
+    with(|s| s.unsent = true);
 }
 
 /// Loads `stats.txt` from the mod folder (missing = all zero).
@@ -175,7 +217,9 @@ mod tests {
         let s = Stats { kills: 12, deaths: 7, duel_wins: 3, duel_losses: 1, duel_draws: 2 };
         assert_eq!(parse(&render(&s)), s);
         assert_eq!(parse("kills = x\njunk\ndeaths=4"), Stats { deaths: 4, ..Stats::default() });
-        assert_eq!(profile_json(&s), r#"{"stats":{"deaths":7,"duel_draws":2,"duel_losses":1,"duel_wins":3,"kills":12}}"#);
+        let body: serde_json::Value = serde_json::from_str(&profile_json(&s)).unwrap();
+        assert_eq!(body["stats"].to_string(), r#"{"deaths":7,"duel_draws":2,"duel_losses":1,"duel_wins":3,"kills":12}"#);
+        assert!(body["character"].is_object(), "the character rides along (0.13.0)");
         let t = Instant::now();
         with(|st| *st = State::default());
         assert!(upload_due(t).is_none(), "nothing changed");

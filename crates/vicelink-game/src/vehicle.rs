@@ -494,6 +494,8 @@ pub mod vflag {
     pub const BRAKE_LIGHTS: u16 = 1 << 7;
     pub const INDICATOR_LEFT: u16 = 1 << 8;
     pub const INDICATOR_RIGHT: u16 = 1 << 9;
+    /// The game itself calls the car wrecked (`IS_VEHICLE_WRECKED`), not just a dead engine.
+    pub const WRECKED: u16 = 1 << 10;
     pub const WIRE_MASK: u16 = (1 << 13) | (1 << 14) | (1 << 15);
 }
 

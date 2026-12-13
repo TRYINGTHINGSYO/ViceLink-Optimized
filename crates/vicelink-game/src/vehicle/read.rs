@@ -1374,6 +1374,20 @@ pub fn read_vehicle(
             flags |= vflag::INDICATOR_RIGHT;
         }
     }
+    // `IS_VEHICLE_WRECKED(vehicle)` (`0x3F617F44825B0699`): `0x5E8BB00` reads the car's state at
+    // `[veh+0x9C]` (`0x510E7B0`); true only for a real wreck. Read for 0.13.0.
+    if opts.read_damage
+        && let Some(h) = handle
+        && crate::natives::call(
+            gt,
+            base,
+            rvas.get("native.is_vehicle_wrecked").unwrap_or(crate::natives::rva::IS_VEHICLE_WRECKED),
+            &[crate::natives::Arg::Handle(h)],
+        )
+        .is_some_and(crate::natives::ret_bool)
+    {
+        flags |= vflag::WRECKED;
+    }
     let health = if let Some([eng, _, _]) = damage_parts {
         if eng <= 0.0 {
             flags |= vflag::DESTROYED;

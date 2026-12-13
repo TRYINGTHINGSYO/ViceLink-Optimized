@@ -292,7 +292,7 @@ impl MpMenuController {
         ctrl
     }
 
-    /// Returns the formatted version badge (`"Vice Link 0.12.0"`).
+    /// Returns the formatted version badge (`"Vice Link 0.13.0"`).
     pub fn version_badge() -> String {
         format!("Vice Link {MP_VERSION}{MP_PRERELEASE}")
     }
@@ -792,7 +792,7 @@ impl MpMenuController {
                 .then(crate::sync::markers::aimed_player)
                 .flatten()
                 .and_then(|id| self.session.roster.iter().find(|p| p.id == id))
-                .map(|p| format!("[{}]  {}", crate::config::vk_display_name(self.config.interact_key), p.name));
+                .map(|p| format!("{}\t{}", crate::config::vk_display_name(self.config.interact_key), p.name));
             let hud = Hud::new(top_left, Self::version_badge())
                 .with_chat(chat)
                 .with_ping(self.session.rtt_ms)
@@ -833,16 +833,14 @@ impl MpMenuController {
                     self.force_picker_if_needed();
                     fx.menu_closed = false;
                 } else if crate::profile::is_previewing() {
-                    crate::profile::cancel_preview();
-                    self.pick_trying = None;
-                    self.sync_character_pages();
+                    // 0.13.0: closing the menu keeps the character being tried (only Cancel undoes it).
+                    self.keep_tried_character();
                 }
             }
             UiAction::PageChanged(page_id) => {
                 if page_id == "profile" || page_id == "character" {
                     if page_id == "profile" && crate::profile::is_previewing() {
-                        crate::profile::cancel_preview();
-                        self.pick_trying = None;
+                        self.keep_tried_character();
                     }
                     self.sync_character_pages();
                 }
@@ -1906,6 +1904,9 @@ impl MpMenuController {
                 }
             });
             self.sync_character_pages();
+        } else {
+            // A preview with nothing to keep: back to the saved character, never stuck half-way.
+            crate::profile::cancel_preview();
         }
     }
 
@@ -2385,7 +2386,7 @@ fn build_mp_menu(
         "Host Settings",
         vec![
             MenuItem::toggle("settings_pvp", "PvP (players can kill each other)", config.pvp),
-            MenuItem::toggle("settings_npc_sync", "Shared NPCs (test, from your next host)", config.npc_sync),
+            MenuItem::toggle("settings_npc_sync", "Shared NPCs (from your next host)", config.npc_sync),
             MenuItem::submenu("duel_settings", "1v1 Duel Settings", "duel_settings"),
             MenuItem::choice(
                 "host_time",
@@ -2730,11 +2731,11 @@ mod tests {
         assert!(!ctrl.ui.is_visible());
         assert!(ctrl.ui.hud.is_empty());
 
-        // Open menu -> bottom-right shows "Vice Link 0.12.0", top-left stays empty.
+        // Open menu -> bottom-right shows "Vice Link 0.13.0", top-left stays empty.
         ctrl.handle_event(InputEvent::ToggleOpen);
         assert!(ctrl.ui.menu.is_open());
         assert_eq!(ctrl.ui.hud.top_left, "");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.12.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.13.0");
 
         // Navigate to Settings -> Preview HUD -> turn On.
         ctrl.handle_event(InputEvent::Right); // Host
@@ -2749,7 +2750,7 @@ mod tests {
         ctrl.handle_event(InputEvent::Select);
         assert!(ctrl.preview_hud);
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.12.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.13.0");
 
         // Close menu -> Preview HUD stays visible with both corners.
         let fx = ctrl.handle_event(InputEvent::ToggleOpen);
@@ -2757,17 +2758,17 @@ mod tests {
         assert!(!ctrl.ui.menu.is_open());
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "— ms · 1/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.12.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.13.0");
 
-        // Verify layout renders the em-dash and middle dot without falling back to '?' and emits
-        // zero background rectangles when menu is closed.
+        // Verify layout renders the em-dash and middle dot without falling back to '?'; with the
+        // menu closed the only rectangles are the status pill and its accent line (0.13.0).
         let atlas = FontAtlas::builtin();
         assert!(atlas
             .glyph_in_tier(vicelink_mp_ui::FontTier::Small, '—')
             .is_some());
         let layout = build_layout(&ctrl.ui, &atlas, 1920, 1080);
         assert!(!layout.quads.is_empty());
-        assert!(layout.quads.iter().all(|q| q.is_shadowed_text()));
+        assert_eq!(layout.quads.iter().filter(|q| !q.is_shadowed_text()).count(), 2);
     }
 
     #[test]
@@ -2842,7 +2843,7 @@ mod tests {
         // Live HUD is always shown while connected, even when menu is closed.
         assert!(ctrl.ui.is_visible());
         assert_eq!(ctrl.ui.hud.top_left, "46 ms · 3/8 · Host: Tide");
-        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.12.0");
+        assert_eq!(ctrl.ui.hud.bottom_right, "Vice Link 0.13.0");
 
         // With presence notice active.
         ctrl.sync_session(&connected_snap, &host_snap, Some("Alex joined"));
@@ -3021,7 +3022,7 @@ mod tests {
                 .find(|i| i.id == id)
                 .and_then(MenuItem::right_text)
         };
-        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.12.0"));
+        assert_eq!(val("about_version").as_deref(), Some("Vice Link 0.13.0"));
         // Technical rows (load path, hook owner, position) are not shown to players any more.
         for gone in ["about_load_path", "about_menu_detected", "about_hub_owner", "about_player_pos"] {
             assert!(val(gone).is_none(), "{gone} still on the About page");

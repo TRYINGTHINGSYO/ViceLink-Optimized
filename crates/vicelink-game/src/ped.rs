@@ -831,8 +831,16 @@ fn read_local_player_inner(
     {
         discrete.set(DiscreteFlags::MELEE, true);
     }
-    if let Some(r_enter) = resolve_optional_rva(ctx.rvas, "ped_is_getting_into_vehicle")
-        && call_ped_bool(gt, ctx.base, r_enter, ped) == Some(true)
+    // 0.12.0 and older looked for a `ped_is_getting_into_vehicle` key no table has, so getting in
+    // never reached the wire and copies only started their entry once we already sat.
+    if let Some(h) = handle
+        && crate::natives::call(
+            gt,
+            ctx.base,
+            ctx.rvas.get("native.is_ped_getting_into_a_vehicle").unwrap_or(crate::natives::rva::IS_PED_GETTING_INTO_A_VEHICLE),
+            &[crate::natives::Arg::Handle(h)],
+        )
+        .is_some_and(crate::natives::ret_bool)
     {
         discrete.set(DiscreteFlags::ENTERING_VEHICLE, true);
     }
@@ -2473,10 +2481,17 @@ pub fn apply_discrete_state(
                     .aim_target
                     .filter(|t| t.iter().all(|v| v.is_finite()) && *t != [0.0; 3])
                     .unwrap_or([here[0] + fwd[0] * 30.0, here[1] + fwd[1] * 30.0, here[2] + 1.0]);
-                let eye = [here[0], here[1], here[2] + DRIVE_BY_MUZZLE_UP_M];
+                // 0.13.0: from the copy's own gun (out of the window in the seated aim task), like
+                // on foot. The game plays the shot sound where the bullet starts, and a point
+                // inside the car body sounded wrong. The old estimate stays the fallback.
+                let est = [here[0], here[1], here[2] + DRIVE_BY_MUZZLE_UP_M];
+                let gun = read_ped_weapon_entity_pos(gt, ctx, ped)
+                    .filter(|g| g.iter().all(|v| v.is_finite()) && dist3(*g, est) < 2.0);
+                let eye = gun.unwrap_or(est);
+                let out_m = if gun.is_some() { DRIVE_BY_GUN_OUT_M } else { DRIVE_BY_MUZZLE_OUT_M };
                 let d = [aim_at[0] - eye[0], aim_at[1] - eye[1], aim_at[2] - eye[2]];
                 let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-3);
-                let muzzle: [f32; 3] = core::array::from_fn(|k| eye[k] + d[k] / len * DRIVE_BY_MUZZLE_OUT_M);
+                let muzzle: [f32; 3] = core::array::from_fn(|k| eye[k] + d[k] / len * out_m);
                 if let Some((start, end, _)) = compute_bullet_segment(Some(muzzle), here, [0.0, 0.0, 1.0], fwd, aim_at) {
                     for _ in 0..batch.spawn {
                         if shoot_single_bullet_zero_damage(gt, ctx, h, start, end, next.weapon_hash) {
@@ -2958,6 +2973,12 @@ pub fn give_ped_weapon(
 pub const DRIVE_BY_MUZZLE_UP_M: f32 = 0.9;
 /// ... and this far toward the target, out of the car body.
 pub const DRIVE_BY_MUZZLE_OUT_M: f32 = 0.8;
+/// From the copy's real gun the bullet only needs to clear the barrel and the door frame.
+pub const DRIVE_BY_GUN_OUT_M: f32 = 0.35;
+
+fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
 
 /// Puts `weapon_hash` (already owned, or the unarmed hash) in `ped`'s hand.
 pub fn equip_ped_weapon(ctx: &PedContext<'_>, ped: u64, weapon_hash: u32) -> bool {

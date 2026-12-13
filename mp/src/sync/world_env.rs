@@ -865,8 +865,19 @@ impl SyncModule for WorldEnvModule {
 
 #[cfg(test)]
 mod tests {
+    /// The host requests are process-wide statics: tests that tick the module run one at a time.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Menu tests press the host time/weather/freeze buttons, which leave requests behind.
+    fn reset_host_requests() {
+        super::HOST_TIME_REQ.store(super::NO_TIME_REQ, Ordering::Release);
+        super::HOST_WEATHER_STEP.store(false, Ordering::Release);
+        super::HOST_FREEZE_REQ.store(0, Ordering::Release);
+    }
     #[test]
     fn next_weather_steps_through_real_weathers_and_wraps() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
         assert_eq!(super::next_weather_id(None), super::WEATHER_FIRST);
         assert_eq!(super::next_weather_id(Some(3)), super::WEATHER_FIRST);
         assert_eq!(super::next_weather_id(Some(68)), 69);
@@ -1068,6 +1079,8 @@ mod tests {
 
     #[test]
     fn keeper_first_join_drift_threshold_wraparound_and_weather_change() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
         let mut keeper = WorldSyncKeeper::new();
         let ws = |h: u8, m: u8, w: i32| WorldState {
             hour: h,
@@ -1114,6 +1127,8 @@ mod tests {
 
     #[test]
     fn host_sends_on_join_weather_change_15s_interval_and_player_join() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
         let (backend, state) = FakeEnvBackend::new((15, 30), 44);
         let mut module = WorldEnvModule::with_backend(Box::new(backend), None);
         let queues = Arc::new(NetQueues::new());
@@ -1133,7 +1148,7 @@ mod tests {
         assert_eq!(sent[0].hour, 15);
         assert_eq!(sent[0].minute, 30);
         assert_eq!(sent[0].weather, 44);
-        assert_eq!(sent[0].flags, wflag::APPLY_TIME | wflag::APPLY_WEATHER);
+        assert_eq!(sent[0].flags & !wflag::PVP, wflag::APPLY_TIME | wflag::APPLY_WEATHER);
 
         // 2. Normal ticking 10s later with same weather -> no send yet.
         state.lock().unwrap().clock = Some((15, 31));
@@ -1183,6 +1198,8 @@ mod tests {
 
     #[test]
     fn death_restart_clock_and_weather_jump_is_undone_and_not_broadcast() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
         let (backend, state) = FakeEnvBackend::new((17, 30), 66);
         let mut module = WorldEnvModule::with_backend(Box::new(backend), None);
         let queues = Arc::new(NetQueues::new());
@@ -1214,6 +1231,8 @@ mod tests {
 
     #[test]
     fn client_accepts_only_host_world_and_releases_weather_on_session_end() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
         let (backend, state) = FakeEnvBackend::new((9, 0), 17);
         let mut module = WorldEnvModule::with_backend(Box::new(backend), None);
         let queues = Arc::new(NetQueues::new());
@@ -1296,6 +1315,8 @@ mod tests {
 
     #[test]
     fn client_resolves_world_event_arriving_before_roster_and_drops_non_host_stashed() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
         let (backend, state) = FakeEnvBackend::new((8, 0), 17);
         let mut module = WorldEnvModule::with_backend(Box::new(backend), None);
         let queues = Arc::new(NetQueues::new());
@@ -1342,6 +1363,8 @@ mod tests {
 
     #[test]
     fn modules_registry_includes_world_env() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        reset_host_requests();
         assert!(
             crate::sync::modules()
                 .iter()

@@ -55,6 +55,9 @@ impl Character {
 pub struct Profile {
     pub character: Option<Character>,
     pub saved: Vec<Character>,
+    /// When the character or the saved list last changed (Unix ms, 0 = unknown). 0.13.0: the
+    /// newer of this PC's and the online copy wins, so one account carries one character.
+    pub changed_ms: u64,
 }
 
 impl Profile {
@@ -65,6 +68,7 @@ impl Profile {
             let Some((k, v)) = line.split_once('=') else { continue };
             match k.trim() {
                 "character" => p.character = Character::decode(v),
+                "changed" => p.changed_ms = v.trim().parse().unwrap_or(0),
                 k if k.starts_with("saved") => {
                     if let Some(c) = Character::decode(v)
                         && p.saved.len() < MAX_SAVED
@@ -91,7 +95,32 @@ impl Profile {
         for (i, c) in self.saved.iter().enumerate() {
             out.push_str(&format!("saved{} = {}\r\n", i + 1, c.encode()));
         }
+        if self.changed_ms != 0 {
+            out.push_str(&format!("changed = {}\r\n", self.changed_ms));
+        }
         out
+    }
+
+    /// The `character` part of the online profile (same text as the ini lines).
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "current": self.character.as_ref().map(Character::encode),
+            "saved": self.saved.iter().map(Character::encode).collect::<Vec<_>>(),
+            "changed_ms": self.changed_ms,
+        })
+    }
+
+    /// Reads [`Self::to_json`] back; story characters and junk are dropped like in the ini.
+    pub fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let changed_ms = v.get("changed_ms")?.as_u64()?;
+        let character = v.get("current").and_then(|c| c.as_str()).and_then(Character::decode);
+        let mut saved = Vec::new();
+        for c in v.get("saved").and_then(|s| s.as_array()).into_iter().flatten().filter_map(|c| c.as_str()).filter_map(Character::decode) {
+            if saved.len() < MAX_SAVED && !saved.contains(&c) {
+                saved.push(c);
+            }
+        }
+        Some(Self { character, saved, changed_ms })
     }
 
     /// Saves `c` as a slot (newest first, no duplicates, at most [`MAX_SAVED`]).
@@ -135,7 +164,27 @@ pub fn current() -> Profile {
     PROFILE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
 }
 
-fn store(p: Profile) -> std::io::Result<()> {
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A change made on this PC: stamped now, saved, and queued for the online profile.
+fn store(mut p: Profile) -> std::io::Result<()> {
+    p.changed_ms = now_ms();
+    crate::stats::mark_unsent();
+    write(p)
+}
+
+/// The online copy is newer (0.13.0): wear it and keep its time, so the next upload sends it
+/// back unchanged. Not while the player is trying a character in the picker.
+pub fn adopt_online(p: Profile) -> std::io::Result<()> {
+    if !is_previewing() {
+        set_desired(p.character.as_ref());
+    }
+    write(p)
+}
+
+fn write(p: Profile) -> std::io::Result<()> {
     let path = PATH.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let r = match &path {
         Some(path) => std::fs::write(path, p.to_ini()),

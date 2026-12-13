@@ -23,7 +23,8 @@ pub struct Hud {
     pub scoreboard: Option<Scoreboard>,
     /// 1v1 duel: invite card, score bar, countdown / end card (0.7.0).
     pub duel: Option<DuelHud>,
-    /// Small hint under the crosshair, e.g. "[G]  Ahmed" while aiming at a player (0.7.0).
+    /// Interact hint while aiming at a player: `"key\tlabel"`, drawn bottom right like the
+    /// game's own button hints (0.13.0; was "[G]  Name" under the crosshair).
     pub prompt: Option<String>,
     /// Who is talking right now, drawn mid-right without a panel (0.9.0).
     pub voice: Vec<VoiceRow>,

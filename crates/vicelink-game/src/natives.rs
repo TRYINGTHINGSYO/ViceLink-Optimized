@@ -167,6 +167,17 @@ pub mod rva {
     pub const SET_CURRENT_PED_WEAPON: u64 = 0x04A8_ECA0;
     /// `(ped) -> bool`: the ped is in a fist / melee fight (handler checked in the exe, 0.10.0).
     pub const IS_PED_IN_MELEE_COMBAT: u64 = 0x04BD_0AF0;
+    /// `PED::IS_PED_GETTING_INTO_A_VEHICLE(ped) -> bool` (`0xA8DDB87144F9D4D4`, read for 0.13.0).
+    pub const IS_PED_GETTING_INTO_A_VEHICLE: u64 = 0x04BF_5B70;
+    /// `VEHICLE::IS_VEHICLE_WRECKED(vehicle) -> bool` (`0x3F617F44825B0699`).
+    pub const IS_VEHICLE_WRECKED: u64 = 0x04A8_AC90;
+    /// `VEHICLE::EXPLODE_VEHICLE(vehicle, bool, bool, culprit)` (`0x13A896288A231261`): the handle,
+    /// a slot the handler never reads, the bool at `+0x18`, the culprit handle at `+0x20`.
+    pub const EXPLODE_VEHICLE: u64 = 0x04A8_1600;
+    /// `PED::GET_VEHICLE_PED_IS_ENTERING(ped, bool) -> vehicle handle` (`0x27C85A0306D96E51`).
+    pub const GET_VEHICLE_PED_IS_ENTERING: u64 = 0x04BF_4FC0;
+    /// `PED::GET_SEAT_PED_IS_TRYING_TO_ENTER(ped) -> script seat` (`-1` driver; `0x29BE432D90B37A53`).
+    pub const GET_SEAT_PED_IS_TRYING_TO_ENTER: u64 = 0x04BC_E880;
     /// `(entity, damager, bool, bool) -> bool`.
     pub const HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY: u64 = 0x03C0_D1A0;
     /// `(entity)`: forgets who last damaged it.

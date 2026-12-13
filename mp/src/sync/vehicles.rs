@@ -1570,6 +1570,32 @@ struct PendingPassengerWarp {
     seat_count_source: SeatCountSource,
     remote_driver_ped: Option<u64>,
     retries_left: u8,
+    /// The player walks to the passenger door with the game's own entry (0.13.0) until then;
+    /// only a seat that is still not reached by then is warped.
+    walk_until: Option<Instant>,
+}
+
+/// Starts the game's get-in animation for the local player toward logical `seat` (`>= 1`).
+fn task_local_into_passenger_seat(
+    gt: &GameThread,
+    base: u64,
+    rvas: &RvaTable,
+    ped_slab: Option<&PoolSlab>,
+    veh_slab: Option<&PoolSlab>,
+    local_ped: u64,
+    veh: u64,
+    seat: u8,
+) -> bool {
+    let ctx = vicelink_game::ped::PedContext::new(base, rvas, ped_slab, veh_slab);
+    crate::sync::players::seat::task_enter_vehicle(gt, &ctx, local_ped, veh, seat)
+}
+
+/// Whether the local player is still walking into a car (`IS_PED_GETTING_INTO_A_VEHICLE`).
+fn local_getting_in(gt: &GameThread, base: u64, rvas: &RvaTable, local_ped: u64) -> bool {
+    use vicelink_game::natives::{self, Arg, ret_bool, rva};
+    let Some(h) = get_script_handle(gt, base, rvas, local_ped) else { return false };
+    let f = rvas.get("native.is_ped_getting_into_a_vehicle").unwrap_or(rva::IS_PED_GETTING_INTO_A_VEHICLE);
+    natives::call(gt, base, f, &[Arg::Handle(h)]).is_some_and(ret_bool)
 }
 
 struct RemoteVehicle {
@@ -1587,7 +1613,26 @@ struct RemoteVehicle {
     radio_apply: RadioApply,
     vanish_streak: u32,
     last_destroy_check: Option<Instant>,
+    /// Copy entity our damage proofs were put on (`0` = none yet).
+    proofed_entity: u64,
+    /// Copy entity we blew up because the owner's car was wrecked (`0` = none).
+    wrecked_entity: u64,
 }
+
+/// `ENTITY::SET_ENTITY_PROOFS(entity, mask, bool)` handler (`0x9076F4470511F663`): handle -> entity
+/// (`0x7BA630`) -> the damage-proof component (`0x157B710`, the one ped copies use) -> one proof per
+/// mask bit `0x01..=0x80` (table `[64,32,16,8,4,2,128,1]` -> flags 0,0xB,1,6,2,3,8,9). Read for 0.13.0.
+const RVA_SET_ENTITY_PROOFS_H: u64 = 0x03C1_4AC0;
+
+/// Proofs a vehicle copy against everything (bullets, fire, explosions, collisions, ...) so it is
+/// only ever damaged where its owner drives it (0.12.0 test: a copy crashed and burned on one
+/// side only, killing its passenger). `on = false` clears them again.
+fn set_copy_vehicle_proofs(gt: &GameThread, base: u64, rvas: &RvaTable, h: ScriptHandle, on: bool) -> bool {
+    use vicelink_game::natives::{self, Arg};
+    let f = rvas.get("native.set_entity_proofs").unwrap_or(RVA_SET_ENTITY_PROOFS_H);
+    natives::call(gt, base, f, &[Arg::Handle(h), Arg::I32(if on { 0xFF } else { 0 }), Arg::Bool(false)]).is_some()
+}
+
 
 impl RemoteVehicle {
     fn new(net_id: u32, owner_id: u16, model: u64, now: Instant) -> Self {
@@ -1606,6 +1651,8 @@ impl RemoteVehicle {
             radio_apply: RadioApply::default(),
             vanish_streak: 0,
             last_destroy_check: None,
+            proofed_entity: 0,
+            wrecked_entity: 0,
         }
     }
 }
@@ -2745,6 +2792,13 @@ impl VehiclesModule {
             return;
         };
         self.known_remote_copies.remove(&entity);
+        // Ours now: it takes damage normally again.
+        if rv.proofed_entity == entity
+            && let Some((gt, base, rvas, _)) = game_ctx
+            && let Some(h) = get_script_handle(gt, base, rvas, entity)
+        {
+            let _ = set_copy_vehicle_proofs(gt, base, rvas, h, false);
+        }
 
         // Restore normal exclusive-driver rules when the local player legitimately takes over
         // an abandoned remote copy, and release forced road carinput once.
@@ -3383,6 +3437,31 @@ impl VehiclesModule {
                 };
                 // Never treat the vehicle the local player is currently seated in as vanished.
                 let local_inside = local_veh != 0 && local_veh == entity;
+                // Also while we sit in it (the 0.12.0 crash killed the passenger).
+                if rv.proofed_entity != entity
+                    && let Some(h) = get_script_handle(gt, base, rvas, entity)
+                    && set_copy_vehicle_proofs(gt, base, rvas, h, true)
+                {
+                    rv.proofed_entity = entity;
+                    rv.wrecked_entity = 0;
+                    if let Some(log) = ctx.logger.or(self.logger.as_ref()) {
+                        log.info(format!("[sync_vehicles] copy net_id={net_id:#x} is damage-proof here: only its owner's game damages it"));
+                    }
+                }
+                // A real wreck on the owner's side (not only a dead engine): ours goes up too.
+                if rv.wrecked_entity != entity
+                    && rv.buffer.latest().is_some_and(|l| (l.state.flags & vflag::WRECKED) != 0)
+                    && let Some(h) = get_script_handle(gt, base, rvas, entity)
+                {
+                    use vicelink_game::natives::{self, Arg, rva};
+                    rv.wrecked_entity = entity;
+                    let _ = set_copy_vehicle_proofs(gt, base, rvas, h, false);
+                    let f = rvas.get("native.explode_vehicle").unwrap_or(rva::EXPLODE_VEHICLE);
+                    let ok = natives::call(gt, base, f, &[Arg::Handle(h), Arg::Bool(true), Arg::Bool(false), Arg::NoEntity]).is_some();
+                    if let Some(log) = ctx.logger.or(self.logger.as_ref()) {
+                        log.info(format!("[sync_vehicles] copy net_id={net_id:#x}: the owner's car was wrecked, ours too (ok={ok})"));
+                    }
+                }
                 if !local_inside {
                     let live = if let Some(slab) = veh_slab {
                         slab.slot_if_live(entity as usize, None).is_some()
@@ -3408,7 +3487,7 @@ impl VehiclesModule {
                             now.saturating_duration_since(t) >= COPY_DESTROY_CHECK_INTERVAL
                         })
                         && let Some(latest) = rv.buffer.latest()
-                        && (latest.state.flags & vflag::DESTROYED) == 0
+                        && (latest.state.flags & (vflag::DESTROYED | vflag::WRECKED)) == 0
                         && latest.state.health > 0
                     {
                         rv.last_destroy_check = Some(now);
@@ -3907,6 +3986,27 @@ impl VehiclesModule {
                 } else {
                     self.pending_passenger_warp = Some(pw);
                 }
+            } else if let Some(until) = pw.walk_until
+                && local_ped != 0
+                && veh_live
+            {
+                // Walking to the door: wait for the game; the player may also walk away.
+                if !local_getting_in(gt, base, rvas, local_ped) && now.saturating_duration_since(until - crate::sync::players::seat::ENTER_TASK_MAX) > Duration::from_millis(500) {
+                    self.log_info(
+                        logger,
+                        format!("[sync_vehicles] passenger entry: player stopped getting into net_id={:#x}", pw.net_id),
+                    );
+                    self.pending_passenger_warp = None;
+                } else if now >= until {
+                    self.log_info(
+                        logger,
+                        format!("[sync_vehicles] passenger entry: animation not done after {} s, seating directly", crate::sync::players::seat::ENTER_TASK_MAX.as_secs()),
+                    );
+                    pw.walk_until = None;
+                    self.pending_passenger_warp = Some(pw);
+                } else {
+                    self.pending_passenger_warp = Some(pw);
+                }
             } else if local_ped == 0 || !veh_live || pw.retries_left == 0 {
                 self.log_info(
                     logger,
@@ -4074,6 +4174,30 @@ impl VehiclesModule {
 
         if decide_passenger_entry(local_is_story, driver_is_story, class, second_press) {
             self.last_enter_press = None;
+            // 0.12.0 warped the player straight in (no animation for them, one for everyone else);
+            // the game's own entry to the chosen passenger door never reaches the driver.
+            if task_local_into_passenger_seat(gt, base, rvas, ped_slab, veh_slab, local_ped, ent, logical_seat) {
+                self.pending_passenger_warp = Some(PendingPassengerWarp {
+                    net_id,
+                    veh_entity: ent,
+                    raw_seat,
+                    logical_seat,
+                    driver_seat_raw: seats.driver_seat_raw,
+                    seat_count_source: seats.seat_count_source,
+                    remote_driver_ped: driver_ped,
+                    retries_left: PASSENGER_WARP_RETRY_TICKS,
+                    walk_until: Some(now + crate::sync::players::seat::ENTER_TASK_MAX),
+                });
+                self.log_info(
+                    logger,
+                    format!(
+                        "[sync_vehicles] passenger entry: walking into net_id={net_id:#x} seat {logical_seat} with the animation (seat_count_source={}, max_seats={}, dist={dist:.1}m)",
+                        seats.seat_count_source.as_str(),
+                        seats.max_seats,
+                    ),
+                );
+                return;
+            }
             let ok = warp_ped_into_passenger_seat_raw(
                 gt,
                 base,
@@ -4126,6 +4250,7 @@ impl VehiclesModule {
                     seat_count_source: seats.seat_count_source,
                     remote_driver_ped: driver_ped,
                     retries_left: PASSENGER_WARP_RETRY_TICKS,
+                    walk_until: None,
                 });
             }
 

@@ -310,6 +310,8 @@ mod tests {
     use std::sync::Mutex;
 
     static CALL_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// Tests share CALL_LOG: one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
 
     fn clear_log() {
         CALL_LOG.lock().unwrap().clear();
@@ -375,6 +377,7 @@ mod tests {
 
     #[test]
     fn read_and_direct_write_clock_and_pause_flag() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
 
@@ -418,6 +421,7 @@ mod tests {
 
     #[test]
     fn set_clock_prefers_native_fn_when_present() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
         clear_log();
@@ -432,6 +436,7 @@ mod tests {
 
     #[test]
     fn weather_read_bounds_and_persist_and_release_call_order() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let _veh = VehGuard::install().expect("install VEH");
         let gt = unsafe { GameThread::assert_current_thread() };
         clear_log();
@@ -495,6 +500,7 @@ mod tests {
 
     #[test]
     fn config_rvas_json_exposes_all_env_keys_via_get() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")

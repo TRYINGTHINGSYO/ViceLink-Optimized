@@ -1261,7 +1261,16 @@ impl SyncModule for PlayerSyncModule {
                     && let Some(cam) = vicelink_game::camera::read_camera_frame(ctx.title_base, ctx.rvas)
                 {
                     let peers: Vec<(u16, [f32; 3])> = with_world(|w| w.player_positions.iter().map(|(&id, p)| (id, p.pos)).collect());
-                    local.aim_target = Some(crate::sync::markers::aim_point(cam.pos, cam.forward, &peers));
+                    let mut at = crate::sync::markers::aim_point(cam.pos, cam.forward, &peers);
+                    // 0.13.0: what the crosshair really hits (ground, wall, car) when it is nearer,
+                    // instead of a point 50 m down the camera ray behind it.
+                    let own = with_world(|w| w.local_vehicle_entity);
+                    if let Some((hit, _)) = crate::sync::markers::camera_ray_hit(gt, ctx.title_base, ctx.rvas, cam.pos, cam.forward, local.pos, if own != 0 { own } else { local.entity }, 200.0)
+                        && dist_3d(cam.pos, hit) < dist_3d(cam.pos, at)
+                    {
+                        at = hit;
+                    }
+                    local.aim_target = Some(at);
                 }
                 if local.model_hash != 0 {
                     if self.local_model_hash != 0 && local.model_hash != self.local_model_hash {
@@ -1311,6 +1320,11 @@ impl SyncModule for PlayerSyncModule {
                 }
                 let world_local_veh = with_world(|w| w.local_vehicle);
                 let mut out_state = build_outbound_player_state(&local, world_local_veh);
+                if let Some((net_id, seat)) = entering_vehicle_target(gt, &ped_ctx, &local, &out_state) {
+                    // Still on foot, walking to the door: the others' copy starts its own entry now.
+                    out_state.vehicle_net_id = net_id;
+                    out_state.seat = seat;
+                }
                 let clip = vicelink_game::ped::read_ped_clip_ammo(gt, &ped_ctx, local.entity_id);
                 out_state.shots = self.local_shots.step(&out_state, clip, local_now_ms);
                 let desc = describe_player_state(&out_state);
@@ -1528,6 +1542,12 @@ impl SyncModule for PlayerSyncModule {
 
         // 5. Sort friends closest-first (friends always served first, deterministic tie-break).
         let local_pos = self.local_pos;
+        // Fists or a melee weapon in hand (0 = unarmed once the body's own "no weapon" is cleared).
+        let local_melee = self.combat.last_local_weapon == 0
+            || matches!(
+                crate::weapons::class_of(self.combat.last_local_weapon),
+                Some(crate::weapons::WeaponClass::Unarmed | crate::weapons::WeaponClass::Melee)
+            );
         let mut order: Vec<(u16, f32)> = self
             .remotes
             .iter()
@@ -2085,11 +2105,24 @@ impl SyncModule for PlayerSyncModule {
                 // so spawn never triggers a redundant `(Jumped)` teleport on frame 0.
                 target.snapped = false;
             }
-            let remote_in_vehicle = !target.on_foot();
+            // Walking to the door of a shared car counts as getting in: the copy starts its entry
+            // with the player instead of after they already sat (0.12.0 test: 6 late warps).
+            let entering_early = target.on_foot()
+                && target.state_id == PedDiscreteState::EnteringVehicle
+                && target.vehicle_net_id != 0;
             let (mut resolved_veh, local_veh, world_veh_count) = with_world(|w| {
                 let veh = resolve_seat_vehicle(w, target.vehicle_net_id);
                 (veh, w.local_vehicle, w.vehicle_copies.len())
             });
+            // Only once the player is at the door, so the copy walks the same last steps.
+            let entering_early = entering_early
+                && resolved_veh.is_some_and(|v| {
+                    veh_slab
+                        .and_then(|s| read_position_in_slab(s, v as usize, ctx.rvas))
+                        .or_else(|| read_position_veh(v as usize, ctx.rvas))
+                        .is_some_and(|car| dist_3d(car, target.pos) <= seat::ENTER_TASK_MAX_DIST_M)
+                });
+            let remote_in_vehicle = !target.on_foot() || entering_early;
             if resolved_veh.is_none()
                 && remote_in_vehicle
                 && let Some((prev_veh, prev_seat)) = preserved_seat_veh
@@ -2210,6 +2243,26 @@ impl SyncModule for PlayerSyncModule {
                             copy.walk_hold = WalkHold::Normal;
                             copy.walker.reset_handback();
                             seat_log = Some(format!("[seat] '{}' (#{player_id}): car entry cancelled, remote is on foot", remote.name));
+                        }
+                        // 0.12.0 test: an entry stopped mid-way was finished by the game a moment
+                        // later, so the copy sat in the car while our books said "on foot" and
+                        // 2051 teleports in a row could not move it. Ask the game itself.
+                        if remote.enter_task.is_none()
+                            && remote.exit_task.is_none()
+                            && copy.frame % seat::STUCK_IN_CAR_CHECK_FRAMES == 0
+                            && seat::ped_seated_in_any_car(gt, &ped_ctx, copy.entity) == Some(true)
+                        {
+                            let ejected = seat::eject_from_car_now(gt, &ped_ctx, copy.entity);
+                            if !ejected || seat::ped_seated_in_any_car(gt, &ped_ctx, copy.entity) == Some(true) {
+                                detach_ped_from_vehicle(gt, &ped_ctx, copy.entity);
+                            }
+                            copy.walk_hold = WalkHold::Normal;
+                            copy.walker.reset_handback();
+                            let still = seat::ped_seated_in_any_car(gt, &ped_ctx, copy.entity);
+                            seat_log = Some(format!(
+                                "[seat] '{}' (#{player_id}): copy was left sitting in a car while the player is on foot: taken out (still in a car: {still:?})",
+                                remote.name
+                            ));
                         }
                         if remote.exclusive_driver_veh != 0 {
                             let old_veh = std::mem::take(&mut remote.exclusive_driver_veh);
@@ -2914,7 +2967,10 @@ impl SyncModule for PlayerSyncModule {
                         {
                             remote.pose.phys_frozen = true;
                         }
-                        let want_no_col = dist_3d(local_pos, target.pos) < 1.2
+                        // 0.12.0 turned collision off under 1.2 m, so a punch went through the
+                        // body; in a PvP fist/melee fight the copy stays solid to be hit.
+                        let melee_fight = local_melee && !remote_is_dead && crate::sync::combat::pvp_with(player_id);
+                        let want_no_col = (dist_3d(local_pos, target.pos) < 1.2 && !melee_fight)
                             || target.discrete_flags.contains(DiscreteFlags::CLIMBING)
                             || target.discrete_flags.contains(DiscreteFlags::VAULTING)
                             || target.discrete_flags.contains(DiscreteFlags::RAGDOLL)
@@ -3309,6 +3365,7 @@ fn tick_local_combat(
     local: &vicelink_game::ped::LocalPedState,
     ctx: &mut TickCtx<'_>,
 ) {
+    keep_normal_speed(ped_ctx.base, combat, log);
     if !combat.reported_caps {
         combat.reported_caps = true;
         let have = |k: &str| if ctx.rvas.get(k).is_some() { "ok" } else { "built-in" };
@@ -3366,8 +3423,18 @@ fn tick_local_combat(
     let damage = combat.take_pending_damage();
     if pvp && damage > 0.0 && !dead && local.entity != 0 && local.health.is_finite() {
         let hp = (local.health - damage).max(0.0);
-        if set_ped_health(gt, ped_ctx, local.entity, hp) {
-            log_line(log, format!("[combat] took {damage:.0} damage: health {:.0} -> {hp:.0}", local.health));
+        // Through the game's own damage (blood, flinch, the attacker's direction); 0.12.0 only set
+        // the health number, so a hit showed nothing but the bar going down.
+        let attacker = combat.last_hit_attacker().and_then(|id| {
+            with_world(|w| {
+                let e = w.player_copies.get(&id)?.entity;
+                w.player_copy_handles.get(&id).filter(|(pe, _)| *pe == e && e != 0).map(|(_, h)| *h)
+            })
+        });
+        let weapon = combat.last_hit_weapon().unwrap_or(0);
+        let real = apply_real_damage(gt, ped_ctx, local.entity, damage, attacker, weapon);
+        if real || set_ped_health(gt, ped_ctx, local.entity, hp) {
+            log_line(log, format!("[combat] took {damage:.0} damage: health {:.0} -> {hp:.0} ({})", local.health, if real { "game damage" } else { "health set" }));
         }
         if let Some(w) = combat.last_hit_weapon()
             && combat.knocks_down(damage, w, hp)
@@ -3400,9 +3467,99 @@ fn tick_local_combat(
     }
 }
 
+/// Game speed, read for 0.13.0: `SET_TIME_SCALE` (`0x3E91720` -> `0x3E957B0`) keeps one scale per
+/// source in seven slots at `0x6DD88F0..=0x6DD8908` (scripts, focus `0xC4A8B0`, camera effects
+/// `0xF52110`/`0xF88DE0`) and stores the slowest in `0x6DF5B80`, which the frame step uses.
+const TIME_SCALE_SLOTS_RVA: u64 = 0x06DD_88F0;
+const TIME_SCALE_FINAL_RVA: u64 = 0x06DF_5B80;
+
+/// In a session the world is shared: no slow motion on death, in focus or in a hard crash.
+/// A scale of 0 (the game paused) and speed-ups are left alone.
+fn keep_normal_speed(base: u64, combat: &mut crate::sync::combat::CombatState, log: Option<&LogHandle>) {
+    use vicelink_game::mem::{veh_read, veh_write};
+    let mut slowed = 0u16;
+    for i in 0..8u64 {
+        let rva = if i < 7 { TIME_SCALE_SLOTS_RVA + i * 4 } else { TIME_SCALE_FINAL_RVA };
+        let addr = (base + rva) as usize;
+        if veh_read::<f32>(addr).is_some_and(|v| v > 0.01 && v < 0.999) && veh_write(addr, 1.0f32) {
+            slowed |= 1 << i;
+        }
+    }
+    if slowed != 0 {
+        combat.slowmo_fixes += 1;
+        if combat.slowmo_fixes == 1 || combat.slowmo_fixes % 600 == 0 {
+            log_line(log, format!("[combat] the game slowed down (slots {slowed:#06b}): back to normal speed ({} frames so far)", combat.slowmo_fixes));
+        }
+    }
+}
+
+/// `PED::APPLY_DAMAGE_TO_PED` handler (`0x29C0E72B968EA831`), read for 0.13.0:
+/// `(ped, i32 damage, bool armour_first, attacker handle, bool, u32 weapon)` into `0x4BE15B0`, which
+/// turns the attacker handle into its entity, applies the damage (`0x2B836F0`) and raises the game's
+/// damage event (`0x152D830`) that plays the hit reaction and the blood. Weapon `-1` = none.
+const RVA_APPLY_DAMAGE_TO_PED_H: u64 = 0x04BD_88B0;
+
+fn apply_real_damage(
+    gt: &GameThread,
+    ped_ctx: &PedContext<'_>,
+    ped: u64,
+    damage: f32,
+    attacker: Option<vicelink_game::entity::ScriptHandle>,
+    weapon_hash: u32,
+) -> bool {
+    use vicelink_game::natives::{self, Arg};
+    let Some(me) = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, ped) else { return false };
+    let f = ped_ctx.rvas.get("native.apply_damage_to_ped").unwrap_or(RVA_APPLY_DAMAGE_TO_PED_H);
+    let who = attacker.filter(|h| h.is_valid()).map_or(Arg::NoEntity, Arg::Handle);
+    let weapon = if weapon_hash == 0 { u32::MAX } else { weapon_hash };
+    natives::call(
+        gt,
+        ped_ctx.base,
+        f,
+        &[Arg::Handle(me), Arg::I32(damage.round() as i32), Arg::Bool(true), who, Arg::Bool(false), Arg::U32(weapon)],
+    )
+    .is_some()
+}
+
 /// Shooter side of PvP for one live copy: sends `PlayerHit` for health our bullets took and
 /// heals the copy back to full so it never dies locally from our hits.
 #[allow(clippy::too_many_arguments)]
+/// The shared car (and logical seat, `0` = driver) the local player is walking into, read from
+/// the game (`GET_VEHICLE_PED_IS_ENTERING` / `GET_SEAT_PED_IS_TRYING_TO_ENTER`, both read for
+/// 0.13.0) while the state is `EnteringVehicle` and on foot. `None` for a car nobody shares yet.
+fn entering_vehicle_target(
+    gt: &GameThread,
+    ped_ctx: &PedContext<'_>,
+    local: &vicelink_game::ped::LocalPedState,
+    out: &vicelink_mp_proto::PlayerState,
+) -> Option<(u32, u8)> {
+    use vicelink_game::natives::{self, Arg, ret_handle, ret_i32, rva};
+    if out.state_id != PlayerDiscreteState::EnteringVehicle || out.flags & pflag::ON_FOOT == 0 || out.vehicle_net_id != 0 {
+        return None;
+    }
+    let me = vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, local.entity)?;
+    let f_veh = ped_ctx.rvas.get("native.get_vehicle_ped_is_entering").unwrap_or(rva::GET_VEHICLE_PED_IS_ENTERING);
+    let veh = natives::call(gt, ped_ctx.base, f_veh, &[Arg::Handle(me), Arg::Bool(false)]).map(ret_handle)?;
+    if !veh.is_valid() {
+        return None;
+    }
+    let f_seat = ped_ctx.rvas.get("native.get_seat_ped_is_trying_to_enter").unwrap_or(rva::GET_SEAT_PED_IS_TRYING_TO_ENTER);
+    let script_seat = natives::call(gt, ped_ctx.base, f_seat, &[Arg::Handle(me)]).map(ret_i32)?;
+    let seat = u8::try_from(script_seat + 1).ok()?;
+    let candidates: Vec<(u32, u64)> = with_world(|w| {
+        let mut v: Vec<(u32, u64)> = w.vehicle_copies.iter().map(|(id, c)| (*id, c.entity)).collect();
+        if let Some((id, _)) = w.local_vehicle {
+            v.push((id, w.local_vehicle_entity));
+        }
+        v
+    });
+    candidates
+        .into_iter()
+        .filter(|(_, ent)| *ent != 0)
+        .find(|(_, ent)| vicelink_game::entity::get_script_handle(gt, ped_ctx.base, ped_ctx.rvas, *ent) == Some(veh))
+        .map(|(id, _)| (id, seat))
+}
+
 /// One-line description of a wire state for the `[local]` / `[remote]` change logs.
 fn describe_player_state(st: &vicelink_mp_proto::PlayerState) -> String {
     const NAMES: [(u16, &str); 10] = [

@@ -47,7 +47,9 @@ pub struct LayoutOutput {
 }
 
 // HUD colors (plain shadowed text, zero background rects).
-const COLOR_HUD_TOP_LEFT: Rgba = Rgba::new(235, 240, 245, 220);
+const COLOR_HUD_TOP_LEFT: Rgba = Rgba::new(235, 240, 245, 235);
+/// Server status pill: the menu's dark glass, a little lighter on the eye.
+const HUD_PILL: Rgba = Rgba::new(10, 12, 16, 178);
 const COLOR_HUD_BOTTOM_RIGHT: Rgba = Rgba::new(210, 215, 222, 165);
 const COLOR_CHAT: Rgba = Rgba::new(245, 245, 245, 240);
 /// Chat name colors (light enough to read on any scene); `PvP` lines are red.
@@ -186,34 +188,47 @@ pub fn build_layout(
     let scale = out.scale;
     let mut builder = QuadBuilder::new(atlas);
 
-    // 1. Plain corner HUD (no background rects, no pills).
+    // 1. Server status (0.13.0): a small glass pill at the top centre, like the menu panels:
+    // signal bars, then "ms · players · host"; its thin bottom line takes the signal colour.
+    // A 1v1 score bar owns the top centre, so the pill steps aside while one is shown.
     if state.hud_visible {
-        if !state.hud.top_left.is_empty() {
-            let font_px = (14.0 * scale).round();
-            let mut x = (14.0 * scale).round();
-            let y = (12.0 * scale).round();
+        if !state.hud.top_left.is_empty() && state.hud.duel.is_none() {
+            let font_px = (13.0 * scale).round();
+            let pad_x = (12.0 * scale).round();
+            let pad_y = (6.0 * scale).round();
             let ext = atlas.measure_text(font_px, &state.hud.top_left);
-            if let Some(ms) = state.hud.ping_ms {
-                let lit = crate::model::ping_bars(ms);
-                let color = match lit {
-                    4 | 3 => REV_SIGNAL_GREEN,
-                    2 => REV_SIGNAL_AMBER,
-                    _ => REV_SIGNAL_RED,
-                };
-                let bar_w = (3.0 * scale).round().max(2.0);
-                let gap = (2.0 * scale).round().max(1.0);
+            let bar_w = (3.0 * scale).round().max(2.0);
+            let gap = (2.0 * scale).round().max(1.0);
+            let bars_w = if state.hud.ping_ms.is_some() { 4.0 * (bar_w + gap) + (6.0 * scale).round() } else { 0.0 };
+            let w = (pad_x * 2.0 + bars_w + ext.width).round();
+            let h = (pad_y * 2.0 + ext.height).round();
+            let x0 = ((vw - w) / 2.0).round().max(0.0);
+            let y0 = (8.0 * scale).round();
+            let lit = state.hud.ping_ms.map(crate::model::ping_bars);
+            let signal = match lit {
+                Some(4 | 3) => REV_SIGNAL_GREEN,
+                Some(2) => REV_SIGNAL_AMBER,
+                Some(_) => REV_SIGNAL_RED,
+                None => REV_BAR_OFF,
+            };
+            builder.push_rect(x0, y0, w, h, HUD_PILL);
+            let edge = (2.0 * scale).round().max(1.0);
+            builder.push_rect(x0, y0 + h - edge, w, edge, Rgba::new(signal.r, signal.g, signal.b, 170));
+            let mut x = x0 + pad_x;
+            let y = y0 + pad_y;
+            if let Some(lit) = lit {
                 let full_h = ext.height.max(8.0).round();
                 let bottom = y + full_h;
                 for i in 0..4u8 {
-                    let h = (full_h * f32::from(i + 1) / 4.0).round();
-                    let c = if i < lit { color } else { REV_BAR_OFF };
-                    builder.push_rect(x, bottom - h, bar_w, h, c);
+                    let bh = (full_h * f32::from(i + 1) / 4.0).round();
+                    let c = if i < lit { signal } else { REV_BAR_OFF };
+                    builder.push_rect(x, bottom - bh, bar_w, bh, c);
                     x += bar_w + gap;
                 }
-                x += (4.0 * scale).round();
+                x += (6.0 * scale).round();
             }
             builder.push_text(x, y, font_px, &state.hud.top_left, COLOR_HUD_TOP_LEFT, true);
-            out.hud_top_left = Some(Rect::new(x, y, ext.width, ext.height));
+            out.hud_top_left = Some(Rect::new(x0, y0, w, h));
         }
         if !state.hud.bottom_right.is_empty() {
             let font_px = (12.0 * scale).round();
@@ -1327,7 +1342,13 @@ fn draw_revamp_server_row(
     let sub_px = (11.5 * scale).round();
     let name_max_w = (players_col_right - name_col_x - (56.0 * scale).round()).max(80.0);
 
-    let title = b.atlas.truncate_to_width(name_px, &entry.name, name_max_w);
+    // 0.13.0: the server's version after its name, green = same as ours, red = another one.
+    let ver_tag = (!entry.mp_version.is_empty()).then(|| {
+        let v = entry.mp_version.trim_start_matches(['v', 'V']);
+        if entry.version_mismatch { format!("v{v} \u{00B7} can't join") } else { format!("v{v}") }
+    });
+    let ver_w = ver_tag.as_deref().map_or(0.0, |t| b.atlas.measure_text(sub_px, t).width + (10.0 * scale).round());
+    let title = b.atlas.truncate_to_width(name_px, &entry.name, (name_max_w - ver_w).max(60.0));
     b.push_text(
         name_col_x,
         y + (7.0 * scale).round(),
@@ -1336,6 +1357,16 @@ fn draw_revamp_server_row(
         primary_col,
         false,
     );
+    if let Some(tag) = ver_tag.as_deref() {
+        let col = match (entry.version_mismatch, is_selected) {
+            (false, false) => REV_SIGNAL_GREEN,
+            (false, true) => REV_SIGNAL_GREEN_DARK,
+            (true, false) => REV_SIGNAL_RED,
+            (true, true) => REV_SIGNAL_RED_DARK,
+        };
+        let tx = name_col_x + b.atlas.measure_text(name_px, &title).width + (10.0 * scale).round();
+        b.push_text(tx, y + (9.0 * scale).round(), sub_px, tag, col, false);
+    }
 
     let icon = |k: u8| crate::icons::icon_char(k).to_string();
     let mut meta_parts: Vec<String> = Vec::with_capacity(4);
@@ -1352,10 +1383,6 @@ fn draw_revamp_server_row(
     }
     if entry.is_full {
         meta_parts.push("Full".to_owned());
-    }
-    if entry.version_mismatch && !entry.mp_version.is_empty() {
-        let ver = entry.mp_version.trim_start_matches(['v', 'V']);
-        meta_parts.push(format!("Needs v{ver}"));
     }
     let meta_joined = meta_parts.join("   ");
     let sub = truncate_with_icons(b, sub_px, &meta_joined, name_max_w);

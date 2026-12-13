@@ -124,9 +124,19 @@ pub trait HeartbeatTransport {
 /// Live WinHTTP transport calling [`crate::master`].
 pub struct WinHttpHeartbeatTransport;
 
+/// The address the server list gives friends (`ip:port` as the master saw us), from the last
+/// heartbeat reply: the reachable link when hosting without the tunnel.
+static LISTED_ADDRESS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn listed_address() -> Option<String> {
+    LISTED_ADDRESS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 impl HeartbeatTransport for WinHttpHeartbeatTransport {
     fn send_heartbeat(&mut self, master_url: &str, req: &HeartbeatRequest) -> Result<(), String> {
-        send_heartbeat(master_url, req).map(|_| ())
+        let r = send_heartbeat(master_url, req)?;
+        *LISTED_ADDRESS.lock().unwrap_or_else(|e| e.into_inner()) = (!req.uses_tunnel).then_some(r.address);
+        Ok(())
     }
 
     fn delete_heartbeat(
@@ -697,6 +707,7 @@ impl HostManager {
             let _ = h.stop();
         }
         self.lan_display.clear();
+        *LISTED_ADDRESS.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Kicks a connected player from the in-process server by `player_id` with an optional reason.
@@ -767,7 +778,18 @@ impl HostManager {
                     format!("UPnP mapped {pub_addr} ({DIRECT_HOST_NOTE})"),
                     Some(pub_addr.to_string()),
                 ),
-                _ => (DIRECT_HOST_NOTE.to_owned(), Some(self.lan_display.clone())),
+                // 0.13.0: the link is the address the server list shows (the public one), not
+                // the LAN one; without UPnP the port must be opened on the router by hand.
+                _ => match listed_address() {
+                    Some(addr) => (
+                        format!("No UPnP: open port {port} (UDP and TCP) on your router, or turn the tunnel on"),
+                        Some(addr),
+                    ),
+                    None => (
+                        format!("{DIRECT_HOST_NOTE}. Only players on your network can join this link"),
+                        Some(self.lan_display.clone()),
+                    ),
+                },
             };
             HostStatusSnapshot {
                 active: true,

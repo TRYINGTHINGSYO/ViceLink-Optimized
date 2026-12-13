@@ -65,6 +65,18 @@ const ENCOUNTER_SCRIPTS: &[&str] = &[
     "dumpsterped",
     "iecarcrashtrappedinfire",
     "playervehiclecarjacking",
+    "nakedjohn",
+    // 0.13.0: contacts that ring the player in a session (names from `script.rpf`; the 0.12.0
+    // test log had `showroomcontact` and `cubancontact` start just before the call).
+    "showroomcontact",
+    "cubancontact",
+    "dealercontact",
+    "huntercontact",
+    "mechaniccontact",
+    "treasurehuntercontact",
+    "moteldancerphonecall",
+    "motelmanagerphonecall",
+    "emergentsnipertarget_phonecall",
 ];
 
 fn encounter_name(hash: u32) -> Option<&'static str> {
@@ -273,8 +285,11 @@ mod tests {
         assert_eq!(encounter_name(0xF387_589A), Some("muggingplayerdrunkthief"));
         assert_eq!(encounter_name(0x71BD_9CF7), Some("nieauthored"));
         assert_eq!(encounter_name(0x354022B2), Some("coppatdown"));
+        assert_eq!(encounter_name(0x13EA_F9D3), Some("cubancontact"));
+        assert_eq!(encounter_name(0x7915_DFDF), Some("showroomcontact"));
+        assert_eq!(encounter_name(0x781A_4398), Some("nakedjohn"));
         // Shops, banks and the story controller are never stopped.
-        for keep in [0x9866_AF61u32 /* worldshops */, 0x77ED_AB43 /* gunnut */, 0xF226_8CED /* bank */, 0x5B5E_EFFE /* story000 */] {
+        for keep in [0x9866_AF61u32 /* worldshops */, 0x77ED_AB43 /* gunnut */, 0xF226_8CED /* bank */, 0x5B5E_EFFE /* story000 */, 0x52C3_C328 /* bankfleecatequesta */] {
             assert_eq!(encounter_name(keep), None);
         }
     }

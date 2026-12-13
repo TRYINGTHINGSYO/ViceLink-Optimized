@@ -3,7 +3,7 @@
 <h1 align="center">Vice Link</h1>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-0.12.0-ff78aa">
+  <img alt="version" src="https://img.shields.io/badge/version-0.13.0-ff78aa">
   <img alt="game build" src="https://img.shields.io/badge/game%20build-1.0.2.1-6ee6ff">
   <img alt="loaders" src="https://img.shields.io/badge/runs%20on-LarpCity%20%7C%20VODKA-8a5cff">
   <img alt="status" src="https://img.shields.io/badge/status-beta%20(testing)-ffd26e">
@@ -14,7 +14,7 @@
 Play together with friends: shared world, cars, chat, voice, PvP and 1v1 duels, on your own server or through a private link.
 
 > **Works with:** **LarpCity** and **VODKA** (both used in real sessions).
-> **Status:** beta. Features new in 0.5.0 to 0.12.0 are **still being tested**; see [Status](#status).
+> **Status:** beta. Features new in 0.5.0 to 0.13.0 are **still being tested**; see [Status](#status).
 
 > **Disclaimer**
 > - Unofficial fan project. **Not** affiliated with, endorsed by or associated with Rockstar Games or Take-Two Interactive.
@@ -45,10 +45,10 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 
 | File | For |
 |---|---|
-| `ViceLink-v0.12.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
-| `ViceLink-v0.12.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
+| `ViceLink-v0.13.0-FULL.zip` | **First install.** Everything, including the official `cloudflared.exe` for hosting through a link. |
+| `ViceLink-v0.13.0-UPDATE.zip` | **Update from an earlier Vice Link.** Keeps your settings, friends and character. |
 | `SHA256SUMS.txt` | Checksums to confirm your download is the original, unmodified file. |
-| `ViceLink-v0.12.0-source.zip` | The source code of this release. |
+| `ViceLink-v0.13.0-source.zip` | The source code of this release. |
 
 ### First install (game closed)
 
@@ -70,7 +70,7 @@ Download from **[Releases](https://git.gtahub.st/NextMP/ViceLink/releases)**. Pi
 ### Check your download
 
 ```powershell
-Get-FileHash .\ViceLink-v0.12.0-FULL.zip   # compare with SHA256SUMS.txt
+Get-FileHash .\ViceLink-v0.13.0-FULL.zip   # compare with SHA256SUMS.txt
 ```
 
 ---
@@ -99,7 +99,7 @@ Drive, fly, sail or just walk the streets with your friends. Everyone sees the s
 Pick your own character from about 1,400 people in the game and keep your look. Jason and Lucia are always kept safe.
 
 ### 🔫 Fight
-- **Free-for-all PvP** with every weapon in the game, plus a kill feed.
+- **Free-for-all PvP** with every weapon in the game, plus a kill feed. Hits show blood and reactions, and one hit never takes more than 40% of your health, so fights stay fair.
 - **1v1 duels:** aim at a player, press `G`, and challenge them. A 3-2-1 countdown, a private arena, a live score, and a big VICTORY at the end. The host picks the kills, the time and the arena size.
 
 ### 🎙️ Talk
@@ -108,10 +108,11 @@ Chat, private messages, and **voice chat in stereo**: you hear your friends from
 ### 🌐 Play your way
 - Find games in the in-game **Server Browser**, or host your own and share a link. Your IP stays private.
 - Add friends with a code like `Name#1234`, and jump to them with `/tp`, car and passengers included.
-- **New:** see the same people on the street as your friends.
+- See the same people on the street as your friends (on by default since 0.13.0).
+- A calm status panel at the top of the screen (ping, players, host), and each server's version in the list: green when it matches yours.
 
 ### ✅ Sign in with Fluxer (optional)
-Get a **verified** name on servers and keep your **stats** (kills, deaths, duel wins) online. Your password stays with Fluxer, and everything works without an account too.
+Get a **verified** name on servers and keep your **character, look and stats** (kills, deaths, duel wins) online: sign in on any PC and they come back. Your password stays with Fluxer, and everything works without an account too.
 
 Full history: [CHANGELOG.md](CHANGELOG.md).
 
@@ -129,9 +130,12 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 | Teleport in a vehicle, 1v1 duels and their settings, stereo voice, stats, new name and look | 🧪 In testing (0.7.0, built and unit-tested, not yet played) |
 | Weapons and shots on copies, fist fights, getting out of cars, hair and face | 🧪 Rebuilt from test logs in 0.10.0, not yet played |
 | Leaning out of the car window when shooting from a car | 🧪 New in 0.11.0, not yet played |
-| Traffic clearing out of sight only, trains left alone, `trains` setting | 🧪 New in 0.12.0, not yet played |
-| Shared NPCs and zones (`shared_npcs`, off by default) | 🧪 Played once: needs safer limits (0.9.0), off while tested |
-| Accounts and server list on Cloudflare | 🧪 Server list live; Fluxer sign-in waits for the app setup |
+| Traffic clearing out of sight only, trains left alone, `trains` setting | 🧪 New in 0.12.0, in testing |
+| Real hit damage, fair hit cap, fist fights, no slow motion, cars that only their owner can wreck, getting in and out of cars | 🧪 Fixed from the 0.12.0 test session in 0.13.0, not yet played |
+| Aim at what the crosshair hits, drive-by shot sound, `G` only when you look at a player | 🧪 New in 0.13.0, not yet played |
+| Shared NPCs and zones (`shared_people`, on by default since 0.13.0) | 🧪 In testing (safer limits since 0.9.0) |
+| Fluxer sign-in, server list on Cloudflare | ✅ Live |
+| Character, look and stats saved with your account | 🧪 New in 0.13.0, not yet played |
 
 **Known limits**
 - Only game build `1.0.2.1` (the game addresses are build-specific).
@@ -144,14 +148,14 @@ Full history: [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap
 
-**Where we are:** `0.12.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list. Every `0.x` release is a test build that fixes what the last test session showed.
+**Where we are:** `0.13.0`. Playing together already works: players, cars, chat, voice, PvP, duels, hosting by link, the server list. Every `0.x` release is a test build that fixes what the last test session showed.
 
 **Version 1.0** comes when every step below works in real sessions, not only in tests.
 
 | Step | What it brings | State |
 |---|---|---|
-| **0. A calm, stable world** | Nothing vanishes in front of you, trains run normally, no ghost police cars | 🧪 In `0.12.0`, in testing |
-| **1. Your account** | Sign in once (Fluxer) and keep your character, look and stats on every server | 🔧 Next |
+| **0. A calm, stable world** | Nothing vanishes in front of you, trains run normally, no slow motion, no story calls or companions in the way | 🧪 In `0.13.0`, in testing |
+| **1. Your account** | Sign in once (Fluxer) and keep your character, look and stats on every server and every PC | 🧪 In `0.13.0`, in testing |
 | **2. One shared world** | The server splits the map into areas. Everyone near you sees the same people, loaded bit by bit with safe limits, so nothing freezes or crashes | 📐 Designed |
 | **3. Shared traffic and police** | The same cars, drivers and police for everyone, with their real looks | 📐 Designed |
 | **4. Your things, saved online** | Money, weapons and your own cars in a garage, kept on the server so they can't be faked | 📐 Designed |

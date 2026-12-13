@@ -4,6 +4,44 @@ All notable updates to **Vice Link**: the multiplayer mod `ViceLink.dll`, the se
 
 ---
 
+## 0.13.0 (Vice Link, test build) — 2026-12-13
+
+### Your account
+- **Your character follows your account.** While signed in with Fluxer, your character, its look and your saved characters go to your online profile together with your stats. Sign in on another PC, or after a reinstall, and they come back.
+- The online copy is read once per sign-in, **before** anything is sent, so an old copy on one PC never overwrites a newer one. The newest character wins; stats are merged and keep the larger count of each.
+
+### Fixes from the test session
+- **Stuck in a car:** a player's copy is taken out of the car if it was left sitting there while the player walks.
+- **Getting in:** the copy starts its get-in animation as soon as the player starts getting in, and a passenger walks into the seat with the game's animation instead of popping in.
+- **Cars of other players** can no longer be wrecked on your screen only: their copies take no damage on your side. When the owner's car really is wrecked, it is wrecked for everyone.
+- **Damage between players:**
+  - Hits go through the game's own damage, so there is blood and a hit reaction (before, only the health bar moved).
+  - Players hurt each other **by default** (`players_hurt_each_other`).
+  - One hit can take at most 40% of your health, so a kill always takes at least three hits.
+- **Fists and melee land:** the copy no longer loses its collision at close range during a fist fight.
+- **No slow motion** in a session: not on death, not in focus mode, not in hard car crashes.
+- **Trying a character in the picker** and then closing the menu keeps it (only Cancel goes back).
+- **Story companions** (Jason or Lucia following you) are hidden during a session and come back after it. They are never deleted.
+- **Phone calls** from the game's contacts no longer ring during a session.
+- **Shots from a car window** start at the copy's real gun, so they sound right.
+- **Aiming:** copies aim at what your crosshair really hits (ground, walls, cars), not at a point behind it.
+- **The `G` button** shows only when you really look at a player (the game's own line of sight must hit them), at the bottom right like the game's own button hints.
+- **Copy Link without the tunnel** gives the same public address the server list shows, with a clear note when the port must be opened on the router.
+
+### Looks
+- The server status (ping, players, host) is now a calm glass panel at the top centre.
+- The server list shows each server's version: green when it matches yours, red when it doesn't.
+
+### Settings
+- **Shared NPCs** (`shared_people`) are now on by default.
+
+### Under the hood
+- Everyone in a session needs 0.13.0.
+- The log now says why a hit was ignored.
+- Tests that shared global state no longer fail at random.
+
+---
+
 ## 0.12.0 (Vice Link, test build) — 2026-12-13
 
 ### Fixes

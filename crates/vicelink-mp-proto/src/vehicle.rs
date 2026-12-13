@@ -43,6 +43,8 @@ pub mod vflag {
     pub const INDICATOR_LEFT: u16 = 1 << 8;
     /// Right turn indicator is active (set with [`INDICATOR_LEFT`] for hazards).
     pub const INDICATOR_RIGHT: u16 = 1 << 9;
+    /// The owner's game calls the car wrecked (exploded/burnt out), not only a dead engine.
+    pub const WRECKED: u16 = 1 << 10;
     /// Wire-only bit: 1-byte [`crate::VehicleState::doors_open`] bitmask follows.
     pub(crate) const HAS_DOORS: u16 = 1 << 13;
     /// Wire-only bit: class-specific control sub-record follows.

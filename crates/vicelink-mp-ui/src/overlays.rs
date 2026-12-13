@@ -138,7 +138,8 @@ fn banner(b: &mut QuadBuilder<'_>, p: &PlayerBanner, vw: f32, scale: f32) {
     let w = (pad * 3.0 + icon_h + nw.max(ww)).round();
     let h = (name_px + small + pad * 2.0 + 4.0 * scale).round();
     let x = ((vw - w) / 2.0).round();
-    let y = ((24.0 - f32::from(p.slide) / 255.0 * 18.0) * scale).round();
+    // Under the server status pill at the top centre (0.13.0).
+    let y = ((50.0 - f32::from(p.slide) / 255.0 * 18.0) * scale).round();
     b.push_rect(x, y, w, h, fade(PANEL, a));
     let edge = (3.0 * scale).round().max(2.0);
     b.push_rect(x, y + h - edge, w, edge, fade(col, a));
