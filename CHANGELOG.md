@@ -524,3 +524,9 @@ Fixes from the 0.2.0 two-player test logs.
 
 - Initial public open-source release under `GPL-3.0-or-later`.
 - Unified **GotTwoApples** branding and configuration layout.
+
+## Unreleased 0.16.0 server and two-PC checks
+
+- Move the final relay buffer when every recipient qualifies. Skip redundant timestamp lookups for full-rate streams.
+- Assert duplicate movement suppression after simulated welcome loss. Add opt-in resource sampling.
+- Next steps are two-PC retry traces and a separate 0.17.1 compatibility review. No new client protocol or gameplay improvement is claimed.

@@ -1262,7 +1262,7 @@ impl Server {
         now: Instant,
     ) -> Vec<Datagram> {
         let cfg = &self.cfg;
-        let two_players = self.clients.len() == 2;
+        let fanout = self.clients.len().saturating_sub(1);
         let mut out = Vec::with_capacity(self.clients.len().saturating_sub(1));
         for other in &mut self.clients {
             if other.id == sender_id {
@@ -1273,13 +1273,16 @@ impl Server {
             }
             // Recipients with no position yet get everything.
             let gap = other.pos().map_or(Duration::ZERO, |p| cfg.state_tiers.min_interval(vec3_dist(subject_pos, p)));
-            if !urgent && other.last_state_relay.get(&stream).is_some_and(|&t| now.saturating_duration_since(t) < gap) {
+            // A full-rate stream needs no second hash lookup. Still store its
+            // timestamp so a later distance-tier transition respects the gap.
+            if !urgent && !gap.is_zero() &&
+                other.last_state_relay.get(&stream).is_some_and(|&t| now.saturating_duration_since(t) < gap) {
                 continue;
             }
             other.last_state_relay.insert(stream, now);
-            // The common two-player case can move the encoded Vec straight to
-            // its only recipient. Each extra recipient still has independent ACKs.
-            let mut bytes = if two_players {
+            // Move once all other possible recipients have a private ACK copy.
+            // When someone is filtered, retain the buffer for the remaining loop.
+            let mut bytes = if out.len() + 1 == fanout {
                 std::mem::take(&mut base_bytes)
             } else {
                 base_bytes.clone()

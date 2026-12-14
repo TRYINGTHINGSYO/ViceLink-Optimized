@@ -60,6 +60,10 @@ fn lost_welcome_retry_and_three_peer_relay() {
             let start = Instant::now();
             let out = server.on_datagram(addr(n), &msg, now);
             elapsed += start.elapsed();
+            if seq % 1000 == 0 {
+                // Duplicate movement after a lost ACK must not be broadcast twice.
+                assert!(server.on_datagram(addr(n), &msg, now).is_empty());
+            }
             if seq > 2 {
                 let mut peers = Vec::new();
                 for (dst, buf) in out {
